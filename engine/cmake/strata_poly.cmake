@@ -526,6 +526,17 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_test(NAME poly_iq_slot_lanes_test COMMAND poly_iq_slot_lanes_test)
     set_tests_properties(poly_iq_slot_lanes_test PROPERTIES SKIP_RETURN_CODE 77)
   endif()
+  # the one-token launches that take warps instead of blocks on CUDA (native_mmvq_slots_warp2_kernel, mmvq_slots_sub8_kernel,
+  # gemv_warps_kernel) against the launches they replace, bit for bit, on random blocks (no model); needs a card
+  if(STRATA_ENABLE_CUDA)
+    add_executable(poly_decode_warps_test src/poly/decode_warps_test.cu src/poly/kernels.cu)
+    target_include_directories(poly_decode_warps_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                             ${_strata_gpu_include_directories})
+    target_link_libraries(poly_decode_warps_test PRIVATE strata_kernels ${_strata_gpu_blas_target}
+                                                         ${_strata_gpu_runtime_target})
+    add_test(NAME poly_decode_warps_test COMMAND poly_decode_warps_test)
+    set_tests_properties(poly_decode_warps_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  endif()
   # the Q8_0 KV cache kernels (store_q8 / store_q8_at) against a host reference (GPU, synthetic, no model)
   if(STRATA_BUILD_TESTS)
     add_executable(poly_kv_q8_test src/poly/kv_q8_test.cpp src/poly/kernels.cu)

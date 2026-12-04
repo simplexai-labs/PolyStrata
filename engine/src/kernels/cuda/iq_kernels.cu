@@ -5875,6 +5875,48 @@ __global__ void __launch_bounds__(128) mmvq_slots_kernel(S slots, size_t row_byt
 }
 
 #if !defined(__HIPCC__)
+// mmvq_slots_kernel for rows of K = nb * ipb == 72 calls (Inkling 2's gate/up at n_embd 2304 in the
+// 256-weight i-quants): 8 lanes a row, 4 rows a warp, 16 rows a block, every lane busy (row_dot leaves 24 of 32 lanes
+// idle on the third pass, 72 = 2 * 32 + 8).  Bitwise row_dot's tree: there lane L sums the calls k = L, L + 32, L + 64
+// (k < 72) from 0.0f, then warp_sum adds lane L ^ 16, ^ 8, ^ 4, ^ 2, ^ 1; here lane t of a sub-warp forms those sums for
+// L = t, t + 8, t + 16, t + 24, joins them as (v_t + v_t+16) + (v_t+8 + v_t+24) and finishes with xor 4, 2, 1 inside
+// its 8 lanes.  STRATA_IQ_SUB8=0 keeps mmvq_slots_kernel.
+template<int TY, typename S>
+__global__ void __launch_bounds__(128) mmvq_slots_sub8_kernel(S slots, size_t row_bytes, int n_in, int n_out) {
+    using F = Fmt<TY>;
+    const int t = threadIdx.x & 7, sub = threadIdx.x >> 3;
+    const int row = (blockIdx.x * 4 + threadIdx.y) * 4 + sub;
+    const bool ok = row < n_out;   // no early return: the shuffles below take the whole warp
+    const SlotPtrs at = slot_ptrs(slots, int(blockIdx.y));
+    const uint8_t* wr = (const uint8_t*) at.w + (size_t) (ok ? row : 0) * row_bytes;
+    const block_q8_1* x = (const block_q8_1*) at.x;
+    constexpr int K = 72;
+    float v[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        float s = 0.0f;
+#pragma unroll
+        for (int k = t + 8 * j; k < K; k += 32) {
+            const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
+            s += F::dot(wr, x + kbx * (F::qk / 32), kbx, iqs);
+        }
+        v[j] = s;
+    }
+    float s = (v[0] + v[2]) + (v[1] + v[3]);
+#pragma unroll
+    for (int o = 4; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+    if (ok && t == 0) at.y[row] = s;
+}
+bool iq_sub8_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_IQ_SUB8");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+#endif
+
+#if !defined(__HIPCC__)
 // IQ3_S and IQ3_XXS rows for MmvqSlots::lanes (Inkling 2's cached experts; CUDA only).  mmvq_slots_kernel gives a
 // row a warp: a 2304-value row is 72 calls, so the third pass over the lanes keeps 8 of 32 busy.  Here a warp takes
 // R rows as one run of R x C calls (C = calls a row), lane p taking call 32 i + p of the run.  Row r's calls
@@ -6482,6 +6524,25 @@ void slots_of(int t, const S& slots, int count, int n_in, int n_out, void* strea
         case 22: mmvq_slots_staged_kernel<22, S><<<g8, block, 0, s>>>(slots, rb, n_in, n_out); break;
         case 29: mmvq_slots_staged_kernel<29, S><<<g8, block, 0, s>>>(slots, rb, n_in, n_out); break;
         default: mmvq_slots_staged_kernel<19, S><<<g8, block, 0, s>>>(slots, rb, n_in, n_out); break;
+        }
+        check("iq_mmvq_slots");
+        return;
+    }
+#endif
+#if !defined(__HIPCC__)
+    if ((t == 16 || t == 17 || t == 22 || t == 19 || t == 29 || t == 18 || t == 21) && n_in == 72 * 32 &&
+        !g_old_kernels && iq_sub8_on()) {
+        // 2304 = 9 blocks of 256, ipb 8: 72 calls a row (see mmvq_slots_sub8_kernel)
+        const dim3 g16((unsigned) ((n_out + 15) / 16), (unsigned) count);
+        const cudaStream_t s = (cudaStream_t) stream;
+        switch (t) {
+        case 16: mmvq_slots_sub8_kernel<16, S><<<g16, block, 0, s>>>(slots, rb, n_in, n_out); break;
+        case 17: mmvq_slots_sub8_kernel<17, S><<<g16, block, 0, s>>>(slots, rb, n_in, n_out); break;
+        case 22: mmvq_slots_sub8_kernel<22, S><<<g16, block, 0, s>>>(slots, rb, n_in, n_out); break;
+        case 29: mmvq_slots_sub8_kernel<29, S><<<g16, block, 0, s>>>(slots, rb, n_in, n_out); break;
+        case 18: mmvq_slots_sub8_kernel<18, S><<<g16, block, 0, s>>>(slots, rb, n_in, n_out); break;
+        case 21: mmvq_slots_sub8_kernel<21, S><<<g16, block, 0, s>>>(slots, rb, n_in, n_out); break;
+        default: mmvq_slots_sub8_kernel<19, S><<<g16, block, 0, s>>>(slots, rb, n_in, n_out); break;
         }
         check("iq_mmvq_slots");
         return;

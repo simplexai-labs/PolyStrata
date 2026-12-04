@@ -2085,9 +2085,74 @@ __global__ void native_mmvq_slots_warp_kernel(S slots, int n_in, int n_out) {
     }
 }
 
+#if !defined(__HIPCC__)   // CUDA only: 32-lane warps
+// native_mmvq_slots_kernel when a row's (block, part) calls fill the first warp and spill into the
+// second's first lanes (WARP < blocks_per_row * T <= 2 * WARP; Inkling 2's Q2_0 down projection of 1152 values: 18
+// blocks of 64, 2 lanes each = 36 calls, so 92 of the block kernel's 128 threads had nothing).  Each warp takes rows of
+// its own: lane L sums call L, then adds call L + 32 (the second warp's lane L, which summed only it from 0.0f) and the
+// two zero partials, then the same warp_sum - the block kernel's bits, with no shared memory or barrier.
+// STRATA_SLOTS_WARP2=0 keeps native_mmvq_slots_kernel.
+template<typename F, int ROWS, typename S>
+__launch_bounds__(WARPS * WARP)
+__global__ void native_mmvq_slots_warp2_kernel(S slots, int n_in, int n_out) {
+    const SlotPtrs at = slot_ptrs(slots, int(blockIdx.y));
+    const auto* w = static_cast<const typename F::Block*>(at.w);
+    const auto* x = static_cast<const Q81Block*>(at.x);
+    float* y = at.y;
+    const int lane = int(threadIdx.x);
+    const int row0 = ROWS * (int(blockIdx.x) * WARPS + int(threadIdx.y));
+    if (row0 >= n_out) return;   // whole warps: no barrier below
+    const int blocks_per_row = n_in / F::DIV;
+    const int kqs = F::kqs(lane);   // (WARP + lane) % T == lane % T
+    float tmp[ROWS] = {}, hi[ROWS] = {};
+    {
+        const int kbx = lane / F::T;
+        if (kbx < blocks_per_row) {
+#pragma unroll
+            for (int i = 0; i < ROWS; ++i)
+                if (row0 + i < n_out)
+                    tmp[i] += F::apply(F::load(w + std::size_t(row0 + i) * blocks_per_row + kbx, kqs), x + kbx * F::KBY, kqs);
+        }
+    }
+    {
+        const int kbx = (WARP + lane) / F::T;
+        if (kbx < blocks_per_row) {
+#pragma unroll
+            for (int i = 0; i < ROWS; ++i)
+                if (row0 + i < n_out)
+                    hi[i] += F::apply(F::load(w + std::size_t(row0 + i) * blocks_per_row + kbx, kqs), x + kbx * F::KBY, kqs);
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < ROWS; ++i) {
+        tmp[i] += hi[i];   // partial[0] (the second warp)
+#pragma unroll
+        for (int l = 1; l < WARPS - 1; ++l) tmp[i] += 0.0f;   // partial[1..]: the warps with no calls
+        tmp[i] = warp_sum(tmp[i]);
+        if (lane == i && row0 + i < n_out) y[row0 + i] = tmp[i];
+    }
+}
+#endif
+static bool slots_warp2_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_SLOTS_WARP2");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
 template<typename F, typename S>
 void launch_slots(const S& slots, int count, int n_in, int n_out, cudaStream_t s) {
     const dim3 threads(WARP, WARPS);
+#if !defined(__HIPCC__)
+    if (slots_warp2_on() && n_in % F::DIV == 0 && n_in / F::DIV * F::T > WARP && n_in / F::DIV * F::T <= 2 * WARP &&
+        F::BPI >= 2 * WARP / F::T && n_in / F::DIV < F::BPI) {
+        constexpr int ROWS = 2;
+        const dim3 blocks(unsigned((std::size_t(n_out) + ROWS * WARPS - 1) / (ROWS * WARPS)), unsigned(count));
+        native_mmvq_slots_warp2_kernel<F, ROWS, S><<<blocks, threads, 0, s>>>(slots, n_in, n_out);
+        return;
+    }
+#endif
     if (native_mmvq_slots_wide() && n_in / F::DIV * F::T <= WARP && n_in % F::DIV == 0) {
         constexpr int ROWS = 2;
         if (n_in / F::DIV * F::T <= WARP / 2) {   // a row in half a warp: two rows' groups a warp
@@ -4421,6 +4486,56 @@ __device__ __forceinline__ void mixed_row(const MmvqMixed& m, int j, int n_in) {
     if (threadIdx.x == 0) m.a.y[j][row] = tmp;
 }
 
+#if !defined(__HIPCC__)   // CUDA only: 32-lane warps
+// mixed_row for one warp: lane L plays the block's threads L, 32 + L, 64 + L and 96 + L in turn (each
+// summing its own calls from 0.0f, as there), then joins them in the block's order - its own, then the partials of
+// warps 1, 2, 3 - and takes the same warp_sum: mixed_row's bits with no shared memory or barrier, a row a warp and 4
+// rows a block (the block kernel gives a row 128 threads, and at n_in 2304 the K-quants keep 144 of 256 slots busy).
+template<typename F>
+__device__ __forceinline__ void mixed_row_warp(const MmvqMixed& m, int j, int row, int n_in) {
+    const auto* __restrict__ w = static_cast<const typename F::Block*>(m.a.w[j]);
+    const Q81Block* __restrict__ x = m.a.x[j];
+    const int blocks_per_row = n_in / F::DIV;
+    float part[WARPS];
+#pragma unroll
+    for (int v = 0; v < WARPS; ++v) {
+        const int tid = WARP * v + int(threadIdx.x);
+        float t = 0.0f;
+        for (int kbx = tid / F::T; kbx < blocks_per_row; kbx += F::BPI) {
+            const int kqs = F::kqs(tid);
+            t += F::apply(F::load(w + std::size_t(row) * blocks_per_row + kbx, kqs), x + kbx * F::KBY, kqs);
+        }
+        part[v] = t;
+    }
+    float tmp = part[0];
+#pragma unroll
+    for (int l = 1; l < WARPS; ++l) tmp += part[l];
+    tmp = warp_sum(tmp);
+    if (threadIdx.x == 0) m.a.y[j][row] = tmp;
+}
+__launch_bounds__(WARPS * WARP)
+__global__ void native_mmvq_mixed_warp_kernel(MmvqMixed m, int n_in, int n_rows) {
+    const int g = int(blockIdx.x) * WARPS + int(threadIdx.y);   // the row over all matrices
+    if (g >= n_rows) return;   // whole warps: no barrier
+    int j = 0;
+    while (g >= m.a.first[j + 1]) ++j;
+    const int row = g - m.a.first[j];
+    switch (m.kind[j]) {
+    case 0: mixed_row_warp<SmallTraits<Q80Block, 8>>(m, j, row, n_in); break;
+    case 1: mixed_row_warp<Q4KTraits>(m, j, row, n_in); break;
+    case 2: mixed_row_warp<Q5KTraits>(m, j, row, n_in); break;
+    default: mixed_row_warp<Q6KTraits>(m, j, row, n_in); break;
+    }
+}
+static bool mixed_warp_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_MIXED_WARP");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+#endif
+
 __launch_bounds__(WARPS * WARP, 1)
 __global__ void native_mmvq_mixed_kernel(MmvqMixed m, int n_in) {
     int j = 0;
@@ -4539,6 +4654,15 @@ bool native_mmvq_mixed(const int* types, const NativeMmvqMany& m, int n_in, void
     MmvqMixed a;
     if (!mixed_args(types, m, n_in, a)) return false;
     validate_stream(stream);
+#if !defined(__HIPCC__)
+    if (mixed_warp_on()) {
+        const int rows = a.a.first[m.count];
+        native_mmvq_mixed_warp_kernel<<<unsigned((rows + WARPS - 1) / WARPS), dim3(WARP, WARPS), 0,
+                                        static_cast<cudaStream_t>(stream)>>>(a, n_in, rows);
+        launch_check();
+        return true;
+    }
+#endif
     native_mmvq_mixed_kernel<<<unsigned(a.a.first[m.count]), dim3(WARP, WARPS), 0, static_cast<cudaStream_t>(stream)>>>(
         a, n_in);
     launch_check();

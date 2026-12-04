@@ -99,6 +99,45 @@ __global__ void gemv_kernel(const W* __restrict__ w, const float* __restrict__ x
     if (threadIdx.x == 0) y[tok * n_out + o] = acc;
 }
 
+#if !defined(__HIPCC__)   // CUDA only: 32-lane warps
+// gemv_kernel in NW (8) warps a block: with 1024 threads for 2304 values (2 or 3 a thread), its blocks
+// wait on their reads, one block an SM at a time.  Warp r plays gemv_kernel's warps r * V .. r * V + V - 1 (V =
+// threads / 32 / NW): lane L sums thread (w * 32 + L)'s values over the same i, then the same warp_sum, and thread 0
+// adds the warp sums in block_sum's order.  The same bits.  STRATA_GEMV_WARPS=0 keeps gemv_kernel.
+template<typename W, int NW>
+__global__ void __launch_bounds__(NW * 32) gemv_warps_kernel(const W* __restrict__ w, const float* __restrict__ x,
+                                                             float* __restrict__ y, int n_in, int n_out,
+                                                             int rows_per_x, int threads) {
+    __shared__ float part[32];
+    const int o = blockIdx.x, lane = threadIdx.x & 31, r = threadIdx.x >> 5;
+    const size_t tok = blockIdx.y;
+    const W* wr = w + size_t(o) * n_in;
+    const float* xr = x + (tok * size_t(n_out / rows_per_x) + size_t(o / rows_per_x)) * n_in;
+    const int virt = threads / WARP / NW;
+    for (int v = 0; v < virt; ++v) {
+        const int wi = r * virt + v;
+        float acc = 0.0f;
+#pragma unroll 4
+        for (int i = wi * WARP + lane; i < n_in; i += threads) acc += ldw(wr, i) * xr[i];
+        acc = warp_sum(acc);
+        if (lane == 0) part[wi] = acc;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float s = 0.0f;
+        for (int k = 0; k < threads / WARP; ++k) s += part[k];
+        y[tok * n_out + o] = s;
+    }
+}
+static int gemv_warps_mode() {
+    static const int m = [] {
+        const char* v = std::getenv("STRATA_GEMV_WARPS");
+        return v && v[0] == '0' ? 0 : 8;
+    }();
+    return m;
+}
+#endif
+
 // Two matrices on one input in one launch: an output's block is gemv_kernel's for it, so are its bits.
 template<typename W>
 __global__ void gemv_pair_kernel(const W* __restrict__ w1, const W* __restrict__ w2, const float* __restrict__ x,
@@ -225,6 +264,13 @@ void gemv(const W* w, const float* x, float* y, int n_in, int n_out, int rows_pe
         gemv_rows_kernel<W><<<n_out, threads, 0, (cudaStream_t) stream>>>(w, w, x, y, y, n_in, n_out, 0, rows);
         return;
     }
+#if !defined(__HIPCC__)
+    if (gemv_warps_mode() > 0 && threads / WARP >= 8) {
+        gemv_warps_kernel<W, 8><<<dim3(n_out, rows), 8 * WARP, 0, (cudaStream_t) stream>>>(w, x, y, n_in, n_out,
+                                                                                         rows_per_x, threads);
+        return;
+    }
+#endif
     gemv_kernel<W><<<dim3(n_out, rows), threads, 0, (cudaStream_t) stream>>>(w, x, y, n_in, n_out, rows_per_x);
 }
 

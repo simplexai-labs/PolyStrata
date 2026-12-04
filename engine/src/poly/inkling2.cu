@@ -680,6 +680,155 @@ __global__ void __launch_bounds__(kDownThreads) ink_ctrl_down_kernel(CtrlDown d,
     }
 }
 
+#if !defined(__HIPCC__)   // CUDA only: 32-lane warps
+// ink_ctrl_down_kernel in two launches for one token: every one of its count * rank blocks made the
+// same two norms of cur and msg (4608 squares) before a product with a 2 * n_embd row.  ink_ctrl_scale_kernel makes them
+// once a controller, in the down kernel's order (its first kCatThreads threads' cat_squares, warp_sum, then the warps'
+// sums added in turn), and ink_ctrl_down_split_kernel is the down kernel's product reading them: the same bits.
+// STRATA_INK_CTRL_SPLIT=0 keeps ink_ctrl_down_kernel.
+__device__ float g_ctrl_scale[kSet][2];
+__global__ void __launch_bounds__(kCatThreads) ink_ctrl_scale_kernel(CtrlDown d, int n_embd) {
+    pdl_wait();
+    __shared__ float pa[kCatThreads / WARP], pb[kCatThreads / WARP];
+    const int j = blockIdx.x, tid = threadIdx.x;
+    float a, b;
+    cat_squares(d.cur[j], d.msg[j], n_embd, tid, a, b);
+    a = warp_sum(a);
+    b = warp_sum(b);
+    if ((tid & 31) == 0) pa[tid >> 5] = a, pb[tid >> 5] = b;
+    __syncthreads();
+    if (tid == 0) {
+        float sa = 0.0f, sb = 0.0f;
+        for (int k = 0; k < kCatThreads / WARP; ++k) sa += pa[k];
+        for (int k = 0; k < kCatThreads / WARP; ++k) sb += pb[k];
+        g_ctrl_scale[j][0] = cat_scale(sa, n_embd);
+        g_ctrl_scale[j][1] = cat_scale(sb, n_embd);
+    }
+    __syncthreads();
+    pdl_trigger();   // after the writes: the down kernel's pdl_wait() sees them
+}
+template <typename W>
+__global__ void __launch_bounds__(kDownThreads) ink_ctrl_down_split_kernel(CtrlDown d, int n_embd, int rank) {
+    pdl_wait();
+    pdl_trigger();
+    __shared__ float part[32];
+    const int j = blockIdx.x / rank, o = blockIdx.x % rank, tid = threadIdx.x;
+    const float* cur = d.cur[j];
+    const float* msg = d.msg[j];
+    const float ia = g_ctrl_scale[j][0], ib = g_ctrl_scale[j][1];
+    const W* __restrict__ wr = static_cast<const W*>(d.w[j]) + size_t(o) * 2 * n_embd;
+    const int n_in = 2 * n_embd;
+    float acc0 = 0.0f, acc1 = 0.0f;
+    for (int i = tid; i < n_in; i += 2 * kDownThreads) {
+        const float x0 = i < n_embd ? cur[i] * ia : msg[i - n_embd] * ib;
+        acc0 += wval(wr, i) * x0;
+        const int i1 = i + kDownThreads;
+        if (i1 < n_in) {
+            const float x1 = i1 < n_embd ? cur[i1] * ia : msg[i1 - n_embd] * ib;
+            acc1 += wval(wr, i1) * x1;
+        }
+    }
+    acc0 = warp_sum(acc0);
+    acc1 = warp_sum(acc1);
+    if ((tid & 31) == 0) part[tid >> 5] = acc0, part[(tid >> 5) + kDownThreads / WARP] = acc1;
+    __syncthreads();
+    if (tid == 0) {
+        float sum = 0.0f;
+        for (int k = 0; k < 2 * kDownThreads / WARP; ++k) sum += part[k];
+        d.y[j][o] = sum;
+    }
+}
+// ink_ctrl_down_split_kernel in 4 warps a block: the 512-thread block of a 2 * n_embd row (9 products
+// a thread, then 32 warp sums) waits on its latency.  Warp r plays the split kernel's warps 4r..4r+3: lane L keeps
+// the acc0 and acc1 of threads w * 32 + L, made over the same i as there, then the same warp_sum of each, and
+// thread 0 adds the 32 warp sums in the split kernel's order.  The same bits.  STRATA_INK_CTRL_W4=0 keeps the split kernel.
+// NW warps a block; NE > 0 fixes n_embd (Inkling 2's 2304) so a lane's loads are unrolled.
+constexpr int kCtrlW4Warps = 4;
+template <typename W, int NW, int NE>
+__global__ void __launch_bounds__(NW * WARP) ink_ctrl_down_w4_kernel(CtrlDown d, int n_embd_rt, int rank) {
+    constexpr int kVirt = kDownThreads / WARP / NW;
+    constexpr int kIter = NE > 0 ? (2 * NE + 2 * kDownThreads - 1) / (2 * kDownThreads) : 1;
+    pdl_wait();
+    pdl_trigger();
+    __shared__ float part[2 * kDownThreads / WARP];
+    const int n_embd = NE > 0 ? NE : n_embd_rt;
+    const int j = blockIdx.x / rank, o = blockIdx.x % rank, lane = threadIdx.x & 31, r = threadIdx.x >> 5;
+    const float* cur = d.cur[j];
+    const float* msg = d.msg[j];
+    const float ia = g_ctrl_scale[j][0], ib = g_ctrl_scale[j][1];
+    const W* __restrict__ wr = static_cast<const W*>(d.w[j]) + size_t(o) * 2 * n_embd;
+    const int n_in = 2 * n_embd;
+    float a0[kVirt], a1[kVirt];
+#pragma unroll
+    for (int v = 0; v < kVirt; ++v) {
+        const int tid = (r * kVirt + v) * WARP + lane;
+        float acc0 = 0.0f, acc1 = 0.0f;
+        if constexpr (NE > 0) {
+#pragma unroll
+            for (int k = 0; k < kIter; ++k) {
+                const int i = tid + k * 2 * kDownThreads;
+                if (i < n_in) {
+                    const float x0 = i < n_embd ? cur[i] * ia : msg[i - n_embd] * ib;
+                    acc0 += wval(wr, i) * x0;
+                    const int i1 = i + kDownThreads;
+                    if (i1 < n_in) {
+                        const float x1 = i1 < n_embd ? cur[i1] * ia : msg[i1 - n_embd] * ib;
+                        acc1 += wval(wr, i1) * x1;
+                    }
+                }
+            }
+        } else {
+            for (int i = tid; i < n_in; i += 2 * kDownThreads) {
+                const float x0 = i < n_embd ? cur[i] * ia : msg[i - n_embd] * ib;
+                acc0 += wval(wr, i) * x0;
+                const int i1 = i + kDownThreads;
+                if (i1 < n_in) {
+                    const float x1 = i1 < n_embd ? cur[i1] * ia : msg[i1 - n_embd] * ib;
+                    acc1 += wval(wr, i1) * x1;
+                }
+            }
+        }
+        a0[v] = acc0, a1[v] = acc1;
+    }
+#pragma unroll
+    for (int v = 0; v < kVirt; ++v) {
+        const float s0 = warp_sum(a0[v]);
+        const float s1 = warp_sum(a1[v]);
+        if (lane == 0) {
+            const int w = r * kVirt + v;
+            part[w] = s0, part[w + kDownThreads / WARP] = s1;
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float sum = 0.0f;
+        for (int k = 0; k < 2 * kDownThreads / WARP; ++k) sum += part[k];
+        d.y[j][o] = sum;
+    }
+}
+template <typename W>
+static void launch_ctrl_w4(const CtrlDown& d, int count, int n_embd, int rank, cudaStream_t st) {
+    const dim3 g(count * rank), b(kCtrlW4Warps * WARP);
+    if (n_embd == 2304) launch_pdl(ink_ctrl_down_w4_kernel<W, kCtrlW4Warps, 2304>, g, b, 0, st, d, n_embd, rank);
+    else launch_pdl(ink_ctrl_down_w4_kernel<W, kCtrlW4Warps, 0>, g, b, 0, st, d, n_embd, rank);
+}
+static bool ctrl_w4_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_INK_CTRL_W4");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+static bool ctrl_split_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_INK_CTRL_SPLIT");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
+#endif
+
 #if !defined(__HIPCC__)
 // Multi-row (2..8) templated ink_ctrl_down_kernel: reads each down-matrix weight ONCE across ROWS tokens with zero
 // stack spills (compile-time ROWS unroll), keeping the exact norm/dot/reduction order per row (0 ULP).
@@ -3778,6 +3927,25 @@ bool ink_ctrl_down(const float* const* cur, const float* const* msg, const void*
         d.w[j] = down[j];
         d.y[j] = ch[j];
     }
+#if !defined(__HIPCC__)
+    if (rows == 1 && !fast_ctrl_on() && ctrl_split_on()) {
+        launch_pdl(ink_ctrl_scale_kernel, dim3(count), dim3(kCatThreads), 0, cs(stream), d, n_embd);
+        if (ctrl_w4_on()) {
+            if (bf16) launch_ctrl_w4<uint16_t>(d, count, n_embd, rank, cs(stream));
+            else launch_ctrl_w4<float>(d, count, n_embd, rank, cs(stream));
+            launched("ink_ctrl_down_w4");
+            return true;
+        }
+        if (bf16)
+            launch_pdl(ink_ctrl_down_split_kernel<uint16_t>, dim3(count * rank), dim3(kDownThreads), 0, cs(stream), d,
+                       n_embd, rank);
+        else
+            launch_pdl(ink_ctrl_down_split_kernel<float>, dim3(count * rank), dim3(kDownThreads), 0, cs(stream), d,
+                       n_embd, rank);
+        launched("ink_ctrl_down_split");
+        return true;
+    }
+#endif
     if (fast_ctrl_on()) {
         if (bf16)
             launch_pdl(ink_ctrl_down_fast_kernel<uint16_t>, dim3(count * rank, rows), dim3(kFastDownThreads), 0,
