@@ -525,7 +525,10 @@ class SplitArtifactTests(unittest.TestCase):
                     run_pack(paths[0], pack, "--experts-bin")
             self.assertFalse((pack / "experts.bin").exists())
             self.assertFalse((pack / "experts.bin.src.json").exists())
-            # the index stops part-way too: the old pack's files stay as they were
+            self.assertFalse((pack / "native_experts.txt").exists())
+            # Finish the metadata-only pack before checking that a later index interruption preserves a complete pack.
+            rc, log = run_pack(paths[0], pack)
+            self.assertEqual(rc, 0, log)
             before = {n: (pack / n).read_bytes() for n in ("index.txt", "dense.bin", "native_experts.txt")}
             with patch.object(iq_pack, "write_index", side_effect=KeyboardInterrupt("stopped")):
                 with self.assertRaises(KeyboardInterrupt):
@@ -552,8 +555,9 @@ class SplitArtifactTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     run_pack(paths[0], pack, "--experts-bin")
             want = expected_experts(iq_pack.Model(paths[0]))
-            lines = [ln.split() for ln in (pack / "native_experts.txt").read_text().splitlines() if ln and not ln.startswith("#")]
-            one_layer = int(lines[1][3])                                                  # where layer 1 starts
+            layout, _text, _n, _total = iq_pack.expert_layout(iq_pack.Model(paths[0]), paths[0])
+            one_layer = layout[1][3]                                                # where layer 1 starts
+            self.assertFalse((pack / "native_experts.txt").exists())
             self.assertFalse((pack / "experts.bin").exists())
             self.assertEqual((pack / "experts.bin.tmp").stat().st_size, one_layer)       # layer 0 is on disk
             self.assertEqual(json.loads((pack / "experts.bin.tmp.json").read_text())["layers"], 1)
@@ -721,12 +725,14 @@ class V31HeaderOnlyLayoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
             m = iq_pack.Model.__new__(iq_pack.Model)
             m.where = {}
+            m.files = []
             first = None
             for s in FX.load()["sets"][set_name]["shards"]:
                 if not s["header"]:
                     continue
                 p = FX.materialize(s, Path(t) / s["name"])
                 g = G.GGUFFile(p)
+                m.files.append(g)
                 first = first or p
                 for ti in g.tensors:
                     m.where[ti.name] = (g, ti, Map, p)

@@ -8,7 +8,7 @@
 #   ./run-qwen4.sh --build-only    prepare everything, do not start the server
 #   ./run-qwen4.sh --rebuild       force a rebuild of the engine
 #
-# Overrides: QWEN4_MODEL_DIR, QWEN4_PACK_DIR, QWEN4_PORT, QWEN4_HOST.
+# Overrides: QWEN4_MODEL_DIR, QWEN4_PACK_DIR, QWEN4_PORT, QWEN4_HOST, QWEN4_CUDA_ARCH.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,20 +51,72 @@ need ninja "Install ninja-build."
 need gcc-14 "Install gcc-14/g++-14 (the engine is built with them)."
 need g++-14 "Install gcc-14/g++-14."
 command -v nvcc >/dev/null 2>&1 || die "nvcc not found. Install the CUDA toolkit (12.x) first."
-VRAM_MIB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1 | tr -d ' ')"
-[ "${VRAM_MIB:-0}" -ge 11264 ] || die "GPU has ${VRAM_MIB:-0} MiB; 12 GB (12288 MiB) is the tested minimum."
+# GPU 0: total, free and compute capability in one query. The tested card is a 12 GB (12288 MiB)
+# RTX 3080 Ti; what matters is the FREE memory, because other workloads may already hold some.
+GPU_CSV="$(nvidia-smi -i 0 --query-gpu=memory.total,memory.free,compute_cap --format=csv,noheader,nounits)"
+IFS=', ' read -r VRAM_MIB VRAM_FREE_MIB COMPUTE_CAP <<< "$GPU_CSV"
+[ "${VRAM_FREE_MIB:-0}" -ge 11264 ] || die "GPU 0 has only ${VRAM_FREE_MIB:-0} MiB free; this model needs about 11264 MiB free (tested on a 12 GB / 12288 MiB card). Free the GPU or use a bigger card."
+CUDA_ARCH="${QWEN4_CUDA_ARCH:-${COMPUTE_CAP//./}}"
+CUDA_ARCH="${CUDA_ARCH}-real;${CUDA_ARCH}-virtual"
 RAM_GIB=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / 1048576 ))
 [ "$RAM_GIB" -ge 30 ] || die "System RAM is ${RAM_GIB} GiB; 32 GB or more is required (46 GiB tested)."
-echo "GPU ${VRAM_MIB} MiB, RAM ${RAM_GIB} GiB, CUDA $(nvcc --version | awk '/release/{print $6}')"
+RAM_AVAIL_GIB=$(( $(awk '/MemAvailable/{print $2}' /proc/meminfo) / 1048576 ))
+echo "GPU ${VRAM_MIB} MiB (${VRAM_FREE_MIB} MiB free), RAM ${RAM_GIB} GiB (${RAM_AVAIL_GIB} GiB available), CUDA $(nvcc --version | awk '/release/{print $6}')"
 echo "models: $MODEL_DIR"
 echo "pack:   $PACK_DIR"
+
+# The serving port must be bindable before anything is downloaded or built.
+if [ "$SERVE" -eq 1 ]; then
+  python3 - "$HOST" "$PORT" <<'PY' || die "cannot bind $HOST:$PORT - the port is already in use (or the host is not local). Pick another QWEN4_PORT."
+import socket, sys
+with socket.socket() as s:
+    s.bind((sys.argv[1], int(sys.argv[2])))
+PY
+fi
+
+# Disk: check the filesystems that would hold the model and the pack, without creating anything.
+# df needs an existing path, so walk up to the nearest existing parent of a missing directory.
+existing_parent() { local p="$1"; while [ ! -e "$p" ]; do p="$(dirname -- "$p")"; done; printf '%s\n' "$p"; }
+free_gib() { df -Pk "$(existing_parent "$1")" | awk 'NR==2{print int($4/1048576)}'; }
+fs_dev() { df -Pk "$(existing_parent "$1")" | awk 'NR==2{print $1}'; }
+
+pack_complete() {
+  local f
+  for f in index.txt dense.bin conversions.json native_experts.txt tokenizer/vocab.json tokenizer/chat_template.jinja; do
+    [ -f "$PACK_DIR/$f" ] || return 1
+  done
+}
+mtp_complete() {
+  [ -f "$MODEL_DIR/$MTP" ] || return 1
+  python3 - "$PACK_DIR/mtp-rt" "$MODEL_DIR/$MTP" <<'PY'
+import json, sys
+from pathlib import Path
+rt, src = Path(sys.argv[1]), Path(sys.argv[2])
+try:
+    m = json.loads((rt / "complete.json").read_text(encoding="utf-8"))
+    assert m["schema"] == 1
+    assert m["source"]["name"] == src.name and m["source"]["size"] == src.stat().st_size
+    for name in ("dense.bin", "dense.txt", "experts.bin", "experts.txt"):
+        assert m["artifacts"][name] == (rt / name).stat().st_size
+except Exception:
+    sys.exit(1)
+PY
+}
+
+TRUNK_OK=0; [ -f "$MODEL_DIR/$TRUNK" ] && TRUNK_OK=1
+PACK_OK=0; if pack_complete; then PACK_OK=1; fi
+MTP_OK=0; if mtp_complete; then MTP_OK=1; fi
+if [ "$TRUNK_OK" -eq 0 ] || [ "$PACK_OK" -eq 0 ]; then
+  FREE_GIB="$(free_gib "$MODEL_DIR")"
+  [ "$FREE_GIB" -ge 60 ] || die "Only ${FREE_GIB} GiB free under $MODEL_DIR; about 60 GiB is needed for the first run."
+  if [ "$(fs_dev "$PACK_DIR")" != "$(fs_dev "$MODEL_DIR")" ]; then
+    PACK_FREE_GIB="$(free_gib "$PACK_DIR")"
+    [ "$PACK_FREE_GIB" -ge 60 ] || die "Only ${PACK_FREE_GIB} GiB free under $PACK_DIR; about 60 GiB is needed for the first run."
+  fi
+fi
 [ "$CHECK" -eq 0 ] || { say "Preflight passed (--check: nothing was changed)"; exit 0; }
 
 mkdir -p "$MODEL_DIR" "$PACK_DIR"
-FREE_GIB=$(( $(df -Pk "$MODEL_DIR" | awk 'NR==2{print $4}') / 1048576 ))
-if [ ! -f "$MODEL_DIR/$TRUNK" ] || [ ! -f "$PACK_DIR/index.txt" ]; then
-  [ "$FREE_GIB" -ge 60 ] || die "Only ${FREE_GIB} GiB free under $MODEL_DIR; about 60 GiB is needed for the first run."
-fi
 
 if [ "$DOWNLOAD" -eq 1 ]; then
   say "Downloading the Unsloth files (about 32 GiB)"
@@ -90,7 +142,9 @@ if [ ! -x "$VENV/bin/python" ]; then
   say "Creating the Python environment"
   python3 -m venv "$VENV"
 fi
-"$VENV/bin/python" -c 'import numpy' 2>/dev/null || "$VENV/bin/python" -m pip install -q numpy
+# The conversion tools need the full runtime requirements (regex, jinja2, ...), not just numpy.
+"$VENV/bin/python" -c 'import numpy, regex, jinja2' 2>/dev/null || \
+  "$VENV/bin/python" -m pip install -q -r "$ROOT/terminal/requirements.txt"
 PY="$VENV/bin/python"
 
 if [ "$REBUILD" -eq 1 ] || [ ! -x "$ENGINE" ]; then
@@ -98,7 +152,7 @@ if [ "$REBUILD" -eq 1 ] || [ ! -x "$ENGINE" ]; then
   cmake -G Ninja -S "$ROOT/engine" -B "$ROOT/build-q4lite" -DCMAKE_BUILD_TYPE=Release \
     -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_GEOMETRY=q4_lite \
     -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_Q6K_EXPERTS=ON \
-    "-DCMAKE_CUDA_ARCHITECTURES=86-real;86-virtual" \
+    "-DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCH" \
     -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_CUDA_HOST_COMPILER=g++-14
   cmake --build "$ROOT/build-q4lite" --target strata -j"$(nproc)"
 fi
@@ -107,18 +161,21 @@ if [ ! -f "$MODEL_DIR/$TRUNK" ]; then
   say "1/4 Writing the 40-layer trunk view (quantized bytes are copied, not requantized)"
   "$PY" "$ROOT/terminal/tools/qwen4_split_gguf.py" --gguf "$MODEL_DIR/$SHARD1" --out "$MODEL_DIR/$TRUNK"
 fi
-if [ ! -f "$PACK_DIR/index.txt" ]; then
+if [ "$PACK_OK" -eq 0 ]; then
   say "2/4 Building the native pack"
   "$PY" "$ROOT/terminal/tools/iq_pack.py" --gguf "$MODEL_DIR/$TRUNK" --out "$PACK_DIR" --compat-bf16
+  pack_complete || die "iq_pack.py did not leave a complete pack in $PACK_DIR (native_experts.txt is the completion marker)."
 fi
 if [ ! -f "$PACK_DIR/expert-profile.bin" ]; then
   say "3/4 Writing the even expert profile (40 layers x 256 experts)"
   "$PY" "$ROOT/terminal/tools/make_profile.py" --no-base --n-layer 40 --n-expert 256 \
     --out "$PACK_DIR/expert-profile.bin"
+  [ -f "$PACK_DIR/expert-profile.bin" ] || die "make_profile.py did not write $PACK_DIR/expert-profile.bin."
 fi
-if [ ! -f "$PACK_DIR/mtp-rt/dense.bin" ]; then
+if [ "$MTP_OK" -eq 0 ]; then
   say "4/4 Turning the MTP sidecar into a drafter runtime"
   "$PY" "$ROOT/terminal/tools/mtp_qwen4_rt.py" --gguf "$MODEL_DIR/$MTP" --out "$PACK_DIR/mtp-rt"
+  mtp_complete || die "mtp_qwen4_rt.py did not leave a complete drafter runtime in $PACK_DIR/mtp-rt (complete.json is the completion record)."
 fi
 
 say "Writing the run config"
@@ -141,13 +198,26 @@ cfg = {
     "cwd": str(Path(root)),
     "tokenizer": str(Path(p) / "tokenizer"),
     "model_name": "qwen4-35b-a3b-ud-iq4_xs",
+    "aliases": ["qwen4", "qwen4-35b", "Qwen4-35B-A3B"],
     "display_name": "Qwen4-35B-A3B UD-IQ4_XS (MTP)",
     "log": str(Path(root) / "terminal/strata-qwen4-35b-ud-iq4_xs.log"),
     "port": int(port), "gpu": 0, "host": host,
     "open_browser": False, "answer_room": True, "reasoning_budget_tokens": 512,
 }
-Path(cfg_path).write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-Path(shared_path).write_text(json.dumps({"max_tokens": 65536}, indent=2) + "\n", encoding="utf-8")
+def publish(path, obj):
+    # Write beside the target, then rename: a crash never leaves a half-written config.
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+publish(cfg_path, cfg)
+# Shared settings belong to the user: keep every existing key, only fill in missing defaults.
+shared = {}
+if Path(shared_path).exists():
+    shared = json.loads(Path(shared_path).read_text(encoding="utf-8"))
+shared.setdefault("max_tokens", 65536)
+publish(shared_path, shared)
 print("wrote", cfg_path)
 print("wrote", shared_path)
 PY

@@ -11,14 +11,18 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import ChatTemplate  # noqa: E402
-from serve.server import ByteTokenizer, MockEngine, Service, serve  # noqa: E402
+from serve import frontend  # noqa: E402
+from serve.server import ByteTokenizer, MockEngine, Service, model_settings, serve  # noqa: E402
+from serve.server_parts.http_api import clean_shared_defaults, load_shared_settings  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MSG = [{"role": "user", "content": "hello"}]
@@ -188,6 +192,149 @@ class EffortPaths(unittest.TestCase):
         self.assertEqual(self.level("/v1/chat/completions", {**agent, "chat_template_kwargs": {"enable_thinking": True, "reasoning_effort": "high"}}), "xhigh")
         # the same flag in the plain (no tools) body the direct chat sends alongside a budget
         self.assertEqual(self.level("/v1/chat/completions", {"messages": MSG, "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none"}), "none")
+
+
+class Qwen4EffortPaths(unittest.TestCase):
+    """Qwen4's own template dialect: high stays high, medium is not a level, and MTP is irrelevant here.
+
+    A minimal template is deliberate.  The generic Qwen template maps high to xhigh itself, which would hide
+    a frontend that made the same mistake before the model's template ever saw the value.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.template_path = Path(cls.tmp.name) / "chat_template.jinja"
+        cls.template_path.write_text(
+            "{{ 'off' if enable_thinking is false else (reasoning_effort | default('high', true)) }}",
+            encoding="utf-8")
+        cls.tok = ByteTokenizer()
+        cls.tok.pre = "qwen4"
+        cls.engine = MockEngine(cls.tok, "<think>\nhm\n</think>\n\nok", max_context=8192)
+        cls.svc = Service(cls.engine, cls.tok, ChatTemplate(cls.template_path))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.tmp.cleanup()
+        frontend.use_family(None)                 # EFFORT is module state; do not leak Qwen4 into other test modules
+
+    def setUp(self):
+        self.svc.config_effort = None
+        self.svc.shared = {}
+        self.svc.shared_path = None
+        self.svc.set_family(None)
+
+    def post(self, path, body):
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        self.engine.last_prompt = []
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                status = r.status
+                r.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                status = e.code
+                e.read()
+        return status
+
+    def level(self, path, body):
+        status = self.post(path, body)
+        self.assertEqual(status, 200, (path, body))
+        return self.tok.decode(self.engine.last_prompt)
+
+    def test_tokenizer_selects_qwen4_without_changing_the_structural_family(self):
+        self.assertTrue(self.svc.qwen4)
+        self.assertIsNone(self.svc.family)
+        self.svc.set_family(None)                  # _main() repeats this after Service._read_tokenizer()
+        self.assertIsNone(self.svc.family)
+        self.assertEqual(frontend.effort_kwargs("high"), {"reasoning_effort": "high"})
+        self.assertEqual(frontend.effort_kwargs("xhigh"), {"reasoning_effort": "xhigh"})
+        with self.assertRaises(ValueError):
+            frontend.effort_kwargs("medium")
+
+    def test_openai_effort_levels(self):
+        cases = ((None, "high"), ("none", "off"), ("off", "off"), ("minimal", "off"),
+                 ("low", "low"), ("high", "high"), ("xhigh", "xhigh"), ("max", "xhigh"),
+                 ("HIGH", "high"), (False, "off"))
+        for given, want in cases:
+            body = {"messages": MSG, **({} if given is None else {"reasoning_effort": given})}
+            with self.subTest(given=given):
+                self.assertEqual(self.level("/v1/chat/completions", body), want)
+        for body in ({"messages": MSG, "reasoning": {"effort": "high"}},
+                     {"messages": MSG, "chat_template_kwargs": {"reasoning_effort": "xhigh"}},
+                     {"messages": MSG, "chat_template_kwargs": {"enable_thinking": False}}):
+            want = "off" if (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False else \
+                (body.get("reasoning") or body.get("chat_template_kwargs"))["effort" if "reasoning" in body else "reasoning_effort"]
+            self.assertEqual(self.level("/v1/chat/completions", body), want)
+        self.assertEqual(self.post("/v1/chat/completions", {"messages": MSG, "reasoning_effort": "medium"}), 400)
+
+    def test_anthropic_effort_and_budget(self):
+        for given, want in (("low", "low"), ("high", "high"), ("xhigh", "xhigh")):
+            with self.subTest(effort=given):
+                self.assertEqual(self.level("/v1/messages", {"messages": MSG, "max_tokens": 50,
+                                                             "output_config": {"effort": given}}), want)
+        for budget, want in ((500, "low"), (2047, "low"), (2048, "high"), (8191, "high"),
+                             (8192, "xhigh"), (31999, "xhigh")):
+            with self.subTest(budget=budget):
+                self.assertEqual(self.level("/v1/messages", {"messages": MSG, "max_tokens": 50,
+                                                             "thinking": {"type": "enabled", "budget_tokens": budget}}), want)
+        self.assertEqual(self.level("/v1/messages", {"messages": MSG, "max_tokens": 50,
+                                                     "thinking": {"type": "disabled"}}), "off")
+        self.assertEqual(self.level("/v1/messages", {"messages": MSG, "max_tokens": 50}), "high")
+        self.assertEqual(self.post("/v1/messages", {"messages": MSG, "max_tokens": 50,
+                                                    "output_config": {"effort": "medium"}}), 400)
+
+    def test_responses_effort_levels(self):
+        for given, want in (("low", "low"), ("high", "high"), ("xhigh", "xhigh"),
+                            ("none", "off"), ("minimal", "off")):
+            with self.subTest(given=given):
+                self.assertEqual(self.level("/v1/responses", {"input": "hello", "reasoning": {"effort": given}}), want)
+        self.assertEqual(self.level("/v1/responses", {"input": "hello"}), "high")
+        self.assertEqual(self.post("/v1/responses", {"input": "hello", "reasoning": {"effort": "medium"}}), 400)
+
+    def test_config_and_shared_levels_reach_every_api(self):
+        for source in ("config", "shared"):
+            for given, want in (("low", "low"), ("high", "high"), ("xhigh", "xhigh"), ("off", "off")):
+                self.svc.config_effort = given if source == "config" else None
+                self.svc.shared = {"reasoning_effort": given} if source == "shared" else {}
+                for path, body in (("/v1/chat/completions", {"messages": MSG}),
+                                   ("/v1/messages", {"messages": MSG, "max_tokens": 50}),
+                                   ("/v1/responses", {"input": "hello"})):
+                    with self.subTest(source=source, given=given, path=path):
+                        self.assertEqual(self.level(path, body), want)
+
+    def test_shared_settings_and_config_validate_qwen4_levels(self):
+        for given in ("none", "off", "low", "high", "xhigh"):
+            with self.subTest(given=given):
+                self.assertEqual(clean_shared_defaults({"reasoning_effort": given}, qwen4=True),
+                                 {"reasoning_effort": given})
+                self.assertEqual(model_settings({"reasoning_effort": given}, qwen4=True)["config_effort"], given)
+        for given in ("medium", "huge"):
+            with self.subTest(invalid=given):
+                with self.assertRaises(ValueError):
+                    clean_shared_defaults({"reasoning_effort": given}, qwen4=True)
+                with self.assertRaises(ValueError):
+                    model_settings({"reasoning_effort": given}, qwen4=True)
+        self.assertEqual(self.post("/settings", {"defaults": {"reasoning_effort": "xhigh"}}), 200)
+        self.assertEqual(self.post("/settings", {"defaults": {"reasoning_effort": "medium"}}), 400)
+        path = Path(self.tmp.name) / "shared.json"
+        path.write_text(json.dumps({"reasoning_effort": "xhigh", "max_tokens": 32}), encoding="utf-8")
+        self.assertEqual(load_shared_settings(path, qwen4=True), {"reasoning_effort": "xhigh", "max_tokens": 32})
+
+    def test_model_switch_config_reads_the_tokenizer_before_validating_effort(self):
+        cfg = {"tokenizer": self.tmp.name, "reasoning_effort": "xhigh", "args": []}
+        target = {"id": "qwen4-test", "config": str(Path(self.tmp.name) / "model.json")}
+        with mock.patch("serve.server.run_config", return_value=cfg), \
+                mock.patch("serve.server.apply_saved_tuning", side_effect=lambda value: value), \
+                mock.patch("serve.server.load_tokenizer", return_value=self.tok):
+            _, settings, tok, _ = self.svc.model_config(target)
+        self.assertIs(tok, self.tok)
+        self.assertEqual(settings["config_effort"], "xhigh")
 
 
 if __name__ == "__main__":

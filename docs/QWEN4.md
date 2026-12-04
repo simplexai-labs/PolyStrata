@@ -53,7 +53,9 @@ front, which is what makes the long context affordable on this card: 3,305 resid
 
 The serving layer needed no engine change. `terminal/models.json` supplies the facts the engine path cannot derive
 (the config names its GGUF with `--native`, not `--model`), and the run config carries the arguments and the thinking
-budget. A sibling `*.shared-settings.json` can hold the default output cap for clients that do not send one.
+budget. A sibling `*.shared-settings.json` can hold the default output cap for clients that do not send one. The
+server does speak Qwen4's own reasoning-effort words and applies its model-card sampling with MTP — both are described
+under [Serving it](#serving-it).
 
 **Deliberate non-goals:** the `qsa_pattn` fast path stays disabled at 16:2 rather than deriving `G = 8` unsafely, and
 the DFlash2 tap work is not ported. Both are explained under [Relationship to PR #7774](#relationship-to-pr-7774).
@@ -91,6 +93,18 @@ from the unsplit shard by accident.
 artifacts idempotently, writes the run config and starts the server. Use `./qwen4-run.sh --download` if the Unsloth
 files are not on disk yet (about 32 GiB to download), or `--check` to run only the preflight. Details and options are
 in the script's `--help`. The four manual steps below are what it runs, and are still the reference for debugging.
+
+The preflight runs before anything is downloaded or built: GPU 0's **free** VRAM (other workloads may already hold
+some), a bindable serving port, system RAM, and free disk on the filesystems that would hold the model and the pack.
+`--check` runs exactly these checks and changes nothing — no directories, no venv, no config. The Python environment
+installs the full `terminal/requirements.txt` (the conversion tools need `regex` and `jinja2`, not just `numpy`), and
+the engine build targets the detected compute capability (`QWEN4_CUDA_ARCH` overrides it).
+
+Artifacts are reused only when they are **complete**: the pack needs `native_experts.txt`, its completion marker,
+which `iq_pack.py` publishes last, after every selected expert artifact; the MTP runtime needs `complete.json`, a
+size-checked record of all four files. A half-written pack or drafter from an interrupted run is rebuilt, not served.
+The run config is written atomically (temporary file, then rename), and an existing `*.shared-settings.json` is merged:
+your keys are kept, only missing defaults are filled in.
 
 Four steps, then run. `M` is the model directory and `P` the pack directory.
 
@@ -141,6 +155,8 @@ cmake -G Ninja -S engine -B build-q4lite -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENA
 cmake --build build-q4lite --target strata -j"$(nproc)"
 ```
 
+(`86-real;86-virtual` is the tested RTX 3080 Ti; `qwen4-run.sh` derives the architecture from the GPU instead.)
+
 ## Serving it
 
 The run config is `terminal/strata-qwen4-35b-ud-iq4_xs.json`; `terminal/models.json` supplies the registry facts the
@@ -167,6 +183,7 @@ at the `$P` and `$M` of the quick start above:
   "cwd": ".",
   "tokenizer": "/path/to/packs/qwen4-35b-ud-iq4_xs-trunk40/tokenizer",
   "model_name": "qwen4-35b-a3b-ud-iq4_xs",
+  "aliases": ["qwen4", "qwen4-35b", "Qwen4-35B-A3B"],
   "display_name": "Qwen4-35B-A3B UD-IQ4_XS (MTP)",
   "log": "terminal/strata-qwen4-35b-ud-iq4_xs.log",
   "port": 8080,
@@ -179,8 +196,9 @@ at the `$P` and `$M` of the quick start above:
 ```
 
 `tokenizer` must be the pack's tokenizer directory: it has to contain `vocab.json`, which is what `serve.models.describe()`
-reads. On a card with less than 12 GB, or to leave more VRAM for experts, lower `--max-context`; `--kv-grow` is what makes
-131072 affordable here (below).
+reads. `aliases` are the names the OpenAI API accepts besides `model_name` (the runner writes the same list as
+`terminal/models.json`). On a card with less than 12 GB, or to leave more VRAM for experts, lower `--max-context`;
+`--kv-grow` is what makes 131072 affordable here (below).
 
 If the engine cannot find its CUDA libraries, add `"lib_dirs": ["/usr/local/cuda/bin", "/usr/local/cuda/lib64"]` (your own
 CUDA paths). It is optional — the server only prepends those directories to the library search path — but the run measured
@@ -235,6 +253,25 @@ then the answer) instead of cutting it off. The same 200-word prompt that previo
 produced 969 characters of story with `finish_reason: stop`. A per-request `reasoning_budget_tokens` overrides the
 config value, and Anthropic's `thinking.budget_tokens` maps to it; `0` or absent means unlimited. Raise it for tasks
 that genuinely need long deliberation.
+
+**Reasoning effort: Qwen4's own words.** The official levels are `xhigh`, `high`, `low` and `off`, default `high`;
+there is no `medium`. The server accepts those words (plus the usual off-aliases `none`/`minimal`/`disabled`/`false`,
+and `max`/`maximum` for `xhigh`) and rejects `medium` with an error that lists the valid choices. Anthropic's
+`thinking.budget_tokens` maps to `low` below 2048, `high` from 2048 to 8191, and `xhigh` from 8192. The dialect is
+selected from the tokenizer's `pre="qwen4"`, **not** from the GGUF architecture: Qwen3.8-Flash-Next shares `qwen4exp`
+and keeps the generic Qwen words. The same dialect applies to the run config, the shared settings and `POST /settings`,
+and the tokenizer is read before the config's effort value is validated, so a Qwen4 config with `xhigh` loads.
+
+**Sampling with MTP.** For other models, an MTP request that names no sampling stays greedy (#3354), so drafts are
+not silently disabled by card defaults. Qwen4 is the exception: its model-card sampling applies with the drafter too —
+thinking `temperature 1.0, top_p 0.95, top_k 20`; non-thinking `temperature 0.7, top_p 0.80, top_k 20,
+presence_penalty 1.5`. Explicit request fields, shared settings and the config's sampling block still win over the
+card, and an explicit `temperature: 0` is still greedy. `GET /props` reports the same defaults the generation path uses.
+
+**`preserve_thinking` is two different things.** Qwen4's chat template preserves reasoning that the *client* already
+sends back in the history. Separately, the server can remember this session's reasoning and restore it when the client
+returns only the answer text — that is the opt-in `preserve_thinking` run-config key, and the runner does **not** enable
+it. The template's behaviour is not server-side memory.
 
 **RAM is the serving constraint on this box.** The engine holds about 20 GB RSS (16.25 GiB of experts loaded into RAM
 and partly locked for the GPU). With a desktop session also running, `MemAvailable` fell to 12 GB and zram swap to
@@ -297,6 +334,25 @@ because the cached prefix does most of the prompt work.
 resident expert count drops from about 4,835 to about 3,645 of 10,240. The speedup is what is left after paying that:
 on a card where every expert already fits, the trade is different.
 
+### The MTP drafter is a dense-attention approximation
+
+`mtp_qwen4_rt.py` does not convert the drafter's indexer tensors, and the engine runs the retained MTP cells with
+**dense attention** instead of the model's indexer/top-k KV selection (QSA). This is an approximation, not the same
+computation:
+
+- The target model still verifies every draft, so an accepted token is the target's own — the approximation does not
+  by itself make answers wrong.
+- The draft distribution and the acceptance rate can differ from the indexer path; the measured 0.703 acceptance at
+  `--spec 2` is this approximation's number on the tested box.
+- At long context the drafter loses the indexer's compute advantage: dense attention reads every retained cell.
+- Full support means converting the indexer tensors and implementing the MTP QSA path in the engine; neither is done
+  here.
+
+Two defaults are deliberately **not** changed without a same-box A/B measurement: `--mtp-hnorm` stays `pooled` even
+though the MTP hidden norm is 8192 = 4 x 2048 wide and `stream` may be the structurally right reading, and
+`--spec-min-p` stays `0.0`. Changing either would change the draft distribution and invalidate the speed numbers
+quoted above; they need their own measurements first.
+
 ### The validity gate: watch the CPU pool's bandwidth
 
 The CPU expert pool has to read weights from RAM. When memory pressure has pushed those pages into zram swap, the
@@ -343,22 +399,34 @@ regression test asserts the flag directly and adds a case that distinguishes the
   text, and `--window-hashes` with `--adapt-every 0` to compare two builds' arithmetic.
 - The in-file MTP block and the sidecar are the same weights. Loading the sidecar (`--mtp`) is what enables drafting;
   the trunk view deliberately does not carry `blk.40`.
+- **The drafter runs a dense-attention approximation** of the model's indexer path (above). Acceptance and long-context
+  drafter cost are the approximation's, measured on one RTX 3080 Ti; the indexer tensors are not converted.
 
 ## Testing
 
 ```sh
 cd terminal
 .venv/bin/python -m unittest tools.test_strata_tokenizer tools.test_qwen4_split_gguf \
-    tools.test_qwen4_intake tools.test_make_profile
+    tools.test_qwen4_intake tools.test_make_profile tools.test_iq_pack \
+    tools.test_mtp_qwen4_rt tools.test_qwen4_run
 ```
 
-59 tests, 4 skipped (the skips need a tokenizer fixture that is not present).
+110 tests, 4 skipped (the skips need a tokenizer fixture that is not present).
 
 | Test | Checks |
 | --- | --- |
-| `test_qwen4_split_gguf.py` | The metadata truncation and F32 bytes; **Q8_0 block bytes survive the split unchanged**; a row count that does not match the metadata is refused. |
-| `test_strata_tokenizer.py` | `qwen4` is the `qwen35` rule with `ignore_merges`, including a case that separates the two rules; the English oracle. |
-| `test_make_profile.py` | `--n-layer` and the unchanged 48-layer default. |
+| `test_qwen4_split_gguf.py` | The metadata truncation and F32 bytes; **Q8_0 block bytes survive the split unchanged**; a row count that does not match the metadata is refused; a failed or interrupted write keeps the previous output and leaves no temporary file. |
+| `test_strata_tokenizer.py` | `qwen4` is the `qwen35` rule with `ignore_merges`, including a case that separates the two rules; the English oracle; a real GGUF → `extract()` → `from_dir()` round trip with an empty merge set, CJK whole words, combining marks, emoji and control characters. |
+| `test_make_profile.py` | `--n-layer` and the unchanged 48-layer default; the full 40-layer CLI path with its re-read verification. |
+| `test_qwen4_intake.py` | A `pre="qwen4"` set builds and probes (case A); the drafter report points at `tools/mtp_qwen4_rt.py` for Qwen4 and keeps `tools/mtp_pack.py` for Flash-Next. |
+| `test_iq_pack.py` | `native_experts.txt` is published last: an interrupted run leaves no completion marker, a resume does not depend on it, and a complete old pack survives a later interrupted index write. |
+| `test_mtp_qwen4_rt.py` | The four drafter artifacts are published only after a successful conversion, with a size-checked `complete.json`; a failed run keeps the previous set. |
+| `test_qwen4_run.py` | The launcher, offline with fake hardware and tools: `--check` changes nothing, free VRAM and a busy port are refused before preparation, the build uses the detected architecture and the full requirements, incomplete packs/drafters are rebuilt, and shared settings are merged without losing user keys. |
+
+The serving changes have their own regressions — `serve.test_effort_paths` and `serve.test_model_card_sampling`
+(34 tests: the Qwen4 effort dialect on all three API paths, config/shared/settings, and the Qwen4+MTP model-card
+defaults with explicit overrides) — and were re-run together with the wider serving suite around them (19 modules
+covering the frontend, models, settings, security, reasoning and thinking paths): 826 tests, 3 skipped, all passing.
 
 ## Relationship to PR #7774
 
@@ -393,10 +461,10 @@ count in `qsa_prompt_attn_parity.cpp` (a NaN fails every later comparison silent
   is not an option in the installer yet. The work is a setup entry that knows the trunk view is required — a normal
   family entry would offer the published shard 1 and fail — plus pack size, RAM and disk guidance. Serving was done
   first deliberately; this is a separate, contained piece.
-- **`qwen4_intake.py` does not know the `q4_lite` geometry or the `qwen4` pre-tokenizer yet.** It is a read-only
-  diagnostic and already classifies the trunk view as case B; teaching it the geometry would make its report exact.
 - **QSA at 16:2.** A `qsa_pattn` reduction tree and `px_head` permutation for G = 8 would enable the fast path. This is
   kernel work with a parity gate, not a constant change (see above).
+- **The MTP indexer path.** Converting the indexer tensors and implementing MTP QSA would replace the dense-attention
+  approximation (above); `--mtp-hnorm stream` and `--spec-min-p` need same-box A/B runs before their defaults change.
 - **Vision is not wired.** The model directory ships `mmproj-F16.gguf`; this adaptation is text-only.
 - **Concurrency and other cards are unmeasured.** All numbers are one request at a time on one RTX 3080 Ti. Multi-slot
   batching, AMD/Intel paths and cards with more VRAM need their own measurements before any claim is made.

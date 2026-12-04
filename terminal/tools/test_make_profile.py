@@ -10,12 +10,13 @@ import tempfile
 import unittest
 from collections import defaultdict
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import make_profile as MP  # noqa: E402
 
-NE = 4   # a tiny "experts per layer"; the layer count is fixed at MP.N_LAYER
+NE = 4   # a tiny "experts per layer"; individual tests may also choose a shorter trunk
 
 
 def write_trace(path, records):
@@ -27,9 +28,9 @@ def write_trace(path, records):
             f.write(struct.pack("<%df" % len(experts), *([1.0] * len(experts))))
 
 
-def full_base():
+def full_base(n_layer=MP.N_LAYER):
     """Every pair, in an order that differs from rank_profile's fill (e-major then layer)."""
-    return [(layer, e) for layer in range(MP.N_LAYER) for e in range(NE)]
+    return [(layer, e) for layer in range(n_layer) for e in range(NE)]
 
 
 class RankProfile(unittest.TestCase):
@@ -98,6 +99,39 @@ class Main(unittest.TestCase):
             # and without --reorder it is the base's order, untouched
             self.run_main([str(trace), "--base", str(base), "--n-expert", str(NE), "--out", str(out)])
             self.assertEqual(MP.read_profile(str(out), NE), full_base())
+    def test_an_interrupted_write_preserves_the_previous_profile(self):
+        # Profiles are cache inputs too: a stopped rewrite must not leave a valid-looking truncated file.
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "profile.bin"
+            out.write_bytes(b"previous profile")
+            real = MP.struct.pack
+
+            def interrupted(fmt, *args):
+                if fmt == "<HH":
+                    raise KeyboardInterrupt("stopped while writing pairs")
+                return real(fmt, *args)
+
+            with patch.object(MP.struct, "pack", interrupted):
+                with self.assertRaises(KeyboardInterrupt):
+                    MP.write_profile(str(out), [(0, 0)], NE, n_layer=1)
+            self.assertEqual(out.read_bytes(), b"previous profile")
+            self.assertFalse(Path(str(out) + ".tmp").exists())
+
+    def test_qwen4_forty_layer_profile_cli(self):
+        """--n-layer reaches the base reader, trace filter, writer and the CLI's own verification."""
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d) / "base40.bin"
+            out = Path(d) / "out40.bin"
+            trace = Path(d) / "t40.bin"
+            MP.write_profile(str(base), full_base(40), NE, n_layer=40)
+            write_trace(str(trace), [(39, [2]), (39, [2]), (39, [2]), (0, [3]), (40, [1])])
+            self.run_main([str(trace), "--base", str(base), "--reorder", "--n-expert", str(NE),
+                           "--n-layer", "40", "--out", str(out)])
+            ranked = MP.read_profile(str(out), NE, n_layer=40)
+            self.assertEqual(ranked[:2], [(39, 2), (0, 3)])
+            self.assertNotIn((40, 1), ranked)
+            self.assertEqual(len(ranked), 40 * NE)
+            self.assertEqual(set(ranked), set(full_base(40)))
 
 
 if __name__ == "__main__":

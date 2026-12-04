@@ -751,12 +751,17 @@ def drafter_report(files: list[FileInfo]) -> dict:
     for f in files:
         for t in f.tensors:
             types[t.type_name] = types.get(t.type_name, 0) + 1
+    arch = _arch_of(md)
+    note = ("drafter blocks %s of arch '%s': the Qwen4 drafter is packed by tools/mtp_qwen4_rt.py (not checked here)"
+            % (blks, arch)) if arch == "qwen4exp" and md.get("tokenizer.ggml.pre") == "qwen4" else (
+                "drafter blocks %s of arch '%s': the Flash-Next drafter is packed by tools/mtp_pack.py (not checked here)"
+                % (blks, arch))
     return {"files": [{"name": f.name, "path": f.path, "size": f.size, "tensors": len(f.tensors), "sha256": f.sha256} for f in files],
-            "architecture": _arch_of(md), "drafter": True, "size_bytes": sum(f.size for f in files), "tensor_count": len(names),
+            "architecture": arch, "drafter": True, "size_bytes": sum(f.size for f in files), "tensor_count": len(names),
             "block_indices": blks, "types": types, "general": general_report(md),
             "verdict": {"case": "-", "reading": "a separate MTP drafter file, not a model", "path": None, "backends": [], "blockers": [],
                         "warnings": [], "shape_fields_that_differ": [],
-                        "notes": ["drafter blocks %s of arch '%s': the Flash-Next drafter is packed by tools/mtp_pack.py (not checked here)" % (blks, _arch_of(md))]}}
+                        "notes": [note]}}
 
 
 def analyse_set(files: list[FileInfo], siblings: list[str] | None = None, build_tokenizer: bool = True,

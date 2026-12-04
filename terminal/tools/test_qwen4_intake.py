@@ -347,6 +347,16 @@ class SyntheticSets(unittest.TestCase):
         self.assertEqual(v["case"], "C")
         self.assertTrue(any("'qwen3'" in b and "pre" in b for b in v["blockers"]), v["blockers"])
 
+    def test_qwen4_pre_tokenizer_builds_and_roundtrips(self):
+        def qwen4(files):
+            files[0]["metadata"]["tokenizer.ggml.pre"] = "qwen4"
+        r = analyse(files_for("fn_unsloth_ud_q4_k_xl", "qwen4-pre", qwen4), build_tokenizer=True)
+        self.assertEqual(r["tokenizer"]["pre"], "qwen4")
+        self.assertEqual(r["tokenizer"]["pre_rule"], "qwen35")
+        self.assertTrue(r["tokenizer"]["builds"]["ok"], r["tokenizer"]["builds"])
+        self.assertIs(r["tokenizer"]["builds"]["roundtrip"], True)
+        self.assertEqual(r["verdict"]["case"], "A", r["verdict"]["blockers"])
+
     def test_known_layers_under_a_new_architecture_name_are_case_b(self):
         def rename(files):
             for f in files:
@@ -384,6 +394,26 @@ class SyntheticSets(unittest.TestCase):
         v = r["verdict"]
         self.assertEqual(v["case"], "B", v["blockers"])
         self.assertEqual([d["key"] for d in v["shape_fields_that_differ"]], ["qwen35moe.attention.key_length"])
+
+
+class Drafters(unittest.TestCase):
+    def report(self, name, pre):
+        path = pathlib.Path(_TMP.name) / (name + ".gguf")
+        write_header_only(path, {"general.architecture": "qwen4exp", "tokenizer.ggml.pre": pre},
+                          [("blk.40.nextn.hnorm.weight", [8192], 0, 0)])
+        info = Q.read_local(path)
+        self.assertTrue(Q.is_drafter([info]))
+        return Q.drafter_report([info])
+
+    def test_qwen4_sidecar_points_to_its_own_packer(self):
+        note = "\n".join(self.report("qwen4-mtp", "qwen4")["verdict"]["notes"])
+        self.assertIn("tools/mtp_qwen4_rt.py", note)
+        self.assertNotIn("tools/mtp_pack.py", note)
+
+    def test_flash_next_sidecar_keeps_the_existing_packer(self):
+        note = "\n".join(self.report("flash-next-mtp", "qwen35")["verdict"]["notes"])
+        self.assertIn("tools/mtp_pack.py", note)
+        self.assertNotIn("tools/mtp_qwen4_rt.py", note)
 
 
 class Output(unittest.TestCase):

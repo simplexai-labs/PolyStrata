@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -86,7 +87,7 @@ def rows_bytes(tensor) -> np.ndarray:
 
 class TrunkView(unittest.TestCase):
     def test_trunk_metadata_and_splits(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             src, out = Path(td) / "model-00001-of-00002.gguf", Path(td) / "trunk.gguf"
             vals = write_fixture(src)
             argv = sys.argv
@@ -132,7 +133,7 @@ class TrunkView(unittest.TestCase):
     def test_a_quantized_merged_tensor_keeps_its_blocks(self):
         # The published file's merged tensors are Q8_0 / Q5_K.  A block lies along ne0, so an output-row range
         # is a whole number of blocks: the parts must be the source bytes, not a re-quantization.
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             src, out = Path(td) / "model-00001-of-00002.gguf", Path(td) / "trunk.gguf"
             vals = write_fixture(src)
             argv = sys.argv
@@ -155,7 +156,7 @@ class TrunkView(unittest.TestCase):
 
     def test_a_row_count_that_disagrees_with_the_geometry_is_refused(self):
         # A wrong split would silently feed the kernels another tensor's rows, so the tool checks the count.
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             src, out = Path(td) / "model-00001-of-00002.gguf", Path(td) / "trunk.gguf"
             bad_src = Path(td) / "bad-00001-of-00002.gguf"
             write_fixture(src)
@@ -177,6 +178,7 @@ class TrunkView(unittest.TestCase):
             w.write_kv_data_to_file()
             w.write_tensors_to_file()
             w.close()
+            out.write_bytes(b"previous trunk")
             argv = sys.argv
             sys.argv = ["qwen4_split_gguf.py", "--gguf", str(bad_src), "--out", str(out)]
             try:
@@ -185,6 +187,31 @@ class TrunkView(unittest.TestCase):
             finally:
                 sys.argv = argv
             self.assertIn("output rows", buf.getvalue())
+            self.assertEqual(out.read_bytes(), b"previous trunk")
+            self.assertFalse(Path(str(out) + ".tmp").exists())
+
+    def test_an_interrupted_write_preserves_the_previous_output(self):
+        # A valid trunk is staged separately: a failure after tensor writing must not destroy an earlier GGUF.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            src, out = Path(td) / "model-00001-of-00002.gguf", Path(td) / "trunk.gguf"
+            write_fixture(src)
+            out.write_bytes(b"previous trunk")
+            real = gguf.GGUFWriter.write_tensors_to_file
+
+            def interrupted(writer):
+                real(writer)
+                raise KeyboardInterrupt("stopped after writing tensors")
+
+            argv = sys.argv
+            sys.argv = ["qwen4_split_gguf.py", "--gguf", str(src), "--out", str(out)]
+            try:
+                with patch.object(gguf.GGUFWriter, "write_tensors_to_file", interrupted):
+                    with self.assertRaises(KeyboardInterrupt):
+                        SPLIT.main()
+            finally:
+                sys.argv = argv
+            self.assertEqual(out.read_bytes(), b"previous trunk")
+            self.assertFalse(Path(str(out) + ".tmp").exists())
 
 
 if __name__ == "__main__":

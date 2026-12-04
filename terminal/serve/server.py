@@ -4961,6 +4961,9 @@ class Service:
             if key in special}
         # how the model writes a tool call (serve/frontend.py's OutputParser)
         pre = getattr(tokenizer, "pre", "")
+        # Qwen4 and Qwen3.8 share qwen4exp in GGUF; only the tokenizer distinguishes Qwen4's effort dialect and
+        # its model-card sampling with MTP.  Keep family=None: output parsing and tool markup use that structural value.
+        self.qwen4 = pre == "qwen4"
         self.call_format = "glm" if pre in ("glm4", "glm5", "flint", "laguna") else "gemma" if pre == "gemma4" else \
             "dsml" if pre in ("joyai-llm", "deepseek-v3") else "lfm2" if pre == "lfm2" else \
             "inkling" if pre == "inkling2" else "function"
@@ -5019,10 +5022,10 @@ class Service:
                 else PromptEncoder(tokenizer)
 
     def set_family(self, family: str | None) -> None:
-        """The model family (None: the Qwen form this server was written for)."""
+        """The structural model family (None: the Qwen form), with Qwen4's effort dialect selected separately."""
         self.family = family
         import serve.frontend as _frontend
-        _frontend.use_family(family)
+        _frontend.use_family("qwen4" if family is None and getattr(self, "qwen4", False) else family)
 
     _force_text = None
 
@@ -5256,14 +5259,15 @@ class Service:
             cfg = apply_saved_tuning(run_config(target["config"], self.cfg_overrides))
         except SystemExit as e:                           # read_config()'s word for a JSON mistake, with its place
             raise ValueError(f"{target['id']} cannot be loaded: {str(e).removeprefix('[strata] ')}") from None
-        try:
-            settings = model_settings(cfg, self.overrides)
-        except ValueError as e:
-            raise ValueError(f"{target['id']} cannot be loaded: its config: {e}") from None
         tpath = Path(cfg.get("tokenizer") or "")
         tok = load_tokenizer(tpath)
         if tok is None:
             raise ValueError(f"{target['id']} cannot be loaded: its tokenizer is missing ({tpath})")
+        try:
+            # The tokenizer identifies Qwen4 before its xhigh/high/low/off config is validated.
+            settings = model_settings(cfg, self.overrides, qwen4=getattr(tok, "pre", "") == "qwen4")
+        except ValueError as e:
+            raise ValueError(f"{target['id']} cannot be loaded: its config: {e}") from None
         tpl = tpath / "chat_template.jinja"
         return cfg, settings, tok, ChatTemplate(tpl if tpl.exists() else ROOT / "serve/chat_template.jinja")
 
@@ -5644,7 +5648,7 @@ class Service:
         try:
             self.shared = clean_shared_defaults(
                 json.loads(Path(self.shared_path).read_text(encoding="utf-8")),
-                hy4=self.hy4, inkling=self.call_format == "inkling")
+                hy4=self.hy4, inkling=self.call_format == "inkling", qwen4=self.qwen4)
             if self.shared:
                 print("[strata] other apps use the settings: " +
                       ", ".join(f"{k}={v}" for k, v in self.shared.items()), flush=True)
@@ -6206,7 +6210,7 @@ class Service:
 
     def set_shared(self, defaults) -> dict:
         """The settings every client gets for what it leaves out; {} / None = clients use their own again."""
-        self.shared = clean_shared_defaults(defaults, hy4=self.hy4, inkling=self.call_format == "inkling")
+        self.shared = clean_shared_defaults(defaults, hy4=self.hy4, inkling=self.call_format == "inkling", qwen4=self.qwen4)
         if self.shared_path:
             try:
                 if self.shared:
@@ -7387,9 +7391,10 @@ class Service:
         `force` (forced_call): the opening of the call the reply must make - see prepare()."""
         # the model card's sampling for this thinking state, then the config's block, then the settings shared with
         # apps; the request's own fields win over all of them
-        # #3354: when MTP drafting is active (has_mtp) and the request does not explicitly ask for sampling,
-        # omitted sampling parameters remain greedy so MTP drafts are not silently disabled by model card defaults.
-        mtp_greedy = self.has_mtp and not request_asks_sampling(sampling, self.shared, self.sampling_defaults)
+        # #3354: MTP requests that specify no sampling stay greedy, except Qwen4: its official sampled defaults
+        # also apply with the MTP sidecar.  Request/shared/config sampling still wins, and explicit zero stays greedy.
+        mtp_greedy = (self.has_mtp and not getattr(self, "qwen4", False)
+                      and not request_asks_sampling(sampling, self.shared, self.sampling_defaults))
         card = {} if mtp_greedy else model_card_sampling(
             self.model_arch, thinking,
             greedy=asks_greedy(sampling, self.shared, self.sampling_defaults),
@@ -9590,7 +9595,8 @@ def make_handler(svc: Service):
             if not svc.loaded() and not getattr(svc.engine, "unloaded", False):
                 self._json(503, {"error": {"message": "the engine is not running"}})
                 return
-            card_defaults = {} if (svc.has_mtp and not request_asks_sampling(svc.shared, svc.sampling_defaults)) else \
+            card_defaults = {} if (svc.has_mtp and not getattr(svc, "qwen4", False)
+                                   and not request_asks_sampling(svc.shared, svc.sampling_defaults)) else \
                 model_card_sampling(svc.model_arch, True, greedy=asks_greedy(svc.shared, svc.sampling_defaults))
             defaults = {**card_defaults,
                         **svc.sampling_defaults, **svc.shared}
@@ -10662,7 +10668,7 @@ def run_config(path, overrides: dict | None = None) -> dict:
     return cfg
 
 
-def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
+def model_settings(cfg: dict, overrides: dict | None = None, qwen4: bool = False) -> dict:
     """#37: what a model's own run config sets on the Service ({attribute: value}), read at the start and again at every
     switch to that model (Service.apply_settings).  `overrides` are the command line's --(no-)fit-max-tokens, --idle-unload,
     --min-free-vram-mib and --before-load, which win for every model.  ValueError names a bad value; nothing is set
@@ -10687,7 +10693,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         is_ink = ("inkling" in str(cfg.get("model_name") or "").lower()
                   or any("inkling" in str(x).lower() for x in (cfg.get("args") or ())))
         effort = clean_shared_defaults({"reasoning_effort": cfg["reasoning_effort"]},
-                                       hy4=hy4_kind.is_hy4(cfg), inkling=is_ink).get("reasoning_effort")
+                                       hy4=hy4_kind.is_hy4(cfg), inkling=is_ink, qwen4=qwen4).get("reasoning_effort")
     mode = str(cfg.get("anthropic_thinking") or "model")   # #278: "on_request" = only when the request asks
     if mode not in ("model", "on_request"):
         raise ValueError(f"anthropic_thinking must be \"model\" or \"on_request\", not {mode!r}")
@@ -11273,7 +11279,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.pin_cache_mib is not None:
         overrides["pin_cache_mib"] = a.pin_cache_mib
     try:
-        settings = model_settings(cfg, overrides)       # #37: the model's own settings, read again at every switch
+        settings = model_settings(cfg, overrides, qwen4=getattr(tok, "pre", "") == "qwen4")  # #37: the model's own settings
     except ValueError as e:
         raise SystemExit(f"[strata] config {e}")
     if a.engine == "strata":
@@ -11466,7 +11472,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         svc.models_root = Path(a.config).resolve().parent   # the other models' configs are beside this one
     if a.config:                                        # the settings shared with other apps, from last time
         svc.shared_path = str(Path(a.config).with_suffix("")) + ".shared-settings.json"
-        svc.shared = load_shared_settings(svc.shared_path)      # #4933: one unknown key no longer clears the rest
+        svc.shared = load_shared_settings(svc.shared_path, qwen4=svc.qwen4)  # #4933: one unknown key no longer clears the rest
         if svc.shared:
             print("[strata] other apps use the settings: " +
                   ", ".join(f"{k}={v}" for k, v in svc.shared.items()), flush=True)

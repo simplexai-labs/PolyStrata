@@ -66,12 +66,18 @@ def write_profile(path, ranked, n_expert=N_EXPERT, n_layer=None):
     table = [[-1] * n_expert for _ in range(nl)]
     for slot, (layer, e) in enumerate(ranked):
         table[layer][e] = slot
-    with open(path, "wb") as f:
-        f.write(MAGIC + struct.pack("<5I", VERSION, nl, n_expert, len(ranked), len(ranked)))
-        for layer, e in ranked:
-            f.write(struct.pack("<HH", layer, e))
-        for layer in range(nl):
-            f.write(struct.pack("<%di" % n_expert, *table[layer]))
+    target = Path(path)
+    tmp = Path(str(target) + ".tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(MAGIC + struct.pack("<5I", VERSION, nl, n_expert, len(ranked), len(ranked)))
+            for layer, e in ranked:
+                f.write(struct.pack("<HH", layer, e))
+            for layer in range(nl):
+                f.write(struct.pack("<%di" % n_expert, *table[layer]))
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def rank_profile(base_pairs, trace_freq, n_expert=N_EXPERT, no_base=False, reorder=False, n_layer=None):

@@ -337,9 +337,9 @@ class Tokenizer:
         tokens = [None] * len(vocab)
         for t, i in vocab.items():
             tokens[i] = t
-        # a vocabulary whose pieces can hold a newline keeps its merges as JSON
+        # a vocabulary whose pieces can hold a newline keeps its merges as JSON; splitlines also reads an empty merge set as []
         merges = json.loads((path / "merges.json").read_text(encoding="utf-8")) if (path / "merges.json").exists() \
-            else (path / "merges.txt").read_text(encoding="utf-8").split("\n")
+            else (path / "merges.txt").read_text(encoding="utf-8").splitlines()
         types = json.loads((path / "token_type.json").read_text())
         # the pre-tokenizer's name and the GGUF's special ids (a directory from before they mattered has neither)
         meta = json.loads((path / "tokenizer.json").read_text(encoding="utf-8")) \
@@ -743,6 +743,8 @@ def extract(gguf_path, out_dir) -> dict:
                               if tk.pre_sequence
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_GPT4O), with tokenizer.json's "
                               "ignore_merges" if tk.pre_pattern == GPT4O_PATTERN
+                              else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_QWEN35), with qwen4 "
+                              "ignore_merges" if tk.pre == "qwen4"
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_CHATGLM4)" if tk.ignore_merges
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_QWEN2)"
                               if tk.pre_pattern == QWEN2_PATTERN

@@ -181,6 +181,10 @@ EFFORT = {"none": None, "off": None, "minimal": None, "disabled": None, "false":
 
 
 _EFFORT_QWEN = dict(EFFORT)
+# Qwen4's own template has xhigh/high/low/off, defaults to high, and has no medium.  It shares the GGUF
+# architecture qwen4exp with Qwen3.8, so Service selects this table only from the tokenizer's pre="qwen4".
+_EFFORT_QWEN4 = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
+                 "low": "low", "high": "high", "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
 _EFFORT_INKLING = {"none": None, "off": None, "disabled": None, "false": None,
                    "minimal": "minimal", "low": "low", "medium": 0.4, "high": "high",
                    "xhigh": "xhigh", "max": "max", "maximum": "max"}
@@ -188,8 +192,8 @@ _FAMILY: str | None = None
 
 
 def use_family(family: str | None) -> None:
-    """The reasoning-effort words of the model family this server runs (module state, like ENV_TO_USER): the Qwen table, Hy4-Flash's
-    (its template knows no_think, high and max: serve/hy4_dialect.py), or Inkling 2's (minimal, low, medium, high, xhigh, max, or 0..0.99)."""
+    """The reasoning-effort words of the model family this server runs (module state, like ENV_TO_USER): the Qwen table,
+    Qwen4's own xhigh/high/low/off table, Hy4-Flash's (serve/hy4_dialect.py), or Inkling 2's."""
     global _FAMILY
     _FAMILY = family
     EFFORT.clear()
@@ -199,6 +203,9 @@ def use_family(family: str | None) -> None:
         return
     if family == "inkling":
         EFFORT.update(_EFFORT_INKLING)
+        return
+    if family == "qwen4":
+        EFFORT.update(_EFFORT_QWEN4)
         return
     EFFORT.update(_EFFORT_QWEN)
 
@@ -232,18 +239,23 @@ def effort_kwargs(value) -> dict:
         raise ValueError(f"unknown reasoning effort {value!r}: use none, minimal, low, medium, high, xhigh, max or 0..0.99")
     key = str(value).strip().lower()
     if key not in EFFORT:
-        raise ValueError(f"unknown reasoning effort {value!r}: use none, low, medium or high")
+        choices = "none, off, low, high or xhigh" if _FAMILY == "qwen4" else "none, low, medium or high"
+        raise ValueError(f"unknown reasoning effort {value!r}: use {choices}")
     level = EFFORT[key]
     return {"enable_thinking": False} if level is None else {"reasoning_effort": level}
 
 
 def budget_effort(tokens) -> dict:
-    """Anthropic's thinking budget (budget_tokens) -> a level: under 2K low, under 8K medium, else high (clamped through EFFORT for Hy4-Flash)."""
+    """Anthropic's thinking budget -> low below 2K; Qwen4 uses high below 8K and xhigh above it,
+    while the generic Qwen dialect uses medium below 8K and its high (xhigh) above it."""
     try:
         n = int(tokens)
     except (TypeError, ValueError):
         return {}
-    level = EFFORT.get("low", "low") if n < 2048 else EFFORT.get("medium", "medium") if n < 8192 else EFFORT["high"]
+    if _FAMILY == "qwen4":
+        level = EFFORT["low"] if n < 2048 else EFFORT["high"] if n < 8192 else EFFORT["xhigh"]
+    else:
+        level = EFFORT.get("low", "low") if n < 2048 else EFFORT.get("medium", "medium") if n < 8192 else EFFORT["high"]
     return {"reasoning_effort": level}
 
 

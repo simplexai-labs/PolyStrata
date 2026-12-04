@@ -473,6 +473,36 @@ class PreTokenizerType(unittest.TestCase):
         self.assertEqual(q4.encode("ab"), [2])
         self.assertEqual(ST.Tokenizer(toks, [], None, "qwen35").encode("ab"), [0, 1])
 
+    def test_qwen4_extract_from_dir_preserves_rule_and_provenance(self):
+        """The pack, not just an in-memory Tokenizer, keeps Qwen4's split and whole-piece lookup."""
+        import tempfile
+        from gguf_writer import GGUFWriter
+        whole = "".join(ST.BYTE_TO_UNICODE[b] for b in "俱乐部".encode("utf-8"))
+        tokens = [ST.BYTE_TO_UNICODE[b] for b in range(256)] + [whole]
+        w = GGUFWriter()
+        w.add("tokenizer.ggml.model", "gpt2")
+        w.add("tokenizer.ggml.pre", "qwen4")
+        w.add("tokenizer.ggml.tokens", tokens, "array:string")
+        w.add("tokenizer.ggml.merges", [], "array:string")
+        w.add("tokenizer.ggml.token_type", [1] * len(tokens), "array:i32")
+        w.add("tokenizer.chat_template", "{{ messages }}")
+        with tempfile.TemporaryDirectory() as d:
+            source = w.write(Path(d) / "qwen4.gguf")
+            pack = Path(d) / "pack"
+            cfg = ST.extract(source, pack)
+            tk = ST.Tokenizer.from_dir(pack / "tokenizer")
+            self.assertEqual(tk.pre, "qwen4")
+            self.assertEqual(tk.pre_pattern, ST.QWEN35_PATTERN)
+            self.assertTrue(tk.ignore_merges)
+            self.assertTrue(cfg["ignore_merges"])
+            self.assertEqual(tk.encode("俱乐部"), [len(tokens) - 1])
+            for text in ("Hello, 俱乐部!", "e\u0301\u0301 combining", "🙂\r\n\x00plain"):
+                with self.subTest(text=text):
+                    self.assertEqual(tk.decode(tk.encode(text), errors="strict"), text)
+            self.assertIn("QWEN35", cfg["pre_pattern_source"])
+            self.assertIn("ignore_merges", cfg["pre_pattern_source"])
+            self.assertNotIn("CHATGLM4", cfg["pre_pattern_source"])
+
     def test_accepted_types_split_as_before(self):
         rnd = random.Random(7)
         toks = [chr(i) for i in range(32, 127)] + ["\n", "\t", "你", "好"]

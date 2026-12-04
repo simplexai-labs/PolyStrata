@@ -762,16 +762,21 @@ def main() -> int:
         htmp.replace(out / "hadamard.txt")
     else:
         (out / "hadamard.txt").unlink(missing_ok=True)      # a previous Hadamard model's, packed into this folder
-    tmp = out / "native_experts.txt.tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fo:
-        fo.write(text)
-    tmp.replace(out / "native_experts.txt")
+    def publish_native_experts():
+        # This is the pack's completion marker: publish it only after every selected expert artifact is complete.
+        tmp = out / "native_experts.txt.tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fo:
+            fo.write(text)
+        tmp.replace(out / "native_experts.txt")
+
     if a.skip_experts or not a.experts_bin:
         if path.exists() and not a.experts_bin:
             print("note: %s/experts.bin exists; the engine reads it instead of the GGUF" % out)
+        publish_native_experts()
         return 0
     if reuse:
         print("experts.bin was cut from this model's shards (%s); not rewritten" % sidecar.name)
+        publish_native_experts()
         return 0
     # written under a temporary name and renamed when complete, then the sidecar: an interrupted write leaves no
     # experts.bin, and an experts.bin without its sidecar is never reused
@@ -822,6 +827,7 @@ def main() -> int:
     side_tmp = out / "experts.bin.src.json.tmp"
     side_tmp.write_text(json.dumps(want, indent=2) + "\n", encoding="utf-8")
     side_tmp.replace(sidecar)
+    publish_native_experts()
     print("experts.bin: %d layers, %.2f GiB" % (len(layout), offset / 2**30))
     return 0
 

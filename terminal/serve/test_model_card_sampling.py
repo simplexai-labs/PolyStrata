@@ -55,10 +55,15 @@ class ModelCardSampling(unittest.TestCase):
         self.svc.sampling_defaults = {}
         self.svc.shared = {}
         self.svc.config_effort = None
+        self.svc.qwen4 = False
+        self.svc.has_mtp = False
+        self.svc.set_family(None)
 
     def tearDown(self):
         self.svc.model_arch = None
+        self.svc.qwen4 = False
         self.svc.has_mtp = False
+        self.svc.set_family(None)
 
     def keys(self, **body):
         body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 8, **body}
@@ -67,6 +72,10 @@ class ModelCardSampling(unittest.TestCase):
                                      headers={"Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=10).read()
         return StrataEngine.sampling_keys(self.engine.sampling)
+
+    def props(self):
+        with urllib.request.urlopen(self.base + "/props", timeout=10) as response:
+            return json.load(response)["default_generation_settings"]["params"]
 
     def test_tables(self):
         self.assertEqual(model_card_sampling("qwen4exp", True), {"temperature": 1.0, "top_p": 0.95, "top_k": 20})
@@ -164,6 +173,47 @@ class ModelCardSampling(unittest.TestCase):
         k = self.keys(temperature=0)
         self.assertNotIn("temperature", k)
         self.assertNotIn("penalty_present", k)
+
+    def test_qwen4_mtp_uses_the_model_card_by_default(self):
+        # Qwen4 and Qwen3.8 share the qwen4exp GGUF architecture.  Only pre=qwen4 opts out of #3354's
+        # MTP greedy default: Qwen4's official sampled settings are the default even with its MTP sidecar.
+        self.svc.qwen4 = True
+        self.svc.has_mtp = True
+        self.svc.set_family(None)
+        k = self.keys()
+        self.assertIn("temperature=1.0", k)
+        self.assertIn("top_p=0.95", k)
+        self.assertIn("top_k=20", k)
+        k = self.keys(reasoning_effort="none")
+        self.assertIn("temperature=0.7", k)
+        self.assertIn("top_p=0.8", k)
+        self.assertIn("top_k=20", k)
+        self.assertIn("penalty_present=1.5", k)
+        props = self.props()
+        self.assertEqual(props["temperature"], 1.0)
+        self.assertEqual(props["top_p"], 0.95)
+        self.assertEqual(props["top_k"], 20)
+
+    def test_qwen4_mtp_explicit_zero_and_overrides_still_win(self):
+        self.svc.qwen4 = True
+        self.svc.has_mtp = True
+        self.svc.set_family(None)
+        k = self.keys(temperature=0, reasoning_effort="none")
+        self.assertNotIn("temperature", k)
+        self.assertNotIn("penalty_present", k)
+        self.svc.sampling_defaults = {"temperature": 0.6, "top_k": 40}
+        self.assertIn("temperature=0.6", self.keys())
+        self.assertIn("top_k=40", self.keys())
+        self.svc.shared = {"temperature": 0.2}
+        self.assertIn("temperature=0.2", self.keys())
+        self.assertIn("temperature=0.3", self.keys(temperature=0.3))
+
+    def test_other_qwen4exp_mtp_default_stays_greedy(self):
+        # pre is not qwen4: Qwen3.8-Flash-Next keeps the existing MTP behaviour.
+        self.svc.qwen4 = False
+        self.svc.has_mtp = True
+        self.assertEqual(self.keys(), "")
+        self.assertNotIn("temperature", self.props())
 
     def test_request_asks_sampling(self):
         self.assertFalse(request_asks_sampling())

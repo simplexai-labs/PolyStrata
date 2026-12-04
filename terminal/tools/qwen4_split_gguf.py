@@ -90,52 +90,65 @@ def main() -> int:
     splits = merged_splits(meta)
     drop_prefix = "blk.%d." % trunk
 
-    w = gguf.GGUFWriter(a.out, arch="qwen4exp")
+    out = Path(a.out)
+    tmp = Path(str(out) + ".tmp")
+    w = gguf.GGUFWriter(str(tmp), arch="qwen4exp")
     w.data_alignment = r.alignment
     written = 0
-    for key, f in r.fields.items():
-        # The output is one shard: split.count / split.no / split.tensors.count of the source would make the
-        # engine and the packer look for shards beside it.
-        if key.startswith("GGUF.") or key == "general.architecture" or key.startswith("split."):
-            continue
-        vtype = gguf.GGUFValueType(f.types[0])
-        subtype = gguf.GGUFValueType(f.types[1]) if len(f.types) > 1 else None
-        val = f.contents()
-        if key == p + "block_count":
-            val = trunk
-        elif key == p + "nextn_predict_layers":
-            continue
-        elif key in (p + "attention.compress_ratios", p + "attention.recurrent_layers"):
-            val = list(val)[:trunk]
-        w.add_key_value(key, val, vtype, subtype)
+    finished = False
+    try:
+        for key, f in r.fields.items():
+            # The output is one shard: split.count / split.no / split.tensors.count of the source would make the
+            # engine and the packer look for shards beside it.
+            if key.startswith("GGUF.") or key == "general.architecture" or key.startswith("split."):
+                continue
+            vtype = gguf.GGUFValueType(f.types[0])
+            subtype = gguf.GGUFValueType(f.types[1]) if len(f.types) > 1 else None
+            val = f.contents()
+            if key == p + "block_count":
+                val = trunk
+            elif key == p + "nextn_predict_layers":
+                continue
+            elif key in (p + "attention.compress_ratios", p + "attention.recurrent_layers"):
+                val = list(val)[:trunk]
+            w.add_key_value(key, val, vtype, subtype)
 
-    for t in r.tensors:
-        if t.name.startswith(drop_prefix) or t.name == "per_layer_token_embd.weight":
-            continue
-        data = t.data
-        if t.name in splits:
-            rows = int(t.shape[1]) if len(t.shape) > 1 else 1
-            want = splits[t.name][-1][2]
-            if rows != want:
-                print("%s: %d output rows, the geometry says %d" % (t.name, rows, want))
-                return 1
-            # row_bytes counts BYTES: a quantized tensor's view is already uint8, an F32/BF16 one is not.
-            row_bytes = data.nbytes // rows
-            flat = data.reshape(-1).view(np.uint8)
-            for name, r0, r1 in splits[t.name]:
-                part = np.ascontiguousarray(flat[r0 * row_bytes:r1 * row_bytes]).reshape(r1 - r0, row_bytes)
-                w.add_tensor(name, part, raw_dtype=t.tensor_type)
+        for t in r.tensors:
+            if t.name.startswith(drop_prefix) or t.name == "per_layer_token_embd.weight":
+                continue
+            data = t.data
+            if t.name in splits:
+                rows = int(t.shape[1]) if len(t.shape) > 1 else 1
+                want = splits[t.name][-1][2]
+                if rows != want:
+                    print("%s: %d output rows, the geometry says %d" % (t.name, rows, want))
+                    return 1
+                # row_bytes counts BYTES: a quantized tensor's view is already uint8, an F32/BF16 one is not.
+                row_bytes = data.nbytes // rows
+                flat = data.reshape(-1).view(np.uint8)
+                for name, r0, r1 in splits[t.name]:
+                    part = np.ascontiguousarray(flat[r0 * row_bytes:r1 * row_bytes]).reshape(r1 - r0, row_bytes)
+                    w.add_tensor(name, part, raw_dtype=t.tensor_type)
+                    written += 1
+            else:
+                w.add_tensor(t.name, data, raw_dtype=t.tensor_type)
                 written += 1
-        else:
-            w.add_tensor(t.name, data, raw_dtype=t.tensor_type)
-            written += 1
-        if written % 64 == 0:
-            print("%d tensors" % written, flush=True)
+            if written % 64 == 0:
+                print("%d tensors" % written, flush=True)
 
-    w.write_header_to_file()
-    w.write_kv_data_to_file()
-    w.write_tensors_to_file()
-    w.close()
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        tmp.replace(out)
+        finished = True
+    finally:
+        if not finished:
+            try:
+                w.close()
+            except Exception:
+                pass
+            tmp.unlink(missing_ok=True)
     print("wrote %s: %d tensors, trunk %d (+%d MTP left out), %d splits"
           % (a.out, written, trunk, n_mtp, sum(len(v) for v in splits.values())))
     return 0

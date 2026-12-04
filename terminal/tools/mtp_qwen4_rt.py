@@ -25,7 +25,9 @@ Then run the engine with `--mtp .../mtp/rt --spec 4`.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +41,7 @@ Q = gguf.GGMLQuantizationType
 NL = chr(10)
 # The sidecar's MTP block index: block_count - nextn_predict_layers.
 BLOCK = "blk.40."
+ARTIFACTS = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
 
 
 def q8_0(values: np.ndarray) -> bytes:
@@ -75,15 +78,7 @@ class Out:
         return self.off
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--gguf", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--plus-one-norms", action="store_true",
-                    help="GemmaRMSNorm weights are stored as w-1: add 1 before writing (the Flash-Next checkpoint's convention)")
-    a = ap.parse_args()
-    out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
+def convert(a: argparse.Namespace, work: Path, out: Path) -> int:
     r = gguf.GGUFReader(a.gguf)
     T = {t.name: t for t in r.tensors}
 
@@ -113,7 +108,7 @@ def main() -> int:
         v = vals(name)
         return v + 1.0 if a.plus_one_norms else v
 
-    o = Out(out)
+    o = Out(work)
     # ---- input branches: eh_proj -> fc_embedding | fc_hidden (columns 0..N-1 = embedding, N..2N-1 = hidden)
     eh = mat(BLOCK + "nextn.eh_proj.weight")
     n = eh.shape[0]
@@ -200,12 +195,12 @@ def main() -> int:
     ubytes = np.ascontiguousarray(ut.data).reshape(ne, ff, gu_row)
     dbytes = np.ascontiguousarray(dt.data).reshape(ne, h, d_row)
     blob = 2 * ff * gu_row + h * d_row
-    with open(out / "experts.bin", "wb") as f:
+    with open(work / "experts.bin", "wb") as f:
         for e in range(ne):
             f.write(gbytes[e].tobytes())
             f.write(ubytes[e].tobytes())
             f.write(dbytes[e].tobytes())
-    (out / "experts.txt").write_text(
+    (work / "experts.txt").write_text(
         NL.join(["format native",
                  f"gu_type {int(Q.Q8_0)}",
                  f"d_type {int(Q.Q8_0)}",
@@ -216,6 +211,34 @@ def main() -> int:
         encoding="utf-8")
     print(f"wrote {out}: dense.bin {dense_bytes} B ({len(o.lines)} tensors), experts.bin {ne * blob} B "
           f"({ne} x {blob} B Q8_0)")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--gguf", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--plus-one-norms", action="store_true",
+                    help="GemmaRMSNorm weights are stored as w-1: add 1 before writing (the Flash-Next checkpoint's convention)")
+    a = ap.parse_args()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    complete = out / "complete.json"
+    # A rerun invalidates the old set before conversion starts. New files are published only after every conversion
+    # succeeds, and the size-checked completion record is published last.
+    complete.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix=out.name + ".tmp-", dir=out.parent) as tmp:
+        work = Path(tmp)
+        convert(a, work, out)
+        sizes = {name: (work / name).stat().st_size for name in ARTIFACTS}
+        (work / "complete.json").write_text(json.dumps({
+            "schema": 1,
+            "source": {"name": Path(a.gguf).name, "size": Path(a.gguf).stat().st_size},
+            "artifacts": sizes,
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        for name in ARTIFACTS:
+            (work / name).replace(out / name)
+        (work / "complete.json").replace(complete)
     return 0
 
 
