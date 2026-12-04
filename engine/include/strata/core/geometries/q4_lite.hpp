@@ -1,5 +1,7 @@
 // include/strata/core/geometries/q4_lite.hpp - G1, the 35B-A3B class scaled onto Flash-Next's layer set: hidden 2048, 40 layers, 16:2 heads, 32 GDN value heads, 256 experts top-8, ff 512, hc low rank 256
-// A synthetic target (phaseA-tests/qwen4/GEOMETRY-MAP.md section 5), not a published model.
+// Matches the published Qwen4-35B-A3B (qwen4exp): 40 trunk layers + 1 in-file nextn MTP block (block_count 41).
+// The MTP block is served by the external drafter (--mtp), not the trunk decode; n_mtp_layers records it so the
+// geometry guard accepts the file.  Originally a synthetic target (phaseA-tests/qwen4/GEOMETRY-MAP.md section 5).
 #pragma once
 
 namespace strata::core {
@@ -19,6 +21,7 @@ inline constexpr ModelGeometry kCompiledGeometry = [] {
     g.n_expert_used = 8;
     g.n_ff = 512;
     g.n_ff_shexp = 512;
+    g.n_mtp_layers = 1;
     return g;
 }();
 

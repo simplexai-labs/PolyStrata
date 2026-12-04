@@ -1,0 +1,285 @@
+# Qwen4-35B-A3B: the trunk view, the MTP layer and speed
+
+This page is for people who run [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (35B mixture of experts,
+3B active, 256 experts, top-8) with PolyStrata on the Strata project's own engine path. The GGUF architecture is
+`qwen4exp`: 40 trunk layers, 30 of them recurrent (GDN) and 10 full attention with a compressed KV selection (QSA),
+plus hyper-connections on every block. For sizes and memory see [MODELS.md](MODELS.md).
+
+The numbers below were measured on one RTX 3080 Ti (12 GB). This is a 12 GB hybrid-mode run: about a third of the
+experts stay in VRAM and the rest are read from RAM over PCIe, so a card with more memory will be faster.
+
+## What the published file contains
+
+Unsloth's [Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) ships three things the engine reads
+separately:
+
+| File | What it holds |
+| --- | --- |
+| `UD-IQ4_XS/...-00001-of-00002.gguf` | The trunk **and** the MTP block: `block_count` 41, `nextn_predict_layers` 1, so `blk.40.*` is the drafter, not a trunk layer. Also the fused projections. |
+| `UD-IQ4_XS/...-00002-of-00002.gguf` | One tensor, `per_layer_token_embd.weight` (PLE), and no metadata at all. |
+| `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | The same `blk.40` drafter on its own, Q8_0, 2.0 GB. |
+
+Two consequences for the pack:
+
+- **The trunk view.** The engine's geometry counts `block_count - nextn_predict_layers` layers, and the MTP block is
+  loaded as a drafter, not as layer 40. `tools/qwen4_split_gguf.py` writes a 40-layer view of shard 1: it drops
+  `blk.40.*` and `per_layer_token_embd.weight`, sets `block_count` to 40, removes `nextn_predict_layers`, truncates
+  `attention.compress_ratios` and `attention.recurrent_layers` to the trunk, and removes the `split.*` keys.
+- **The fused projections.** `attn_qkv_gate`, `ssm_beta_alpha` and the hyper-connections' `*_down_inject` are one
+  tensor each where the engine expects two or three. The splitter separates them **by byte rows, without
+  re-quantizing**: every block format here (Q8_0, Q5_K, Q4_K, IQ4_XS) is self-contained along the input dimension, so
+  an output-row slice of the quantized bytes is exactly the quantized slice of the matrix. The row order is the one
+  llama.cpp's `qwen4exp` loader reads: qkv then gate, beta then alpha, down then inject. The widths come from the
+  metadata (`state` 128, `group` 16, `inner` 4096 here), not from constants.
+
+`tools/iq_pack.py` refuses a file that still has fused names and points at the splitter, so a pack can never be built
+from the unsplit shard by accident.
+
+## Quick start
+
+Four steps, then run. `M` is the model directory and `P` the pack directory.
+
+```sh
+# 1. the 40-layer trunk view (keeps the quantized bytes; ~20 GB, needs room beside the original)
+python terminal/tools/qwen4_split_gguf.py \
+    --gguf "$M/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" \
+    --out  "$M/trunk40/Qwen4-35B-A3B-UD-IQ4_XS-trunk40.gguf"
+
+# 2. the native pack (--compat-bf16 is required: the small projections must reach the engine as BF16)
+python terminal/tools/iq_pack.py --gguf "$M/trunk40/Qwen4-35B-A3B-UD-IQ4_XS-trunk40.gguf" \
+    --out "$P" --compat-bf16
+
+# 3. an even expert profile: 40 layers x 256 experts (make_profile.py defaults to Flash-Next's 48)
+python terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256 --out "$P/expert-profile.bin"
+
+# 4. the MTP sidecar as a drafter runtime (optional, but it is where the speed is)
+python terminal/tools/mtp_qwen4_rt.py --gguf "$M/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf" --out "$P/mtp-rt"
+```
+
+Then:
+
+```sh
+T="$M/trunk40/Qwen4-35B-A3B-UD-IQ4_XS-trunk40.gguf"
+./build-q4lite/strata --pack "$P" \
+    --native "$T" --native-dense-gguf "$T" \
+    --ple-gguf "$M/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf" \
+    --expert-profile "$P/expert-profile.bin" \
+    --mtp "$P/mtp-rt" --spec 2 --prefill auto \
+    --tokens-file prompt.txt --max-new 256 --greedy --vram-reserve-mib 512
+```
+
+Three things that are easy to get wrong:
+
+- **Name the trunk view in `--native-dense-gguf` too.** With only `--native`, the engine adds the `--ple-gguf` file to
+  the dense list, and shard 2 then arrives twice; the load is refused as a duplicate tensor.
+- **`--ple-gguf` is shard 2**, the PLE file, not a second half of the trunk.
+- **`--expert-profile` is not optional in practice.** A native IQ pack needs `--spec T` (T >= 2) and `--prefill`, and
+  serving without a profile has been reported to crash ([#7777](https://github.com/Niko1221/Strata/issues/7777)).
+
+The build used here:
+
+```sh
+cmake -G Ninja -S engine -B build-q4lite -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON \
+    -DSTRATA_BUILD_TESTS=OFF -DSTRATA_GEOMETRY=q4_lite -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_Q6K_EXPERTS=ON \
+    "-DCMAKE_CUDA_ARCHITECTURES=86-real;86-virtual" \
+    -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_CUDA_HOST_COMPILER=g++-14
+cmake --build build-q4lite --target strata -j"$(nproc)"
+```
+
+## Serving it
+
+The run config is `terminal/strata-qwen4-35b-ud-iq4_xs.json`; `terminal/models.json` supplies the registry facts the
+engine path cannot derive from a `--model` argument (this config names its file with `--native`, which the Strata
+engine's main argument loop reads — `--model` is only recognised by the qwen35moe family pre-scan).
+
+```sh
+cd terminal
+.venv/bin/python -m serve.server --engine strata \
+    --config strata-qwen4-35b-ud-iq4_xs.json --host 127.0.0.1 --port 8080
+```
+
+The server adds `--serve` itself. It binds loopback only and sets no API key; add `api_key` to the config before
+binding any other address.
+
+**Context: 131072 tokens with `--kv-grow`.** A 12 GB card cannot reserve KV for 128K tokens up front, so the config
+uses `--kv-grow`: KV occupies only the cells a request actually reaches, the rest of VRAM stays with the expert cache,
+and slots are handed back as the context grows. It requires a single GPU and `--expert-profile`, both of which this
+config already has. At 131072 the cache holds **3305 resident experts in 5.24 GiB** (3539 / 5.62 GiB at 8192), so the
+long context costs about 234 experts, not the answer quality. `--kv fp16|int8|q4_0|k8v4` and `--kv-resident N` are the
+other levers if you need to trade KV precision or stream KV from RAM; neither is used here.
+
+Both protocols were checked against the running server at `--max-context 8192`:
+
+| Request | Result |
+| --- | --- |
+| `GET /v1/models` | lists `qwen4-35b-a3b-ud-iq4_xs` |
+| `POST /v1/chat/completions`, Chinese, one word | `巴黎`, `finish_reason: stop`, 0.61 s |
+| `POST /v1/messages` (Anthropic), English, one word | `Paris`, `stop_reason: end_turn`, 0.42 s |
+| `POST /v1/chat/completions`, Chinese short prose | 344 tokens in 2,226 ms = **154.5 tok/s**, `stop`, drafts 166/207 accepted |
+
+And again at the shipped `--max-context 131072 --kv-grow --spec 2`:
+
+| Request | Result |
+| --- | --- |
+| English story, `reasoning_budget_tokens: 512`, `max_tokens 900` | 698 tokens, `stop`, 969 characters of `content`, 3.92 s end to end |
+| Engine-side decode, 37-token prompt | 450 tokens in 2,745 ms = **163.9 tok/s**, drafts 190/263 accepted |
+| Chinese, "explain the blue sky in three sentences" | 360 tokens in 2,175 ms = **165.5 tok/s**, `stop`, drafts 153/206 accepted, 2.47 s end to end |
+| Engine-side decode, 505-token prompt, 486 reused | 230 tokens in 662 ms = 347.5 tok/s, drafts 208/211 accepted |
+| Long prompt read | **24,282 tokens in 8,375 ms = 2,899 tok/s** prefill |
+
+The 347.5 tok/s row is a highly predictable continuation (98.6% of drafts accepted) and is not a representative chat
+rate; 163.9 tok/s at 72% acceptance is. The serving rate matches the CLI's 155.32 tok/s, and the server **does** stop at
+the end of the turn — the CLI's `--max-new` overrun below is a harness difference, not a model one.
+
+**Thinking budgets.** This is a thinking model: the answer arrives in `content` and the reasoning in
+`reasoning_content`. A prompt that asks for an exact word count can spend the whole budget reasoning — asked for a
+200-word story, it enumerated word counts inside the think block ("three(8) sentences(9) on(10)…") and used 700 tokens
+without reaching `content`, `finish_reason: length`. That is the model being careful, not a loop.
+
+The config sets **`reasoning_budget_tokens: 512`**, which closes the think block politely (wrap-up, then `</think>`,
+then the answer) instead of cutting it off. The same 200-word prompt that previously returned empty `content` then
+produced 969 characters of story with `finish_reason: stop`. A per-request `reasoning_budget_tokens` overrides the
+config value, and Anthropic's `thinking.budget_tokens` maps to it; `0` or absent means unlimited. Raise it for tasks
+that genuinely need long deliberation.
+
+**RAM is the serving constraint on this box.** The engine holds about 20 GB RSS (16.25 GiB of experts loaded into RAM
+and partly locked for the GPU). With a desktop session also running, `MemAvailable` fell to 12 GB and zram swap to
+6.6 GB, and the first long request decoded at **24.7 tok/s** while the CPU pool read **2.6 GB/s**. The same request
+after the working set warmed ran at 143.9 tok/s. Watch the same bandwidth line as in
+[the validity gate](#the-validity-gate-watch-the-cpu-pools-bandwidth); on a 46 GB box with other programs open, expect
+the first long answer after a start to be slow.
+
+## Speed
+
+> **Measured on:** one NVIDIA RTX 3080 Ti 12 GB (CUDA 12.8, sm_86), 46 GB RAM, PCIe link read at 25.4 GB/s,
+> Unsloth UD-IQ4_XS, engine `strata 0.1.66` built with `-DSTRATA_GEOMETRY=q4_lite`. Workload: a 28-token story prompt,
+> 256 greedy tokens, `--prefill auto --vram-reserve-mib 512`, one request at a time. Every run quoted here passed the
+> validity gate below.
+
+**Natural greedy decode** — each setting generates its own continuation:
+
+| Drafter | Decode | Acceptance | Tokens per round |
+| --- | ---: | ---: | ---: |
+| none (`--spec 2`, suffix drafts only) | 106.28 tok/s | 0.056 | 1.06 |
+| **MTP `--spec 2`** | **153.35 tok/s** | 0.675 | 1.71 |
+| MTP `--spec 3` | 144.07 tok/s | 0.483 | 1.97 |
+| MTP `--spec 4` | 126.87 tok/s | 0.374 | 2.12 |
+
+**Same text for every setting** (`--spec-follow`, teacher-forced on the 256 tokens above). This is the fair
+comparison: the rows above are not the same continuation, and a wider window looks better or worse partly because the
+text it happened to produce was easier or harder to predict.
+
+| Drafter | Decode | Acceptance | Tokens per round |
+| --- | ---: | ---: | ---: |
+| none (`--spec 2`) | 106.12 tok/s | 0.056 | 1.06 |
+| **MTP `--spec 2`** | **155.32 tok/s** | 0.703 | 1.74 |
+| MTP `--spec 3` | 146.99 tok/s | 0.516 | 2.04 |
+| MTP `--spec 4` | 128.33 tok/s | 0.383 | 2.14 |
+
+Both agree: **`--spec 2` is the best window on this card, about 46% faster than no MTP.** A wider window proposes more
+tokens per round but accepts a smaller share of them, and on 12 GB the extra verification reads more experts from RAM.
+`--spec-follow` is a diagnostic: it replaces the output before acceptance, so it measures speed on a fixed text, not
+what the model would have said.
+
+A community run on a different card agrees about the window: an RTX 3090 24 GB with 62 GiB of RAM, same UD-IQ4_XS
+file, measured `--spec 2` at **+27% chat and +17% agent decode against `--spec 4`**
+([#7780](https://github.com/Niko1221/Strata/issues/7780)). That box reached 179.6 tok/s chat decode with MTP `--spec 2`,
+against 155.32 here — the difference is the experts it can keep in VRAM.
+
+Prompt read on the same workload: 200 to 233 tok/s, time to first token 196 to 216 ms. Short answers are slower per
+token because the fixed costs do not amortize: a 32-token English answer decoded at 79.6 tok/s and a 64-token Chinese
+one at 94.2 tok/s without MTP.
+
+**What the MTP layer costs.** It takes 1,915 MiB of VRAM (816 experts, 580 dense, the rest head and norms), and the
+resident expert count drops from about 4,835 to about 3,645 of 10,240. The speedup is what is left after paying that:
+on a card where every expert already fits, the trade is different.
+
+### The validity gate: watch the CPU pool's bandwidth
+
+The CPU expert pool has to read weights from RAM. When memory pressure has pushed those pages into zram swap, the
+pool decompresses them instead and the run is meaningless — not slow hardware, just a contaminated measurement. The
+line to check is in every run's stats:
+
+```
+pool multi   gate/up 0.930  quantize 0.016  down 0.498 ms/round; 66.3 GB/s over the rows phases
+```
+
+Healthy runs on this box read **60 to 70 GB/s**. Two runs of the same `--spec 4` setting measured 126.87 tok/s at
+66.5 GB/s and 23.74 tok/s at **1.2 GB/s**; the second had 8.9 GB of zram swap in use and `allocstall_movable` climbing.
+It is not a performance cliff at `--spec 4`. Any number below roughly 50 GB/s should be re-measured after the box
+settles, and consecutive large runs are exactly what creates the pressure.
+
+## The tokenizer: `qwen4` takes `ignore_merges`
+
+The GGUF's `tokenizer.ggml.pre` is `qwen4`. It uses the same pre-tokenizer pattern as `qwen35`, but **with
+`ignore_merges` on**, as upstream llama.cpp does (`src/llama-vocab.cpp`, the `qwen4` branch sets
+`pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35; ignore_merges = true;`). The `qwen35` branch does not set it.
+
+This is not a detail. With `ignore_merges`, a whole piece that is in the vocabulary stays one token instead of being
+built from merges: `俱乐部` encodes to the single token 104328. About 201 single-piece CJK tokens in this vocabulary
+cannot be reproduced by the merge path at all, which is the evidence for the flag, not against it.
+
+An English-only oracle comparison cannot tell the two apart — English text does not contain those pieces — so the
+regression test asserts the flag directly and adds a case that distinguishes the two rules with no merges present.
+
+## Limits
+
+- **The CLI does not stop at the end of the turn.** `--max-new N` keeps generating past `<|im_end|>` and
+  `<|endoftext|>`, so a short probe's tail is garbage. That is the benchmark harness, not the model: the server owns
+  the stop. Judge correctness on the text before the first end marker.
+- **`qsa_pattn` is not used for this geometry.** Its reduce-scatter is written for 24:2 (G = 12): `px_head`'s
+  permutation and the `r[s + 6]` exchange need 12 slots, and `sp[h0]` indexes up to 11. Qwen4 is 16:2 (G = 8), so
+  `qsa_pattn_batch_any_arch` checks `s.n_head != G * s.n_head_kv` and refuses, and the QSA layers keep the usual
+  attention path. See [the divergence](#relationship-to-pr-7774) below.
+- **12 GB is hybrid mode.** At the shipped 131072 context, 6,935 of 10,240 experts are not in VRAM (3,305 resident,
+  5.24 GiB); at 8192 it was 6,701. Either way the answer depends on the PCIe link and on RAM bandwidth. The prefill CPU
+  share is on by default and can change the text slightly (the engine prints the mean KL it expects).
+- **Greedy text is not bit-stable across speculation widths.** With `--spec` the verify window computes several
+  positions in one pass, which changes reduction order; near-tie argmaxes then break differently. Two runs of the same
+  prompt diverged at token 52 and both continued as coherent prose. Use `--spec-follow` to compare settings on one
+  text, and `--window-hashes` with `--adapt-every 0` to compare two builds' arithmetic.
+- The in-file MTP block and the sidecar are the same weights. Loading the sidecar (`--mtp`) is what enables drafting;
+  the trunk view deliberately does not carry `blk.40`.
+
+## Testing
+
+```sh
+cd terminal
+.venv/bin/python -m unittest tools.test_strata_tokenizer tools.test_qwen4_split_gguf \
+    tools.test_qwen4_intake tools.test_make_profile
+```
+
+59 tests, 4 skipped (the skips need a tokenizer fixture that is not present).
+
+| Test | Checks |
+| --- | --- |
+| `test_qwen4_split_gguf.py` | The metadata truncation and F32 bytes; **Q8_0 block bytes survive the split unchanged**; a row count that does not match the metadata is refused. |
+| `test_strata_tokenizer.py` | `qwen4` is the `qwen35` rule with `ignore_merges`, including a case that separates the two rules; the English oracle. |
+| `test_make_profile.py` | `--n-layer` and the unchanged 48-layer default. |
+
+## Relationship to PR #7774
+
+[Niko1221/Strata#7774](https://github.com/Niko1221/Strata/pull/7774) is the reference implementation for this model.
+The splitter, the MTP runtime tool, `--n-layer`, the `qwen4` tokenizer rule and the geometry changes follow it. Three
+deliberate differences:
+
+1. **`qsa_pattn.cu` keeps `G = 12` and refuses other ratios at runtime.** The PR derives `G` from the geometry, which
+   makes it 8 for `q4_lite`. That is not safe as it stands: the reduction reads `r[s + 6]` for `s` up to 5 (slots 8 to
+   11 of an 8-element array) and writes `sp[h0]` with `h0` up to 11 into `[G][CHUNK]`. The PR's own review thread flags
+   the same out-of-bounds read and the `px_head` permutation. Keeping 12 and letting the existing shape check refuse
+   16:2 costs the QSA fast path but cannot corrupt memory. Making the kernel work at G = 8 means rewriting the
+   reduction tree and the permutation, not changing a constant.
+2. **`gguf_reader.hpp` resets `g.n_mtp_layers = 0` before reading the key.** `read_geometry` starts from
+   `g = core::kCompiledGeometry`, not a default-constructed geometry, so with `q4_lite` declaring one MTP layer a file
+   *without* `nextn_predict_layers` inherited 1 and counted 41 layers against a 40-entry `compress_ratios`. The trunk
+   view was refused. Absent key must mean no MTP block. Flash-Next is unaffected (its compiled value is already 0).
+   `compiled_geometry_mismatch` also no longer compares `n_mtp_layers`, so a build that declares the layer and a trunk
+   view that does not carry it accept each other.
+3. **The DFlash2 tap work is not ported.** `core/tap_plan.hpp`, the `verify.*` changes and the `--draft-tap` option in
+   `generate.cpp` serve `--draft dflash2` block-input taps, a different drafter. They are guarded by
+   `STRATA_HAVE_DFLASH2` and default to the old behaviour. Nothing on the MTP path needs them, and the PR's own note
+   says a 12 GB NVIDIA card is slower with DFlash2 than with the MTP at every cap but code.
+
+Ported from the PR beyond the above: the WMMA wave pin in `qsa_prompt_attn.cu` (a store guard that only half the wave
+passes must not pull the WMMAs into that branch, which matters at G <= 8 on gfx11/gfx12) and the non-finite output
+count in `qsa_prompt_attn_parity.cpp` (a NaN fails every later comparison silently).

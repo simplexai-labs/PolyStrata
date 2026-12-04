@@ -166,7 +166,8 @@ PRE_PATTERNS = {"glm4": GLM4_PATTERN, "glm5": GLM4_PATTERN,   # every other name
                 "qwen2": QWEN2_PATTERN, "inkling2": GPT4O_PATTERN}
 PRE_SEQUENCES = {"joyai-llm": DEEPSEEK3_SEQUENCE, "deepseek-v3": DEEPSEEK3_SEQUENCE, "flint": FLINT_SEQUENCE,
                  "laguna": LAGUNA_SEQUENCE}
-IGNORE_MERGES = ("glm4", "glm5", "lfm2", "inkling2")
+# qwen4 takes the qwen35 splitting rule but, unlike qwen35, ignores merges (llama.cpp master's qwen4 branch).
+IGNORE_MERGES = ("glm4", "glm5", "lfm2", "inkling2", "qwen4")
 RAW = ("gemma4",)                      # vocabularies of UTF-8 pieces
 MODELS = {"gpt2": None, "gemma4": "gemma4"}   # tokenizer.ggml.model -> the pre-tokenizer it implies, if any
 
@@ -212,7 +213,14 @@ def pre_tokenizer_kind(pre) -> str | None:
     """The splitting rule `pre` (the GGUF's tokenizer.ggml.pre, or a pack's tokenizer.json "pre") stands for: "qwen35", "qwen2", "deepseek3", or
     None for a type this file does not know.  An empty or missing value is the qwen35 default, as it always was."""
     p = "qwen35" if pre is None or pre == "" else str(pre)
-    if p == "qwen35":
+    # Qwen4 (arch qwen4exp) splits text with the SAME rule and BPE vocabulary as Qwen3.5: HF
+    # Qwen/Qwen4-35B-A3B README-tokenizer.md says "Qwen4 uses the same BPE vocabulary as the Qwen3.5
+    # series".  So 'qwen4' is an alias of the qwen35 pattern, not a new one - but it DOES take
+    # ignore_merges (see IGNORE_MERGES): llama.cpp master maps qwen4 to QWEN35 with ignore_merges = true,
+    # while qwen35 itself leaves it off.  201 single-piece vocabulary entries (mostly multi-character
+    # CJK, e.g. the token for "俱乐部") are unreachable by any chain of merges, which is what that flag
+    # is for: a piece that is a token is that token.
+    if p in ("qwen35", "qwen4"):
         return "qwen35"
     if p == "qwen2":
         return "qwen2"

@@ -77,6 +77,7 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
         num("hyper_connection.low_rank", g.hc_lr);
         num("attention.indexer.head_count", g.idx_q_heads);
         num("attention.indexer.key_length", g.idx_key_dim);
+        num("nextn_predict_layers", g.n_mtp_layers);   // an in-file MTP block: the trunk is block_count - nextn
     }
     g.n_layers = block_count - g.n_mtp_layers;
     g.ssm_conv_channels = 2 * g.ssm_state_size * g.ssm_k_heads + g.ssm_value_dim;
@@ -104,6 +105,8 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
 /// The first geometry field that differs from the shapes this engine's kernels are built for (ModelGeometry's
 /// defaults, Flash-Next's), as "<what> is <got>, this engine's kernels are built for <want>"; empty when none.
 /// n_expert and top-k are run-time sizes (the Coder ships 256 experts) and n_vocab is the embedding's business.
+/// n_mtp_layers is file layout, not a kernel shape: the kernels run the trunk, so a build that declares the
+/// published file's in-file MTP block still reads a trunk-view GGUF (and the other way round).
 inline std::string compiled_geometry_mismatch(const ModelGeometry& g) {
     const ModelGeometry& c = kCompiledGeometry;
     if (g.family != c.family)
@@ -132,7 +135,6 @@ inline std::string compiled_geometry_mismatch(const ModelGeometry& g) {
         {"hyper_connection.low_rank", g.hc_lr, c.hc_lr},
         {"expert_feed_forward_length", g.n_ff, c.n_ff},
         {"expert_shared_feed_forward_length", g.n_ff_shexp, c.n_ff_shexp},
-        {"the in-file MTP layers", g.n_mtp_layers, c.n_mtp_layers},
     };
     for (const F& f : fields)
         if (f.got != f.want) {

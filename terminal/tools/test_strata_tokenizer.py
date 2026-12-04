@@ -397,10 +397,13 @@ if __name__ == "__main__":
 
 class PreTokenizerType(unittest.TestCase):
     """P4 (Qwen4 prep): an unknown tokenizer.ggml.pre is refused, never split with another model's rule.  The types that were
-    accepted before (qwen35, an empty one, anything starting with deepseek) still build and split exactly as they did."""
+    accepted before (qwen35, an empty one, anything starting with deepseek) still build and split exactly as they did.
+    'qwen4' (arch qwen4exp) is now accepted as an ALIAS of the qwen35 rule: same BPE vocabulary and split pattern,
+    but WITH ignore_merges, as llama.cpp master reads it (see strata_tokenizer.pre_tokenizer_kind)."""
 
     def test_known_types(self):
         self.assertEqual(ST.pre_tokenizer_kind("qwen35"), "qwen35")
+        self.assertEqual(ST.pre_tokenizer_kind("qwen4"), "qwen35")   # Qwen4 uses the Qwen3.5 vocabulary and rule
         self.assertEqual(ST.pre_tokenizer_kind("qwen2"), "qwen2")
         self.assertEqual(ST.pre_tokenizer_kind(None), "qwen35")
         self.assertEqual(ST.pre_tokenizer_kind(""), "qwen35")
@@ -420,7 +423,7 @@ class PreTokenizerType(unittest.TestCase):
 
     def test_unknown_types_are_refused_with_the_name(self):
         self.assertEqual(ST.pre_tokenizer_kind("joyai-llm"), "poly")     # PolyStrata: DeepSeek V4 Flash's, split by its own rule
-        for p in ("qwen3", "qwen4", "default", "gpt2", "llama-bpe", "Qwen35", " qwen35"):
+        for p in ("qwen3", "default", "gpt2", "llama-bpe", "Qwen35", " qwen35"):
             with self.subTest(p):
                 self.assertIsNone(ST.pre_tokenizer_kind(p))
                 with self.assertRaises(ST.UnknownPreTokenizer) as cm:
@@ -435,7 +438,7 @@ class PreTokenizerType(unittest.TestCase):
         from gguf_writer import GGUFWriter
         w = GGUFWriter()
         w.add("tokenizer.ggml.model", "gpt2")
-        w.add("tokenizer.ggml.pre", "qwen4")
+        w.add("tokenizer.ggml.pre", "qwen3")
         w.add("tokenizer.ggml.tokens", ["a", "b"], "array:string")
         w.add("tokenizer.ggml.merges", ["a b"], "array:string")
         with tempfile.TemporaryDirectory() as d:
@@ -448,6 +451,27 @@ class PreTokenizerType(unittest.TestCase):
             ok = ST.Tokenizer.from_gguf(w.write(Path(d) / "y.gguf"))
             self.assertEqual(ok.pre, "qwen35")
             self.assertEqual(ok.encode("ab"), [2])
+            # 'qwen4' is accepted and splits like qwen35, but takes ignore_merges
+            w.add("tokenizer.ggml.pre", "qwen4")
+            q4 = ST.Tokenizer.from_gguf(w.write(Path(d) / "z.gguf"))
+            self.assertEqual(q4.pre, "qwen4")
+            self.assertEqual(q4.encode("ab"), [2])
+            self.assertTrue(q4.ignore_merges)
+
+    def test_qwen4_is_the_qwen35_rule_with_ignore_merges(self):
+        # Pins the Qwen4 decision: the qwen35 split, but a piece that is a token is that token.  llama.cpp
+        # master sets ignore_merges for qwen4 and not for qwen35; 201 of the published vocabulary's single
+        # pieces (mostly multi-character CJK) are unreachable by any chain of merges without it.
+        toks = ["a", "b", "ab", "a" + chr(0x301), chr(0x301) + "-"]
+        q4 = ST.Tokenizer(toks, [], None, "qwen4")
+        self.assertEqual(q4.pre_pattern, ST.QWEN35_PATTERN)
+        self.assertTrue(q4.ignore_merges)
+        self.assertIsNone(q4.pre_sequence)
+        # combining mark groups with the letters, exactly as qwen35 (not qwen2)
+        self.assertEqual(q4._split("a" + chr(0x301) + "-"), ["a" + chr(0x301), "-"])
+        # with no merge rules the whole piece still wins under qwen4, while qwen35 falls back to its bytes
+        self.assertEqual(q4.encode("ab"), [2])
+        self.assertEqual(ST.Tokenizer(toks, [], None, "qwen35").encode("ab"), [0, 1])
 
     def test_accepted_types_split_as_before(self):
         rnd = random.Random(7)

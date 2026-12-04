@@ -826,6 +826,20 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
     for (const Key& k : keys)
         if (!read_int(k.key, g.*k.field, k.required)) return err;
 
+    // An in-file MTP (nextn) block is counted in block_count but is not a trunk layer: the trunk is
+    // block_count - nextn_predict_layers.  The MTP block is served by the external drafter (--mtp), not the
+    // trunk decode, so the geometry the kernels run is the trunk's.  Absent: the file has no MTP block, so 0 -
+    // not the compiled shape's count, which a trunk-view file (qwen4_split_gguf.py) does not carry.
+    g.n_mtp_layers = 0;
+    if (const MetaValue* mtp = f.get(p + "nextn_predict_layers")) {
+        if (!mtp->is_num() || mtp->type == MetaType::F32 || mtp->type == MetaType::F64 || mtp->type == MetaType::BOOL)
+            return p + "nextn_predict_layers is not an integer";
+        if ((int64_t) mtp->u >= g.n_layers)
+            return p + "nextn_predict_layers is not smaller than " + p + "block_count";
+        g.n_mtp_layers = (int64_t) mtp->u;
+        g.n_layers -= g.n_mtp_layers;
+    }
+
     int64_t value_length = g.head_dim, ff_shexp = g.n_ff;
     if (!read_int("attention.value_length", value_length, false) ||
         !read_int("expert_shared_feed_forward_length", ff_shexp, false))
@@ -861,16 +875,18 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
         return p + "rope.dimension_count = " + std::to_string(g.n_rot) + " is not an even slice of the head widths";
 
     // The layer split, twice over: the interval, and a ratio per layer that is non-zero (the indexer's pooling
-    // block) exactly on the full-attention layers.
+    // block) exactly on the full-attention layers.  The array covers the trunk AND any in-file MTP block; an MTP
+    // block is full attention (the drafter's own QSA), so its entry is non-zero like a trunk full-attention layer.
     if (const MetaValue* v = f.get(p + "attention.compress_ratios")) {
-        if (v->type != MetaType::ARRAY || v->count != (uint64_t) g.n_layers || v->items.size() != v->count)
-            return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(g.n_layers) +
+        const int64_t n_all = g.n_layers + g.n_mtp_layers;
+        if (v->type != MetaType::ARRAY || v->count != (uint64_t) n_all || v->items.size() != v->count)
+            return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(n_all) +
                    " layers";
         // A list of zeros only is a converter's placeholder, not a layer split (#2396: orcarouter's
         // Qwen3.8-Flash-Next-Uncensored GGUFs carry 48 zeros; 0.1.43 never read the key): it is treated as absent
         // and the compiled pooling block is used.  A list with any non-zero entry is checked in full below.
         bool given = false;
-        for (int64_t l = 0; l < g.n_layers && !given; ++l) given = v->items[(size_t) l].u != 0;
+        for (int64_t l = 0; l < n_all && !given; ++l) given = v->items[(size_t) l].u != 0;
         if (!given) {
             static bool said = false;   // the guard runs several times in one process: one line
             if (!said) {
@@ -882,12 +898,13 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
             return {};
         }
         int64_t block = 0;
-        for (int64_t l = 0; l < g.n_layers; ++l) {
+        for (int64_t l = 0; l < n_all; ++l) {
             const int64_t r = (int64_t) v->items[(size_t) l].u;
-            if ((r != 0) != core::is_qsa_layer(g, l) || r < 0 || (block && r && r != block))
+            const bool full = l < g.n_layers ? core::is_qsa_layer(g, l) : true;   // an MTP block is full attention
+            if ((r != 0) != full || r < 0 || (block && r && r != block))
                 return p + "attention.compress_ratios[" + std::to_string(l) + "] = " + std::to_string(r) +
                        ", but full_attention_interval = " + std::to_string(g.qsa_interval) + " makes layer " +
-                       std::to_string(l) + (core::is_qsa_layer(g, l) ? " full attention" : " linear attention") +
+                       std::to_string(l) + (full ? " full attention" : " linear attention") +
                        (block && r ? " (and the other full-attention layers pool " + std::to_string(block) + ")" : "");
             if (r) block = r;
         }

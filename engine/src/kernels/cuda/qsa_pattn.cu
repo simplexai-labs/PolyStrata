@@ -54,9 +54,11 @@ int pattn_mode() {
 namespace {
 
 constexpr int HD = 256;
+// The reduce-scatter below is written for 24:2 (G = 12): px_head's permutation and the r[s + 6] exchange need 12
+// slots, and a shorter r would be read past its end.  Another query:KV ratio (q4_lite is 16:2, G = 8) keeps the
+// usual attention - qsa_pattn_batch_any_arch checks s.n_head against G * s.n_head_kv and refuses it.
 constexpr int G = 12;
-static_assert(HD == strata::core::kCompiledGeometry.head_dim &&
-              G == strata::core::kCompiledGeometry.n_head / strata::core::kCompiledGeometry.n_head_kv,
+static_assert(HD == strata::core::kCompiledGeometry.head_dim,
               "qsa_pattn is compiled for core/geometry.hpp");
 constexpr int CHUNK = 64;
 constexpr int THREADS = 256;

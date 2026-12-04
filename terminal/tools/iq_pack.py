@@ -228,6 +228,32 @@ def is_expert(name: str) -> bool:
     return name.startswith("blk.") and name.endswith(("_exps.weight",))
 
 
+def nextn_layers(meta: dict) -> int:
+    """The in-file nextn (MTP) block count.  block_count counts it; the trunk does not.  The external drafter
+    (--mtp) serves the MTP block, so the trunk pack skips it.  0 for a model without nextn (every Flash-Next file)."""
+    arch = meta.get("general.architecture", "")
+    return int(meta.get(arch + ".nextn_predict_layers", 0) or 0)
+
+
+def trunk_layers(meta: dict):
+    """The trunk layer count (block_count - nextn), or None when the file carries no block_count."""
+    arch = meta.get("general.architecture", "")
+    bc = int(meta.get(arch + ".block_count", 0) or 0)
+    return bc - nextn_layers(meta) if bc else None
+
+
+# llama.cpp's fused tensors in the published Qwen4-35B-A3B file: the engine's layout wants each part on its own.
+MERGED_SUFFIXES = ("attn_qkv_gate.weight", "ssm_beta_alpha.weight",
+                   "hc_attn_down_inject.weight", "hc_ffn_down_inject.weight")
+
+
+def merged_tensors(model) -> list:
+    """The fused tensor names this model carries.  Packing them as they are cannot work: the projection kernels
+    read an S-form, which only a quantized tensor has, and one fused name is not the two the layout names.
+    qwen4_split_gguf.py writes the trunk view with the parts split byte for byte."""
+    return sorted(n for n in model.where if n.endswith(MERGED_SUFFIXES))
+
+
 def convert(name: str, type_name: str, raw: np.ndarray, compat_bf16: bool):
     """The pack form of one tensor the engine reads from dense.bin: (kind, stored bytes, destination bytes,
     record or None), or an error string.  `record` describes a conversion for conversions.json."""
@@ -280,8 +306,11 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
     """Every non-expert tensor of the model: the floats the engine reads from the pack into dense.bin in the form it
     reads them (FORM; converted when stored otherwise, see above), quantized ones served natively from the GGUF."""
     todo, problems = [], []
+    n_trunk = trunk_layers(model.files[0].metadata)   # an in-file nextn (MTP) block is the drafter's, not the trunk's
     for name, (g, t, mm, p) in model.where.items():
         if is_expert(t.name) or t.name in NOT_IN_PACK:
+            continue
+        if n_trunk is not None and name.startswith("blk.") and int(name.split(".")[1]) >= n_trunk:
             continue
         if len(t.shape) > 2:
             print("tensor %s has %d dimensions; the index holds two" % (t.name, len(t.shape)))
@@ -441,6 +470,7 @@ def expert_layout(model: Model, src: pathlib.Path):
     if not exps:
         return "the model has no expert tensors (blk.N.ffn_{gate,up,down}_exps.weight)"
     n_layers = 1 + max(int(n.split(".")[1]) for n in exps)
+    n_layers -= nextn_layers(model.files[0].metadata)   # the in-file MTP block's experts are the drafter's, not the trunk's
     n_expert = int(T["blk.0.ffn_gate_inp.weight"].shape[1])   # router rows = experts kept (pruned models ship < 512)
     if any(int(T["blk.%d.ffn_gate_inp.weight" % l].shape[1]) != n_expert for l in range(n_layers)):
         return "the routers disagree on the expert count; a per-layer pruned model cannot be packed"
@@ -625,6 +655,14 @@ def main() -> int:
     model = Model(src)
     if len(model.paths) > 1:
         print("model shards: " + ", ".join(p.name for p in model.paths))
+    fused = merged_tensors(model)
+    if fused:
+        print("%s carries %d fused tensors (%s first).  This engine's layout wants the parts apart, and a fused "
+              "quantized tensor cannot be dequantized into the pack: the projection kernels read its S-form.  "
+              "Split the file first, then pack the result:\n"
+              "  python terminal/tools/qwen4_split_gguf.py --gguf %s --out <trunk>.gguf"
+              % (src.name, len(fused), fused[0], src))
+        return 1
     # ---- the expert table first: a model that cannot be packed is refused before any file of the pack changes
     got = expert_layout(model, src)
     if isinstance(got, str):
