@@ -291,6 +291,8 @@ The monitor showed 11.4 of 12 GB VRAM, 3,305 cached experts and 39.5 of 47 GB sy
 shipped here (131072 context, `--kv-grow`, MTP `--spec 2`), and it is faster than the short-prompt numbers above
 because the cached prefix does most of the prompt work.
 
+![The serving monitor during that session: 192.9 tok/s decode, 1,906 tok/s prefill, 117 requests, 3,305 cached experts](media/qwen4-35b-a3b-monitor.png)
+
 **What the MTP layer costs.** It takes 1,915 MiB of VRAM (816 experts, 580 dense, the rest head and norms), and the
 resident expert count drops from about 4,835 to about 3,645 of 10,240. The speedup is what is left after paying that:
 on a card where every expert already fits, the trade is different.
