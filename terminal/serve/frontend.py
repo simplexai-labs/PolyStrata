@@ -84,7 +84,22 @@ class ChatTemplate:
         # block that always renders
         source = re.sub(r"({%-?\s*)endgeneration(\s*-?%})", r"\1endif\2", self.source)
         self.template = env.from_string(re.sub(r"({%-?\s*)generation(\s*-?%})", r"\1if true\2", source))
+        self.qwen4 = self._detect_qwen4()
         self.caps = self._detect_caps()
+
+    def _detect_qwen4(self) -> bool:
+        """Is this Qwen4-35B-A3B's template?  It names its own thinking levels (xhigh, high, low, off), refuses every
+        other word ("medium" included), and writes the thinking with no blank lines around it: a reply that does not
+        think starts with <think></think>.  Asked of the template itself, so a fine-tune that keeps it is served the
+        same way and one that brings another template is not."""
+        if self._is_hy4:
+            return False
+        try:
+            off = self.template.render(messages=[{"role": "user", "content": "x"}], tools=None,
+                                       add_generation_prompt=True, reasoning_effort="off")
+        except Exception:                           # noqa: BLE001 - a probe: a template that refuses the word is not Qwen4's
+            return False
+        return off.endswith("<|im_start|>assistant\n<think></think>")
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
@@ -181,6 +196,10 @@ EFFORT = {"none": None, "off": None, "minimal": None, "disabled": None, "false":
 
 
 _EFFORT_QWEN = dict(EFFORT)
+# Qwen4-35B-A3B's template knows xhigh, high (its default), low and off, and stops on any other word.  Its own words
+# keep their meaning; a client's "medium" (OpenAI's default level) is the model's default level, high.
+_EFFORT_QWEN4 = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
+                 "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
 _EFFORT_INKLING = {"none": None, "off": None, "disabled": None, "false": None,
                    "minimal": "minimal", "low": "low", "medium": 0.4, "high": "high",
                    "xhigh": "xhigh", "max": "max", "maximum": "max"}
@@ -189,10 +208,14 @@ _FAMILY: str | None = None
 
 def use_family(family: str | None) -> None:
     """The reasoning-effort words of the model family this server runs (module state, like ENV_TO_USER): the Qwen table, Hy4-Flash's
-    (its template knows no_think, high and max: serve/hy4_dialect.py), or Inkling 2's (minimal, low, medium, high, xhigh, max, or 0..0.99)."""
+    (its template knows no_think, high and max: serve/hy4_dialect.py), Inkling 2's (minimal, low, medium, high, xhigh, max, or 0..0.99),
+    or Qwen4-35B-A3B's ("qwen4": xhigh, high, low and off; the rest of the server treats it as the Qwen form)."""
     global _FAMILY
     _FAMILY = family
     EFFORT.clear()
+    if family == "qwen4":
+        EFFORT.update(_EFFORT_QWEN4)
+        return
     if family == "hy4":
         from serve import hy4_dialect
         EFFORT.update(hy4_dialect.EFFORT)

@@ -569,10 +569,13 @@ def inkling_template_kwargs(kwargs: dict, default=0.4) -> dict:
     return {**rest, "reasoning_effort": level}
 
 
-def closed_with(text: str, think_end: str) -> str:
+def closed_with(text: str, think_end: str, compact: bool = False) -> str:
     """REASONING_CLOSE or REASONING_WRAP_UP for a model whose thinking ends with think_end (OutputParser).  Gemma 4
     ends it with <channel|>, its answer right after: a </think> there is text inside the thought, and the model
-    thought on until max_tokens (Discussion 60)."""
+    thought on until max_tokens (Discussion 60).  `compact` (Qwen4-35B-A3B): the model's template writes the thinking
+    and the answer with nothing between them, <think>...</think>answer, so the closing carries no line breaks either."""
+    if compact and think_end == THINK_END:
+        return text.replace("\n" + THINK_END + "\n\n", THINK_END)
     return text if think_end == THINK_END else text.replace(THINK_END + "\n\n", think_end)
 
 
@@ -4925,6 +4928,7 @@ class Service:
         self.switch_on_request = False
         self.counter = None                               # counter_for(): ((config, mtime), its counting Service)
         self.family = None                              # the model family: set_family() below (None: the Qwen form)
+        self.qwen4 = False                              # Qwen4-35B-A3B's template: _read_tokenizer()
         self._prompt_cache_lock = threading.Lock()
         self._exact_prompt_cache: collections.OrderedDict = collections.OrderedDict()
         self._render_inc_cache: collections.OrderedDict = collections.OrderedDict()
@@ -4935,6 +4939,8 @@ class Service:
         """What the model's tokenizer says of the model: the texts that stay text inside a message, the tokens that
         end a reply, and how it writes a tool call."""
         self.parser_cls = parser_for_template(getattr(self.template, "source", None))   # reads the model's output (reasoning, content, tool calls): by the template's tool-call form
+        # Qwen4-35B-A3B's template (ChatTemplate._detect_qwen4): its own thinking levels, and thinking written with no blank lines around it
+        self.qwen4 = getattr(self.template, "qwen4", False) is True
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))
         im_end = tokenizer.encode(IM_END, parse_special=True)
         if len(im_end) == 1:
@@ -5022,7 +5028,8 @@ class Service:
         """The model family (None: the Qwen form this server was written for)."""
         self.family = family
         import serve.frontend as _frontend
-        _frontend.use_family(family)
+        # Qwen4-35B-A3B is the Qwen form with its own thinking levels (xhigh, high, low, off): its template says so
+        _frontend.use_family("qwen4" if family is None and getattr(self, "qwen4", False) else family)
 
     _force_text = None
 
@@ -6673,7 +6680,7 @@ class Service:
             and getattr(self.template, "_has_last_query", False)
             and (not getattr(self.template, "_has_add_vision_id", False) or not kwargs.get("add_vision_id"))
         )
-        if not self.effort_end or (not off and effort in (None, "", "xhigh", "high")):
+        if not self.effort_end or (not off and effort in self.default_efforts()):
             if qwen_inc_ok:
                 return self._render_qwen_cached(messages, tools, kwargs, bool(kwargs.get("add_generation_prompt", True)))
             prompt = self.template.render(messages, tools=tools, **kwargs)
@@ -6687,15 +6694,28 @@ class Service:
             history = self._render_qwen_cached(messages, tools, base, False) if qwen_inc_ok else \
                 self.template.render(messages, tools=tools, add_generation_prompt=False, **base)
             _, gen_suffix = self._qwen_const_parts({k: v for k, v in kwargs.items() if k != "add_generation_prompt"})
-            tail = "" if off else EFFORT_TURN.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
+            tail = "" if off else EFFORT_TURN.format(self.effort_text(effort))
             return history + tail + gen_suffix
         history = self.template.render(messages, tools=tools, add_generation_prompt=False, **base)
         full = self.template.render(messages, tools=tools, add_generation_prompt=True, **kwargs)
         mine = self.template.render(messages, tools=tools, add_generation_prompt=False, **kwargs)
         if not full.startswith(mine):                  # a template this cannot take apart: rendered as asked
             return full
-        tail = "" if off else EFFORT_TURN.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
+        tail = "" if off else EFFORT_TURN.format(self.effort_text(effort))
         return history + tail + full[len(mine):]
+
+    def default_efforts(self) -> tuple:
+        """The reasoning efforts that render the template's default prompt ("effort_position": "end" leaves those where
+        they are).  Flash-Next's default is xhigh, which "high" means too; Qwen4-35B-A3B's is high, and its xhigh is a
+        level of its own."""
+        return (None, "", "high") if self.qwen4 else (None, "", "xhigh", "high")
+
+    def effort_text(self, effort) -> str:
+        """The sentence of "effort_position": "end"'s trailing system turn.  Qwen4-35B-A3B's is the one its template
+        writes at the top of every prompt, with the level asked for."""
+        if self.qwen4:
+            return f"Reasoning effort is set to {effort}."
+        return EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"])
 
     def encode_prompt(self, messages, tools, kwargs, store: bool = True) -> list[int]:
         """The request's prompt: the template rendered and tokenized.  #537: a <think> / </think> written inside a
@@ -7033,8 +7053,9 @@ class Service:
         marked, marked_tools, changed = mark_think_literals(head_msgs, tools, self.literals)
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
+        at_end = self.effort_end and (off or effort not in self.default_efforts())
         kw = ({k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
-              if self.effort_end and (off or effort not in (None, "", "xhigh", "high")) else dict(kwargs))
+              if at_end else dict(kwargs))
         if self.call_format == "inkling":
             kw = inkling_template_kwargs(kwargs, default=self.inkling_default_effort())
         elif self.hy4:
@@ -7042,6 +7063,8 @@ class Service:
         else:
             kw = {**self.template_tokens, **({"preserve_thinking": True} if self.preserve_thinking else {}), **kw,
                   "enable_thinking": not off}
+            if at_end and self.qwen4:       # its template writes the level at the top: render_prompt's history has the default one
+                del kw["enable_thinking"]
         if self.openai_tools and marked_tools:
             marked_tools = [{"type": "function", "function": t} for t in marked_tools]
         kw["add_generation_prompt"] = False
@@ -7808,7 +7831,7 @@ class Service:
                             # #1053: the model wrote its reasoning and stopped before </think>: the client would get
                             # an empty answer.  Close the thinking once and let it answer.
                             close_retried = True
-                            extra = self.tok.encode(closed_with(REASONING_CLOSE, parser.think_end), parse_special=True)
+                            extra = self.tok.encode(closed_with(REASONING_CLOSE, parser.think_end, self.qwen4), parse_special=True)
                             if max_new - n - len(extra) >= 1:
                                 print("[strata] the reply ended inside its thinking with no answer: closing the "
                                       "thinking once and continuing (reasoning_close_retry)", flush=True)
@@ -7846,7 +7869,8 @@ class Service:
                                 near = closest_declared(names[0], declared) if names else None
                                 note = tool_retry_note(kind, names[:3], declared, near)
                                 extra = self.tok.encode(IM_END + "\n<|im_start|>user\n" + note + IM_END
-                                                        + "\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+                                                        + "\n<|im_start|>assistant\n"
+                                                        + ("<think></think>" if self.qwen4 else "<think>\n\n</think>\n\n")
                                                         + (forced_text or ""), parse_special=True)
                                 if max_new - n - len(extra) >= TOOL_RETRY_MIN_ROOM:
                                     dropped = hold.drop()
@@ -7891,8 +7915,8 @@ class Service:
                                 text = (REASONING_WRAP_UP.partition("\n" + THINK_END)[0] + INK_END
                                         + (force or INK_MSG))
                             else:
-                                text = closed_with(REASONING_WRAP_UP, parser.think_end) + (force or "")
-                        elif self.call_format == "inkling":     # a block of its own: no blank line before it
+                                text = closed_with(REASONING_WRAP_UP, parser.think_end, self.qwen4) + (force or "")
+                        elif self.call_format == "inkling" or self.qwen4:   # a block of its own / Qwen4's template: no blank line before it
                             text = force
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force

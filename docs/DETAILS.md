@@ -546,6 +546,9 @@ in `chat.py` (`/think low`) or over the API:
 Without a setting the model uses its own default, **high**. `none` answers at once. The levels are instructions the model was
 trained with, not a hard token limit.
 
+Qwen4-35B-A3B has other levels: `low`, `high` (its default) and `xhigh`, and no `medium`. For that model `medium` means
+`high`, and `xhigh` (or `max`) asks for its longest thinking. The server knows the model by its chat template.
+
 <a id="config-keys"></a>
 
 ### Config keys (`strata-<model>.json`, outside `"args"`)
