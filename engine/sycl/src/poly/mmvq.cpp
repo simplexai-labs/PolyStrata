@@ -1,0 +1,1815 @@
+// engine/sycl/src/poly/mmvq.cpp - the quantized matrix-vector products (native_mmvq.hpp) on SYCL.
+//
+// A sub-group of 32 takes a row; its lanes share each block of the row (Fmt<TYPE>::lane) and their sums are added by
+// warp_sum().  The integer formula of each format is llama.cpp's (ggml-cuda/vecdotq.cuh at the pinned commit), the
+// order of the float sums is not CUDA's: a row is not the CUDA build's to the last bit.
+#include "dev.hpp"
+
+#define GGML_COMMON_DECL_SYCL
+#define GGML_COMMON_IMPL_SYCL
+#include "strata/quant/strata-quant-common.h"
+
+#include "strata/kernels/native_mmvq.hpp"
+#include "strata/gpu/runtime.hpp"
+
+#include <cstdlib>
+#include <mutex>
+#include <unordered_map>
+#include <stdexcept>
+#include <string>
+
+namespace strata::kernels {
+namespace {
+
+using namespace strata::sycl_dev;
+
+constexpr int QUANT_THREADS = 256;
+constexpr int ROWS = 4;        // rows a work-group, a sub-group each
+constexpr int MAX_COLS = 8;
+
+// ---- Q8_1: llama.cpp's quantize_q8_1 with Strata's finite clamp (q8_1_finite.hpp)
+constexpr float kHalfMax = 65504.0f;
+inline float q8_1_finite(float v) { return sycl::fabs(v) > kHalfMax ? sycl::copysign(kHalfMax, v) : v; }
+
+inline void quantize_one(const float* x, block_q8_1* y, int i) {
+    const float xi = x[i];
+    const float amax = warp_max(sycl::fabs(xi));
+    const float sum = warp_sum(xi);
+    const float d = q8_1_finite(amax / 127.0f);
+    int8_t q = 0;
+    if (amax != 0.0f) {
+        const float r = sycl::round(xi / d);
+        q = (int8_t) (r > 127.0f ? 127.0f : r < -127.0f ? -127.0f : r);
+    }
+    y[i / 32].qs[i % 32] = q;
+    if (i % 32 == 0) y[i / 32].ds = sycl::half2(sycl::half(q8_1_finite(d)), sycl::half(q8_1_finite(sum)));
+}
+
+// ---- a weight row against its Q8_1 input, LPB lanes a block
+//
+// Each format's lane() takes one lane's share of a block: a few 16- or 32-bit loads of its quants (the GGUF blocks are
+// only 2-byte aligned for some formats), the matching 32-bit loads of the input's Q8_1 codes, integer dot products of
+// four, and the scales.  A sub-group of 32 takes 32 / LPB blocks of the row at a time, so a step reads 32 / LPB whole
+// blocks one after the other.  The integer formula of each format is llama.cpp's (ggml-cuda/vecdotq.cuh).
+
+inline int dp4(int a, int b) {   // four signed bytes times four signed bytes
+    return int(int8_t(a)) * int(int8_t(b)) + int(int8_t(a >> 8)) * int(int8_t(b >> 8)) +
+           int(int8_t(a >> 16)) * int(int8_t(b >> 16)) + int(int8_t(a >> 24)) * int(int8_t(b >> 24));
+}
+inline int ld16x2(const uint8_t* p) {   // 4 bytes at a 2-byte aligned address
+    const uint16_t* h = reinterpret_cast<const uint16_t*>(p);
+    return int(uint32_t(h[0]) | (uint32_t(h[1]) << 16));
+}
+// bytes of v (each below 128) minus bytes of k, each a signed byte: the high bit set first, so no borrow crosses a byte
+inline int sub_bytes(int v, uint32_t k) { return int(((uint32_t(v) | 0x80808080u) - k) ^ 0x80808080u); }
+inline int ld32(const void* p) { return *reinterpret_cast<const int*>(p); }
+inline float xd(const block_q8_1& y) { return (float) y.ds[0]; }
+inline int xq(const block_q8_1& y, int k) { return ld32(y.qs + 4 * k); }   // the input's codes 4k..4k+3
+
+template <int TYPE> struct Fmt;
+
+// Each format splits a lane's share of a block in two: load() reads and decodes the weights (W), dot() takes them
+// against one input row's Q8_1 blocks.  A decode step calls one after the other (lane()); a prompt batch's product
+// decodes a block once and takes it against many rows.
+
+template <> struct Fmt<8> {   // Q8_0: 4 lanes a block, 8 values each
+    static constexpr int QK = 32, BYTES = sizeof(block_q8_0), LPB = 4;
+    struct W { int a0, a1, s; float d; };
+    static W load(const uint8_t* b, int s, const uint32_t*) {
+        const uint8_t* qs = b + 2 + 8 * s;
+        return {ld16x2(qs), ld16x2(qs + 4), s, (float) *reinterpret_cast<const sycl::half*>(b)};
+    }
+    static float dot(const W& w, const block_q8_1* y) {
+        const int* x = reinterpret_cast<const int*>(y->qs);
+        const int sum = dp4(w.a0, x[2 * w.s]) + dp4(w.a1, x[2 * w.s + 1]);
+        return w.d * (xd(*y) * (float) sum);
+    }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+
+inline void scale_min_k4(int j, const uint8_t* q, int& d, int& m) {
+    if (j < 4) {
+        d = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4);
+        m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+
+// Q4_K / Q5_K: 16 lanes a block; lane s takes the chunks 2p and 2p + 1 (p = s / 4), 8 values of each (quarter s % 4)
+struct KW { int a[2][2], sc[2], m[2], p, qt; float d, dmin; };
+inline float k_dot(const KW& w, const block_q8_1* y) {
+    float sd = 0.0f, sm = 0.0f;
+    for (int h = 0; h < 2; ++h) {
+        const block_q8_1& yj = y[2 * w.p + h];
+        const int x0 = xq(yj, 2 * w.qt), x1 = xq(yj, 2 * w.qt + 1);
+        const float d8 = xd(yj);
+        sd += d8 * float((dp4(w.a[h][0], x0) + dp4(w.a[h][1], x1)) * w.sc[h]);
+        sm += d8 * float((dp4(0x01010101, x0) + dp4(0x01010101, x1)) * w.m[h]);
+    }
+    return w.d * sd - w.dmin * sm;
+}
+template <> struct Fmt<12> {
+    static constexpr int QK = 256, BYTES = sizeof(block_q4_K), LPB = 16;
+    using W = KW;
+    static W load(const uint8_t* bp, int s, const uint32_t*) {
+        const block_q4_K& b = *reinterpret_cast<const block_q4_K*>(bp);
+        W w;
+        w.p = s / 4, w.qt = s % 4;
+        const uint8_t* q = b.qs + 32 * w.p + 8 * w.qt;
+        const int v0 = ld32(q), v1 = ld32(q + 4);
+        for (int h = 0; h < 2; ++h) {
+            w.a[h][0] = (v0 >> (4 * h)) & 0x0F0F0F0F, w.a[h][1] = (v1 >> (4 * h)) & 0x0F0F0F0F;
+            scale_min_k4(2 * w.p + h, b.scales, w.sc[h], w.m[h]);
+        }
+        w.d = (float) b.dm[0], w.dmin = (float) b.dm[1];
+        return w;
+    }
+    static float dot(const W& w, const block_q8_1* y) { return k_dot(w, y); }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+template <> struct Fmt<13> {
+    static constexpr int QK = 256, BYTES = sizeof(block_q5_K), LPB = 16;
+    using W = KW;
+    static W load(const uint8_t* bp, int s, const uint32_t*) {
+        const block_q5_K& b = *reinterpret_cast<const block_q5_K*>(bp);
+        W w;
+        w.p = s / 4, w.qt = s % 4;
+        const uint8_t* q = b.qs + 32 * w.p + 8 * w.qt;
+        const int v0 = ld32(q), v1 = ld32(q + 4);
+        const int h0 = ld32(b.qh + 8 * w.qt), h1 = ld32(b.qh + 8 * w.qt + 4);
+        for (int h = 0; h < 2; ++h) {
+            const int j = 2 * w.p + h;
+            w.a[h][0] = ((v0 >> (4 * h)) & 0x0F0F0F0F) | (((h0 >> j) & 0x01010101) << 4);
+            w.a[h][1] = ((v1 >> (4 * h)) & 0x0F0F0F0F) | (((h1 >> j) & 0x01010101) << 4);
+            scale_min_k4(j, b.scales, w.sc[h], w.m[h]);
+        }
+        w.d = (float) b.dm[0], w.dmin = (float) b.dm[1];
+        return w;
+    }
+    static float dot(const W& w, const block_q8_1* y) { return k_dot(w, y); }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+
+// Q6_K / Q3_K: 16 lanes a block; lane s takes half s / 8 and the four l of quad s % 8 in each of its four groups of 32
+struct GW { int c[4], sc[4], hf, l; float d; };
+inline float g_dot(const GW& w, const block_q8_1* y) {
+    float sum = 0.0f;
+    for (int g = 0; g < 4; ++g) {
+        const block_q8_1& yg = y[4 * w.hf + g];
+        sum += xd(yg) * float(dp4(w.c[g], xq(yg, w.l / 4)) * w.sc[g]);
+    }
+    return w.d * sum;
+}
+template <> struct Fmt<14> {
+    static constexpr int QK = 256, BYTES = sizeof(block_q6_K), LPB = 16;
+    using W = GW;
+    static W load(const uint8_t* bp, int s, const uint32_t*) {
+        const block_q6_K& b = *reinterpret_cast<const block_q6_K*>(bp);
+        W w;
+        w.hf = s / 8, w.l = 4 * (s % 8);
+        const int lo0 = ld16x2(b.ql + 64 * w.hf + w.l), lo1 = ld16x2(b.ql + 64 * w.hf + 32 + w.l);
+        const int hi = ld16x2(b.qh + 32 * w.hf + w.l);
+        for (int g = 0; g < 4; ++g) {
+            const int lo = ((g & 1) ? lo1 : lo0) >> (4 * (g >> 1));
+            const int v = (lo & 0x0F0F0F0F) | (((hi >> (2 * g)) & 0x03030303) << 4);
+            w.c[g] = sub_bytes(v, 0x20202020u);   // the codes minus 32
+            w.sc[g] = b.scales[8 * w.hf + 2 * g + w.l / 16];
+        }
+        w.d = (float) b.d;
+        return w;
+    }
+    static float dot(const W& w, const block_q8_1* y) { return g_dot(w, y); }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+template <> struct Fmt<11> {
+    static constexpr int QK = 256, BYTES = sizeof(block_q3_K), LPB = 16;
+    using W = GW;
+    static int scale(const uint8_t* sc, int is) {
+        const int lo = is < 8 ? sc[is] & 0xF : sc[is - 8] >> 4;
+        const int hi = (sc[8 + (is % 4)] >> (2 * (is / 4))) & 3;
+        return (lo | (hi << 4)) - 32;
+    }
+    static W load(const uint8_t* bp, int s, const uint32_t*) {
+        const block_q3_K& b = *reinterpret_cast<const block_q3_K*>(bp);
+        W w;
+        w.hf = s / 8, w.l = 4 * (s % 8);
+        const int q = ld16x2(b.qs + 32 * w.hf + w.l), hm = ld16x2(b.hmask + w.l);
+        for (int g = 0; g < 4; ++g) {
+            const int v = (q >> (2 * g)) & 0x03030303;
+            const int hb = (hm >> (4 * w.hf + g)) & 0x01010101;   // 1: the code as it is; 0: minus 4
+            w.c[g] = sub_bytes(v | (hb << 2), 0x04040404u);
+            w.sc[g] = scale(b.scales, 8 * w.hf + 2 * g + w.l / 16);
+        }
+        w.d = (float) b.d;
+        return w;
+    }
+    static float dot(const W& w, const block_q8_1* y) { return g_dot(w, y); }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+
+// IQ4_XS: 16 lanes a block; lane s takes 8 bytes (16 values) of sub-block s / 2.  The codes go through a table in local
+// memory: entry b holds the values of byte b's two 4-bit codes, the low one in bits 0-7 and the high one in bits 8-15.
+inline uint32_t iq4_entry(int b) {
+    return uint32_t(uint8_t(kvalues_iq4nl[b & 0xF])) | (uint32_t(uint8_t(kvalues_iq4nl[b >> 4])) << 8);
+}
+inline void iq4_bytes(uint32_t q, const uint32_t* tab, int& lo, int& hi) {
+    const uint32_t t0 = tab[q & 0xFF], t1 = tab[(q >> 8) & 0xFF], t2 = tab[(q >> 16) & 0xFF], t3 = tab[q >> 24];
+    lo = int((t0 & 0xFF) | ((t1 & 0xFF) << 8) | ((t2 & 0xFF) << 16) | ((t3 & 0xFF) << 24));
+    hi = int(((t0 >> 8) & 0xFF) | (t1 & 0xFF00) | ((t2 & 0xFF00) << 8) | ((t3 & 0xFF00) << 16));
+}
+template <> struct Fmt<23> {
+    static constexpr int QK = 256, BYTES = sizeof(block_iq4_xs), LPB = 16;
+    struct W { int l0, h0, l1, h1, ib, hl; float dl; };
+    static W load(const uint8_t* bp, int s, const uint32_t* tab) {
+        const block_iq4_xs& b = *reinterpret_cast<const block_iq4_xs*>(bp);
+        W w;
+        w.ib = s / 2, w.hl = s % 2;
+        const int ls = ((b.scales_l[w.ib / 2] >> (4 * (w.ib % 2))) & 0xF) | (((b.scales_h >> (2 * w.ib)) & 3) << 4);
+        const uint8_t* q = b.qs + 16 * w.ib + 8 * w.hl;
+        iq4_bytes(uint32_t(ld32(q)), tab, w.l0, w.h0);
+        iq4_bytes(uint32_t(ld32(q + 4)), tab, w.l1, w.h1);
+        w.dl = (float) b.d * float(ls - 32);
+        return w;
+    }
+    static float dot(const W& w, const block_q8_1* y) {
+        const block_q8_1& yb = y[w.ib];
+        const int sum = dp4(w.l0, xq(yb, 2 * w.hl)) + dp4(w.l1, xq(yb, 2 * w.hl + 1)) + dp4(w.h0, xq(yb, 4 + 2 * w.hl)) +
+                        dp4(w.h1, xq(yb, 5 + 2 * w.hl));
+        return w.dl * (xd(yb) * (float) sum);
+    }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+
+// IQ3_XXS: 16 lanes a block; lane s takes half s % 2 (two of the four grid pairs) of sub-block s / 2
+inline int ksigns(int i) { return i | ((sycl::popcount(uint32_t(i)) & 1) << 7); }   // ggml's ksigns_iq2xs
+inline int signed4(uint32_t grid, int signs) {   // the grid's four values (each below 128), negated where a sign bit is set
+    const uint32_t t = uint32_t(signs) & 0xF;
+    const uint32_t m = ((t * 0x00204081u) & 0x01010101u) * 0xFFu;   // 0xFF in each byte whose sign bit is set
+    return int((grid ^ m) + (m & 0x01010101u));                     // -v = ~v + 1 bytewise, no carry out of a byte
+}
+template <> struct Fmt<18> {
+    static constexpr int QK = 256, BYTES = sizeof(block_iq3_xxs), LPB = 16;
+    struct W { int v[4], ib, hl; float db; };
+    static W load(const uint8_t* bp, int s, const uint32_t* tab) {
+        const block_iq3_xxs& b = *reinterpret_cast<const block_iq3_xxs*>(bp);
+        W w;
+        w.ib = s / 2, w.hl = s % 2;
+        const uint32_t g4 = uint32_t(ld16x2(b.qs + 8 * w.ib + 4 * w.hl));   // the four grid indices, a byte each
+        const uint32_t aux = uint32_t(ld16x2(b.qs + 64 + 4 * w.ib));
+#pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            const int signs = ksigns(int((aux >> (7 * (2 * w.hl + k))) & 127));
+            w.v[2 * k] = signed4(tab[(g4 >> (16 * k)) & 0xFF], signs);
+            w.v[2 * k + 1] = signed4(tab[(g4 >> (16 * k + 8)) & 0xFF], signs >> 4);
+        }
+        w.db = (float) b.d * (0.5f + (float) (aux >> 28)) * 0.5f;
+        return w;
+    }
+    static float dot(const W& w, const block_q8_1* y) {
+        const block_q8_1& yb = y[w.ib];
+        const int l0 = 2 * w.hl;
+        const int sum = dp4(w.v[0], xq(yb, 2 * l0)) + dp4(w.v[1], xq(yb, 2 * l0 + 1)) + dp4(w.v[2], xq(yb, 2 * l0 + 2)) +
+                        dp4(w.v[3], xq(yb, 2 * l0 + 3));
+        return w.db * (xd(yb) * (float) sum);
+    }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+
+// Q2_K: 16 lanes a block; lane s takes half s % 2 (16 values, one scale and minimum) of 32-value chunk s / 2
+template <> struct Fmt<10> {
+    static constexpr int QK = 256, BYTES = sizeof(block_q2_K), LPB = 16;
+    struct W { int v[4], ib, hl, scd, scm; float d, dmin; };
+    static W load(const uint8_t* bp, int s, const uint32_t*) {
+        const block_q2_K& b = *reinterpret_cast<const block_q2_K*>(bp);
+        W w;
+        w.ib = s / 2, w.hl = s % 2;
+        const int n = w.ib / 4, j = w.ib % 4;
+        const uint8_t* q = b.qs + 32 * n + 16 * w.hl;
+#pragma unroll
+        for (int k = 0; k < 4; ++k) w.v[k] = (ld32(q + 4 * k) >> (2 * j)) & 0x03030303;
+        const int sc = b.scales[8 * n + 2 * j + w.hl];
+        w.scd = sc & 0xF, w.scm = sc >> 4;
+        w.d = (float) b.dm[0], w.dmin = (float) b.dm[1];
+        return w;
+    }
+    static float dot(const W& w, const block_q8_1* y) {
+        const block_q8_1& yb = y[w.ib];
+        int sd = 0, sm = 0;
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const int x = xq(yb, 4 * w.hl + k);
+            sd += dp4(w.v[k], x);
+            sm += dp4(0x01010101, x);
+        }
+        return xd(yb) * (w.d * float(sd * w.scd) - w.dmin * float(sm * w.scm));
+    }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+
+// IQ2_XS: 16 lanes a block; lane s takes half s % 2 of sub-block s / 2: two grid entries of 8 values, one
+// 4-bit scale.  The grid (ggml's iq2xs_grid, 4 KB) are read where they lie; the scale is the float
+// d (0.5 + ls) / 4 of ggml's dequantize_row (CUDA's integer division drops a remainder).
+template <> struct Fmt<17> {
+    static constexpr int QK = 256, BYTES = sizeof(block_iq2_xs), LPB = 16;
+    struct W { int v[4], ib, hl; float db; };
+    static W load(const uint8_t* bp, int s, const uint32_t*) {
+        const block_iq2_xs& b = *reinterpret_cast<const block_iq2_xs*>(bp);
+        W w;
+        w.ib = s / 2, w.hl = s % 2;
+        const uint32_t q2 = uint32_t(ld16x2(reinterpret_cast<const uint8_t*>(b.qs) + 2 * (4 * w.ib + 2 * w.hl)));
+#pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            const uint32_t e = (q2 >> (16 * k)) & 0xFFFF;
+            const uint64_t g = iq2xs_grid[e & 511];
+            const int signs = ksigns(int(e >> 9));
+            w.v[2 * k] = signed4(uint32_t(g), signs);
+            w.v[2 * k + 1] = signed4(uint32_t(g >> 32), signs >> 4);
+        }
+        w.db = (float) b.d * (0.5f + float((b.scales[w.ib] >> (4 * w.hl)) & 0xF)) * 0.25f;
+        return w;
+    }
+    static float dot(const W& w, const block_q8_1* y) {
+        const block_q8_1& yb = y[w.ib];
+        const int sum = dp4(w.v[0], xq(yb, 4 * w.hl)) + dp4(w.v[1], xq(yb, 4 * w.hl + 1)) + dp4(w.v[2], xq(yb, 4 * w.hl + 2)) +
+                        dp4(w.v[3], xq(yb, 4 * w.hl + 3));
+        return w.db * (xd(yb) * (float) sum);
+    }
+    static float lane(const uint8_t* b, int s, const block_q8_1* y, const uint32_t* tab) { return dot(load(b, s, tab), y); }
+};
+// One row a sub-group; `cols` input columns (Q8_1, n_in / 32 blocks each) into y (n_out a column).
+template <int TYPE>
+inline void row_dot(const uint8_t* w, const block_q8_1* x, float* y, int n_in, int n_out, int cols, int row,
+                    size_t x_col_blocks, const uint32_t* tab) {
+    using F = Fmt<TYPE>;
+    constexpr int STEP = WARP / F::LPB, XB = F::QK / 32;
+    const int lane = lane_id();
+    const int nb = n_in / F::QK, s = lane % F::LPB;
+    const uint8_t* wr = w + size_t(row) * size_t(nb) * F::BYTES;
+    float acc[MAX_COLS] = {};
+    for (int b = lane / F::LPB; b < nb; b += STEP)
+        for (int j = 0; j < MAX_COLS; ++j)
+            if (j < cols) acc[j] += F::lane(wr + size_t(b) * F::BYTES, s, x + size_t(j) * x_col_blocks + size_t(b) * XB, tab);
+    for (int j = 0; j < MAX_COLS; ++j)
+        if (j < cols) {
+            const float sum = warp_sum(acc[j]);
+            if (lane == 0) y[size_t(j) * n_out + row] = sum;
+        }
+}
+
+// A launch of groups_x x groups_y work-groups of ROWS sub-groups.  The formats that look codes up in a table (IQ3_XXS's
+// codebook, IQ4_XS's values a byte) have it copied to the work-group's local memory first.  body(item, table).
+template <int TYPE> constexpr bool kTable = TYPE == 18 || TYPE == 23;
+template <int TYPE, class B> void run(Q qq, int groups_x, int groups_y, B body) {
+    if constexpr (kTable<TYPE>) {
+        qq.submit([&](sycl::handler& h) {
+            sycl::local_accessor<uint32_t, 1> lt(sycl::range<1>(256), h);
+            h.parallel_for(grid(groups_x, groups_y, 1, WARP, ROWS), [=](sycl::nd_item<3> it) STRATA_SG32 {
+                uint32_t* t = lt.get_multi_ptr<sycl::access::decorated::no>().get();
+                for (int i = int(it.get_local_linear_id()); i < 256; i += WARP * ROWS)
+                    t[i] = TYPE == 18 ? iq3xxs_grid[i] : iq4_entry(i);
+                sycl::group_barrier(it.get_group());
+                body(it, t);
+            });
+        });
+    } else {
+        qq.parallel_for(grid(groups_x, groups_y, 1, WARP, ROWS), [=](sycl::nd_item<3> it) STRATA_SG32 { body(it, nullptr); });
+    }
+}
+
+// Rows a sub-group takes one after the other: a row of few blocks leaves the work-group's table copy and its sum
+// across the sub-group most of the work otherwise.
+inline int rows_per_sg(int n_in) { return n_in <= 1024 ? 4 : 1; }
+
+template <int TYPE> void launch(const void* w, const void* x, float* y, int n_in, int n_out, int cols, void* stream) {
+    const auto* wb = static_cast<const uint8_t*>(w);
+    const auto* xb = static_cast<const block_q8_1*>(x);
+    const size_t xcb = size_t(n_in / 32);
+    Q qq = q(stream);
+    const int rps = rows_per_sg(n_in), per_wg = ROWS * rps;
+    run<TYPE>(qq, (n_out + per_wg - 1) / per_wg, 1, [=](const sycl::nd_item<3>& it, const uint32_t* tab) {
+        const int r0 = (int(it.get_group(2)) * ROWS + int(it.get_local_id(1))) * rps;
+        for (int row = r0; row < r0 + rps && row < n_out; ++row) row_dot<TYPE>(wb, xb, y, n_in, n_out, cols, row, xcb, tab);
+    });
+}
+
+// The matrices of a native_mmvq_ids / native_mmvq_slots call: matrix m at blockIdx.y.
+struct Mats {
+    const void* const* table;   // ids: table[ids[m]] + offset
+    const int32_t* ids;
+    size_t offset;
+    const uint8_t* x;
+    size_t x_stride;
+    int x_every;
+    float* y;
+    size_t y_stride;
+};
+template <int TYPE> void launch_ids(const Mats& m, int count, int n_in, int n_out, void* stream) {
+    const int rps = rows_per_sg(n_in), per_wg = ROWS * rps;
+    run<TYPE>(q(stream), (n_out + per_wg - 1) / per_wg, count, [=](const sycl::nd_item<3>& it, const uint32_t* tab) {
+        const int r0 = (int(it.get_group(2)) * ROWS + int(it.get_local_id(1))) * rps;
+        const int j = (int) it.get_group(1);
+        const auto* w = static_cast<const uint8_t*>(m.table[m.ids[j]]) + m.offset;
+        const auto* x = reinterpret_cast<const block_q8_1*>(m.x + size_t(j / m.x_every) * m.x_stride);
+        for (int row = r0; row < r0 + rps && row < n_out; ++row)
+            row_dot<TYPE>(w, x, m.y + size_t(j) * m.y_stride, n_in, n_out, 1, row, 0, tab);
+    });
+}
+struct SlotMats {
+    const void* w[kMmvqSlotsMax];
+    const void* x[kMmvqSlotsMax];
+    float* y[kMmvqSlotsMax];
+};
+template <int TYPE> void launch_slots(const SlotMats& m, int count, int n_in, int n_out, void* stream) {
+    const int rps = rows_per_sg(n_in), per_wg = ROWS * rps;
+    run<TYPE>(q(stream), (n_out + per_wg - 1) / per_wg, count, [=](const sycl::nd_item<3>& it, const uint32_t* tab) {
+        const int r0 = (int(it.get_group(2)) * ROWS + int(it.get_local_id(1))) * rps;
+        const int j = (int) it.get_group(1);
+        for (int row = r0; row < r0 + rps && row < n_out; ++row)
+            row_dot<TYPE>(static_cast<const uint8_t*>(m.w[j]), static_cast<const block_q8_1*>(m.x[j]), m.y[j], n_in, n_out,
+                          1, row, 0, tab);
+    });
+}
+
+int block_elems(int type) {
+    switch (type) {
+    case 8: return 32;
+    case 10: case 11: case 12: case 13: case 14: case 17: case 18: case 23: return 256;
+    default: return 0;
+    }
+}
+void check(int type, int n_in, int n_out) {
+    const int be = block_elems(type);
+    if (!be) throw std::invalid_argument("strata-poly sycl: no MMVQ for GGML type " + std::to_string(type));
+    if (n_in <= 0 || n_in % be || n_out <= 0) throw std::invalid_argument("native MMVQ shape");
+}
+
+template <class F> void by_type(int type, F&& f) {
+    switch (type) {
+    case 8: f(std::integral_constant<int, 8>{}); break;
+    case 10: f(std::integral_constant<int, 10>{}); break;
+    case 11: f(std::integral_constant<int, 11>{}); break;
+    case 12: f(std::integral_constant<int, 12>{}); break;
+    case 13: f(std::integral_constant<int, 13>{}); break;
+    case 14: f(std::integral_constant<int, 14>{}); break;
+    case 17: f(std::integral_constant<int, 17>{}); break;
+    case 18: f(std::integral_constant<int, 18>{}); break;
+    case 23: f(std::integral_constant<int, 23>{}); break;
+    default: throw std::invalid_argument("strata-poly sycl: no MMVQ for GGML type " + std::to_string(type));
+    }
+}
+
+}  // namespace
+
+std::size_t native_q8_1_bytes(int n_in, int ncols) {
+    if (n_in <= 0 || n_in % 32 || ncols < 1) throw std::invalid_argument("native Q8_1 shape");
+    return size_t(ncols) * size_t(n_in / 32) * sizeof(block_q8_1);
+}
+
+void native_quantize_q8_1(const float* x, void* x_q8_1, int n_in, int ncols, void* stream) {
+    if (n_in <= 0 || n_in % 32 || ncols < 1 || ncols > kMmvqSlotsMax) throw std::invalid_argument("native_quantize_q8_1 shape");
+    const int n = n_in * ncols;
+    auto* y = static_cast<block_q8_1*>(x_q8_1);
+    q(stream).parallel_for(grid((n + QUANT_THREADS - 1) / QUANT_THREADS, 1, 1, QUANT_THREADS), [=](sycl::nd_item<3> it) STRATA_SG32 {
+        const int i = int(it.get_global_id(2));
+        if (i < n) quantize_one(x, y, i);   // n is a multiple of 32: whole sub-groups leave
+    });
+}
+
+void native_quantize_q8_1_many(const float* const* x, void* const* x_q8_1, int count, int n_in, void* stream) {
+    if (count < 1 || count > 3) throw std::invalid_argument("native_quantize_q8_1_many requires 1 to 3 vectors");
+    for (int j = 0; j < count; ++j) native_quantize_q8_1(x[j], x_q8_1[j], n_in, 1, stream);
+}
+
+// x (+= add) normed into y and its Q8_1 blocks, a work-group a row: native_mmvq.cu's kernel, `threads` of the block
+// summing the squares
+void native_add_rms_norm_q8_1(float* x, const float* add, const float* w, float* y, void* y_q8_1, int n, int rows,
+                              float eps, int threads, void* stream) {
+    if (n <= 0 || n % 32) throw std::invalid_argument("native_add_rms_norm_q8_1 shape");
+    if (rows < 1) return;
+    if (threads != 128 && threads != 256 && threads != 512 && threads != 1024)
+        throw std::invalid_argument("native_add_rms_norm_q8_1: 128, 256, 512 or 1024 threads");
+    auto* yq = static_cast<block_q8_1*>(y_q8_1);
+    const int block = std::max(threads, std::min(1024, n));
+    const int sum_n = threads;
+    q(stream).submit([&](sycl::handler& h) {
+        sycl::local_accessor<float, 1> part(sycl::range<1>(32), h);
+        h.parallel_for(grid(rows, 1, 1, block), [=](sycl::nd_item<3> it) STRATA_SG32 {
+            const int r = (int) it.get_group(2), t = (int) it.get_local_id(2), bd = (int) it.get_local_range(2);
+            float* xr = x + size_t(r) * n;
+            const float* ar = add ? add + size_t(r) * n : nullptr;
+            float* yr = y + size_t(r) * n;
+            block_q8_1* qr = yq + size_t(r) * (n / 32);
+            if (t < sum_n) {
+                float ss = 0.0f;
+                for (int i = t; i < n; i += sum_n) {
+                    float v = xr[i];
+                    if (ar) xr[i] = v = v + ar[i];
+                    ss = sycl::fma(v, v, ss);
+                }
+                ss = warp_sum(ss);
+                if ((t & 31) == 0) part[t >> 5] = ss;
+            }
+            sycl::group_barrier(it.get_group());
+            float sum = 0.0f;
+            for (int k = 0; k < sum_n / WARP; ++k) sum += part[k];
+            const float scale = 1.0f / sycl::sqrt(sum / float(n) + eps);
+            for (int i = t; i < n; i += bd) {
+                const float xi = xr[i] * scale * w[i];
+                yr[i] = xi;
+                const float amax = warp_max(sycl::fabs(xi));
+                const float bsum = warp_sum(xi);
+                const float d = q8_1_finite(amax / 127.0f);
+                int8_t qv = 0;
+                if (amax != 0.0f) {
+                    const float rr = sycl::round(xi / d);
+                    qv = (int8_t) (rr > 127.0f ? 127.0f : rr < -127.0f ? -127.0f : rr);
+                }
+                qr[i / 32].qs[i % 32] = qv;
+                if (i % 32 == 0) qr[i / 32].ds = sycl::half2(sycl::half(q8_1_finite(d)), sycl::half(q8_1_finite(bsum)));
+            }
+        });
+    });
+}
+
+bool native_mmvq_supported(int ggml_type) noexcept { return block_elems(ggml_type) != 0; }
+
+std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out) {
+    check(ggml_type, n_in, n_out);
+    size_t bytes = 0;
+    by_type(ggml_type, [&](auto t) { bytes = size_t(n_in / Fmt<t()>::QK) * Fmt<t()>::BYTES; });
+    return bytes * size_t(n_out);
+}
+
+void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
+                 void* stream) {
+    check(ggml_type, n_in, n_out);
+    const size_t col_blocks = size_t(n_in / 32);
+    for (int j = 0; j < ncols; j += MAX_COLS) {
+        const int nj = std::min(MAX_COLS, ncols - j);
+        by_type(ggml_type, [&](auto t) {
+            launch<t()>(weights, static_cast<const block_q8_1*>(x_q8_1) + size_t(j) * col_blocks, y + size_t(j) * n_out,
+                        n_in, n_out, nj, stream);
+        });
+    }
+}
+
+// With it the engine routes on the card (route_rows) and a decode step's experts need nothing of the host.
+// STRATA_SYCL_CARD_ROUTE=0 routes on the host instead (the experts then go through native_mmvq_slots).
+bool native_mmvq_ids_supported(int ggml_type) {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_SYCL_CARD_ROUTE");
+        return !(v && v[0] == '0');
+    }();
+    return on && block_elems(ggml_type) != 0;
+}
+
+// CUDA's table of the distinct experts of a verify window's rows (MmvqIds::group_buf), which its native_mmvq_ids() reads
+// to take an expert's weights once for the rows that share it. native_mmvq_ids() here reads each (row, expert) pair on
+// its own and never reads the table, so there is nothing to fill.
+void native_mmvq_ids_group(const int32_t*, int, void*, void*) {}
+
+bool native_mmvq_ids(int ggml_type, const MmvqIds& ids, int count, int n_in, int n_out, void* stream) {
+    if (!block_elems(ggml_type)) return false;
+    check(ggml_type, n_in, n_out);
+    if (count < 1 || count > 65535 || ids.x_every < 1) throw std::invalid_argument("native_mmvq_ids shape");
+    const Mats m{ids.table, ids.ids, ids.offset, static_cast<const uint8_t*>(ids.x), ids.x_stride, ids.x_every, ids.y,
+                 ids.y_stride};
+    by_type(ggml_type, [&](auto t) { launch_ids<t()>(m, count, n_in, n_out, stream); });
+    return true;
+}
+
+bool native_mmvq_slots(int ggml_type, const MmvqSlots& slots, int count, int n_in, int n_out, void* stream) {
+    if (!block_elems(ggml_type)) return false;
+    check(ggml_type, n_in, n_out);
+    if (count < 1 || count > kMmvqSlotsMax) throw std::invalid_argument("native_mmvq_slots shape");
+    SlotMats m{};
+    for (int i = 0; i < count; ++i) {
+        m.w[i] = slots.w[i];
+        m.x[i] = slots.x[i];
+        m.y[i] = slots.y[i];
+    }
+    by_type(ggml_type, [&](auto t) { launch_slots<t()>(m, count, n_in, n_out, stream); });
+    return true;
+}
+
+// The same kernels either way on SYCL: the wide CUDA layout is a CUDA scheduling choice.
+bool native_mmvq_slots_wide() { return false; }
+
+// Single-launch fusions of CUDA: not here yet; the callers then launch one by one.
+bool native_mmvq_many_fits(int, const NativeMmvqMany&, int) { return false; }
+bool native_mmvq_mixed_fits(const int*, const NativeMmvqMany&, int) { return false; }
+bool native_mmvq_pair(int, const void*, const void*, const void*, float*, float*, int, int, int, void*, int) {
+    return false;
+}
+
+}  // namespace strata::kernels
+
+// ---- Mmq (src/poly/mmq.hpp): the products of a prompt batch, on SYCL with the same dot products as above
+//
+// quantize() writes each row as native_quantize_q8_1() does (Q8_1 blocks of 32 values, the rows back to back).  mul()
+// gives each work-group a run of ROWS weight rows of one matrix and up to MMQ_TOKENS of that matrix's rows of xq; a
+// sub-group takes a weight row against MMQ_COLS of them at a time (row_dot's columns), reading its blocks again from the
+// cache for the next ones.  The integer dot products are the decode kernels': a row's product is the bits a decode
+// step gives it.  No BLAS path, no stream-k: a row's product does not depend on how the rows are split.
+
+#include "poly/mmq.hpp"
+#include "strata/poly/kernels.hpp"
+
+#include <oneapi/mkl/blas.hpp>
+
+#include "xe.hpp"
+
+namespace strata::poly {
+namespace {
+
+using namespace strata::sycl_dev;
+using strata::kernels::Fmt;
+
+constexpr int MMQ_COLS = 8;      // a sub-group's rows of xq at a time
+constexpr int MMQ_TOKENS = 64;   // a work-group's rows of xq
+
+int mmq_block(int type) {
+    switch (type) {
+    case 8: return 32;
+    case 10: case 11: case 12: case 13: case 14: case 17: case 18: case 23: return 256;
+    default: return 0;
+    }
+}
+
+template <int TYPE>
+void mmq_launch(const uint8_t* w, const int64_t* at, size_t stride, int n, const block_q8_1* xq, const int32_t* bounds,
+                const int32_t* ids, int64_t total_rows, int64_t max_rows, float* dst, int64_t ld_dst, int w_rows, int w_cols,
+                void* stream) {
+    using F = Fmt<TYPE>;
+    const size_t xcb = size_t(w_cols / 32);
+    const int chunks = int((max_rows + MMQ_TOKENS - 1) / MMQ_TOKENS);
+    if (chunks == 0) return;
+    Q qq = q(stream);
+    strata::kernels::run<TYPE>(qq, (w_rows + strata::kernels::ROWS - 1) / strata::kernels::ROWS, n * chunks,
+                               [=](const sycl::nd_item<3>& it, const uint32_t* tab) {
+        const int row = int(it.get_group(2)) * strata::kernels::ROWS + int(it.get_local_id(1));
+        const int e = int(it.get_group(1)) / chunks, chunk = int(it.get_group(1)) % chunks;
+        if (row >= w_rows) return;
+        const int64_t r_lo = bounds ? bounds[e] : 0, r_hi = bounds ? bounds[e + 1] : total_rows;
+        const int64_t t0 = r_lo + int64_t(chunk) * MMQ_TOKENS, t1 = sycl::min<int64_t>(r_hi, t0 + MMQ_TOKENS);
+        const uint8_t* we = at ? w + at[e] : w + size_t(e) * stride;
+        const uint8_t* wr = we + size_t(row) * size_t(w_cols / F::QK) * F::BYTES;
+        constexpr int STEP = WARP / F::LPB, XB = F::QK / 32;
+        const int lane = lane_id(), nb = w_cols / F::QK, s = lane % F::LPB;
+        for (int64_t t = t0; t < t1; t += MMQ_COLS) {
+            const int cols = int(sycl::min<int64_t>(MMQ_COLS, t1 - t));
+            const block_q8_1* x = xq + size_t(t) * xcb;
+            float acc[MMQ_COLS] = {};
+            for (int b = lane / F::LPB; b < nb; b += STEP) {
+                const typename F::W wv = F::load(wr + size_t(b) * F::BYTES, s, tab);   // decoded once for the rows
+#pragma unroll
+                for (int j = 0; j < MMQ_COLS; ++j)
+                    if (j < cols) acc[j] += F::dot(wv, x + size_t(j) * xcb + size_t(b) * XB);
+            }
+#pragma unroll
+            for (int j = 0; j < MMQ_COLS; ++j)
+                if (j < cols) {
+                    const float sum = warp_sum(acc[j]);
+                    const int64_t i = t + j;
+                    if (lane == 0) dst[size_t(ids ? ids[i] : i) * size_t(ld_dst) + row] = sum;
+                }
+        }
+    });
+}
+
+
+// ---- the dense path: a matrix dequantized to halves (the work Mmq::give() lends), its rows of xq too, and one oneMKL
+// product of halves into floats on the XMX engines.  The weights' values are the formats' own (ggml's dequantize
+// formulas), the inputs' are their Q8_1 values (d * q), so a row's product differs from the integer one in the last
+// bits only by the halves' rounding and the order of the sums.
+
+constexpr int64_t MMQ_DENSE_ROWS = 32;   // fewer rows than this: the integer kernel, which reads the matrix once anyway
+
+inline void scale_min_k4d(int j, const uint8_t* q, int& d, int& m) {
+    if (j < 4) {
+        d = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4);
+        m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+
+// value l (0..31) of 32-value chunk j of the block at bp
+template <int TYPE> inline float deq(const uint8_t* bp, int j, int l);
+template <> inline float deq<8>(const uint8_t* bp, int, int l) {
+    const block_q8_0& b = *reinterpret_cast<const block_q8_0*>(bp);
+    return (float) b.d * float(b.qs[l]);
+}
+template <> inline float deq<12>(const uint8_t* bp, int j, int l) {
+    const block_q4_K& b = *reinterpret_cast<const block_q4_K*>(bp);
+    int sc, m;
+    scale_min_k4d(j, b.scales, sc, m);
+    const int v = (b.qs[32 * (j / 2) + l] >> (4 * (j & 1))) & 0xF;
+    return (float) b.dm[0] * float(sc) * float(v) - (float) b.dm[1] * float(m);
+}
+template <> inline float deq<13>(const uint8_t* bp, int j, int l) {
+    const block_q5_K& b = *reinterpret_cast<const block_q5_K*>(bp);
+    int sc, m;
+    scale_min_k4d(j, b.scales, sc, m);
+    const int v = ((b.qs[32 * (j / 2) + l] >> (4 * (j & 1))) & 0xF) | (((b.qh[l] >> j) & 1) << 4);
+    return (float) b.dm[0] * float(sc) * float(v) - (float) b.dm[1] * float(m);
+}
+template <> inline float deq<14>(const uint8_t* bp, int j, int l) {
+    const block_q6_K& b = *reinterpret_cast<const block_q6_K*>(bp);
+    const int hf = j / 4, g = j % 4;
+    const int lo = (b.ql[64 * hf + 32 * (g & 1) + l] >> (4 * (g >> 1))) & 0xF;
+    const int hi = (b.qh[32 * hf + l] >> (2 * g)) & 3;
+    return (float) b.d * float(b.scales[8 * hf + 2 * g + l / 16]) * float((lo | (hi << 4)) - 32);
+}
+template <> inline float deq<11>(const uint8_t* bp, int j, int l) {
+    const block_q3_K& b = *reinterpret_cast<const block_q3_K*>(bp);
+    const int hf = j / 4, g = j % 4;
+    const int v = ((b.qs[32 * hf + l] >> (2 * g)) & 3) - ((b.hmask[l] >> (4 * hf + g)) & 1 ? 0 : 4);
+    return (float) b.d * float(strata::kernels::Fmt<11>::scale(b.scales, 8 * hf + 2 * g + l / 16)) * float(v);
+}
+template <> inline float deq<23>(const uint8_t* bp, int j, int l) {
+    const block_iq4_xs& b = *reinterpret_cast<const block_iq4_xs*>(bp);
+    const int ls = ((b.scales_l[j / 2] >> (4 * (j % 2))) & 0xF) | (((b.scales_h >> (2 * j)) & 3) << 4);
+    const uint8_t q = b.qs[16 * j + (l & 15)];
+    return (float) b.d * float(ls - 32) * float(kvalues_iq4nl[l < 16 ? q & 0xF : q >> 4]);
+}
+template <> inline float deq<18>(const uint8_t* bp, int j, int l) {
+    const block_iq3_xxs& b = *reinterpret_cast<const block_iq3_xxs*>(bp);
+    uint32_t aux;
+    std::memcpy(&aux, b.qs + 64 + 4 * j, 4);
+    const int l4 = l / 8, k = l % 8;
+    const int signs = strata::kernels::ksigns(int((aux >> (7 * l4)) & 127));
+    const uint32_t grid = iq3xxs_grid[b.qs[8 * j + 2 * l4 + (k >= 4)]];
+    const int v = int((grid >> (8 * (k & 3))) & 0xFF);
+    const float db = (float) b.d * (0.5f + (float) (aux >> 28)) * 0.5f;
+    return db * float((signs >> k) & 1 ? -v : v);
+}
+
+template <> inline float deq<10>(const uint8_t* bp, int j, int l) {
+    const block_q2_K& b = *reinterpret_cast<const block_q2_K*>(bp);
+    const int n = j / 4, g = j % 4;
+    const int v = (b.qs[32 * n + l] >> (2 * g)) & 3;
+    const int sc = b.scales[8 * n + 2 * g + l / 16];
+    return (float) b.dm[0] * float(sc & 0xF) * float(v) - (float) b.dm[1] * float(sc >> 4);
+}
+template <> inline float deq<17>(const uint8_t* bp, int j, int l) {
+    const block_iq2_xs& b = *reinterpret_cast<const block_iq2_xs*>(bp);
+    const int e = b.qs[4 * j + l / 8], k = l % 8;
+    const int v = int((iq2xs_grid[e & 511] >> (8 * k)) & 0xFF);
+    const int signs = strata::kernels::ksigns(e >> 9);
+    const float db = (float) b.d * (0.5f + float((b.scales[j] >> (4 * (l / 16))) & 0xF)) * 0.25f;
+    return db * float((signs >> k) & 1 ? -v : v);
+}
+template <int TYPE> void dequant_halves(const uint8_t* w, sycl::half* out, int w_rows, int w_cols, void* stream) {
+    using F = Fmt<TYPE>;
+    const size_t n = size_t(w_rows) * size_t(w_cols);
+    q(stream).parallel_for(sycl::range<1>(n), [=](sycl::id<1> id) {
+        const size_t i = id[0], r = i / size_t(w_cols), c = i % size_t(w_cols);
+        const uint8_t* bp = w + (r * size_t(w_cols / F::QK) + c / F::QK) * F::BYTES;
+        const int within = int(c % F::QK);
+        out[i] = sycl::half(deq<TYPE>(bp, within / 32, within % 32));
+    });
+}
+
+struct MmqCtx {
+    sycl::half* work = nullptr;   // Mmq::give()'s halves
+    size_t halves = 0;
+};
+
+template <class Fn> void mmq_by_type(int type, Fn&& f) {
+    switch (type) {
+    case 8: f(std::integral_constant<int, 8>{}); break;
+    case 10: f(std::integral_constant<int, 10>{}); break;
+    case 11: f(std::integral_constant<int, 11>{}); break;
+    case 12: f(std::integral_constant<int, 12>{}); break;
+    case 13: f(std::integral_constant<int, 13>{}); break;
+    case 14: f(std::integral_constant<int, 14>{}); break;
+    case 17: f(std::integral_constant<int, 17>{}); break;
+    case 18: f(std::integral_constant<int, 18>{}); break;
+    case 23: f(std::integral_constant<int, 23>{}); break;
+    default: throw std::runtime_error("Mmq: no SYCL product for GGML type " + std::to_string(type));
+    }
+}
+
+// A dense matrix's halves are made once, on its first prompt batch, and kept in device memory (2 bytes a weight: 2.81 GB
+// for Qwen3.6-35B-A3B UD-Q3_K_M's 250), instead of again for every batch.  Only while 1 GiB stays free beside them of
+// what was free at the first one (strata::gpu::mem_get_info(), which on an integrated GPU already leaves the system its
+// headroom); a matrix past that takes the work buffer.  STRATA_SYCL_MMQ_F16=0: none kept.
+sycl::half* kept_halves(const void* w, int type, int64_t rows, int64_t cols, void* stream) {
+    static std::mutex m;
+    static std::unordered_map<const void*, sycl::half*> kept;
+    static size_t room = 0, used = 0;
+    static bool asked = false;
+    std::lock_guard<std::mutex> lock(m);
+    auto it = kept.find(w);
+    if (it != kept.end()) return it->second;
+    if (!asked) {
+        asked = true;
+        size_t free_b = 0, total_b = 0;
+        if (strata::gpu::mem_get_info(&free_b, &total_b) == strata::gpu::kSuccess) room = free_b > (1ull << 30) ? free_b - (1ull << 30) : 0;
+    }
+    const size_t bytes = size_t(rows) * size_t(cols) * sizeof(sycl::half);
+    sycl::half* h = used + bytes <= room ? sycl::malloc_device<sycl::half>(size_t(rows) * size_t(cols), q(stream).q) : nullptr;
+    if (h) {
+        used += bytes;
+        mmq_by_type(type, [&](auto t) { dequant_halves<t()>(static_cast<const uint8_t*>(w), h, int(rows), int(cols), stream); });
+    }
+    kept.emplace(w, h);   // no room is kept too: that matrix takes the work buffer from then on
+    return h;
+}
+
+}  // namespace
+
+Mmq::Mmq() : ctx_(new MmqCtx) {}
+Mmq::~Mmq() { delete static_cast<MmqCtx*>(ctx_); }
+
+
+// ---- the experts' products on the XMX engines.  A work-group takes 64 weight rows of one matrix and up to 64 of its
+// rows of xq; each sub-group of 16 decodes its 16 weight rows, 32 values at a time, into local memory as halves (two
+// lanes a row, ggml's dequantize formulas: Raw<T>) and multiplies them by the rows' halves (quantize() writes them)
+// with joint_matrix, 8 x 16 x 16 tiles, the sums in floats.  Measured on the Arc B390, all slower in the model or the
+// benchmark: a block (256 values) a step, the rows' chunk staged in local memory for the work-group, 8 lanes a row,
+// the next chunk's bytes loaded ahead, two tiles of rows a sub-group, the scale applied in halves.
+
+namespace mx = sycl::ext::oneapi::experimental::matrix;
+// Sub-groups a work-group: 16 where the matrix's rows allow (they share the rows' tiles of xq on one Xe core), else 8
+// or 4.  a product benchmark on the Arc B390, 32 rows a matrix, 4 -> 16: IQ3_XXS gate_up 6.20 -> 5.14 ms, IQ4_XS
+// gate_up 5.50 -> 4.37, Q6_K down 6.99 -> 4.07; 32 sub-groups were slower again.
+inline int xmx_sgs(int64_t w_rows) { return w_rows % 256 == 0 ? 16 : w_rows % 128 == 0 ? 8 : w_rows % 64 == 0 ? 4 : 0; }
+constexpr int XMX_PAD = 8;    // rows of halves behind the last that a tile of 8 may read (never used)
+
+inline size_t xq_halves_at(int64_t rows, int64_t cols) {   // the halves' byte offset in xq
+    return (size_t(rows) * size_t(cols / 32) * sizeof(block_q8_1) + 255) / 256 * 256;
+}
+
+// The XMX products' decode.  A lane takes a piece of a block: 16 values, half s % 2 of 32-value chunk s / 2.
+// Raw<T>::load reads its bytes; Raw<T>::put writes its values (ggml's dequantize formulas, the same floats) as halves,
+// side by side, to the row's column of B.
+template <int TYPE> struct Raw;
+template <> struct Raw<18> {
+    uint32_t g4, aux;
+    float d;
+    static Raw load(const uint8_t* bp, int s) {
+        const block_iq3_xxs& b = *reinterpret_cast<const block_iq3_xxs*>(bp);
+        const int ib = s / 2, hl = s % 2;
+        return {uint32_t(strata::kernels::ld16x2(b.qs + 8 * ib + 4 * hl)), uint32_t(strata::kernels::ld16x2(b.qs + 64 + 4 * ib)),
+                (float) b.d};
+    }
+    void put(int s, const uint32_t* tab, sycl::half* col) const {
+        const int hl = s % 2;
+        int v[4];
+#pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            const int signs = strata::kernels::ksigns(int((aux >> (7 * (2 * hl + k))) & 127));
+            v[2 * k] = strata::kernels::signed4(tab[(g4 >> (16 * k)) & 0xFF], signs);
+            v[2 * k + 1] = strata::kernels::signed4(tab[(g4 >> (16 * k + 8)) & 0xFF], signs >> 4);
+        }
+        const float db = d * (0.5f + (float) (aux >> 28)) * 0.5f;
+        sycl::vec<sycl::half, 16> o;
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+#pragma unroll
+            for (int b = 0; b < 4; ++b) o[4 * i + b] = sycl::half(db * float(int8_t(uint32_t(v[i]) >> (8 * b))));
+        *reinterpret_cast<sycl::vec<sycl::half, 16>*>(col + 16 * hl) = o;
+    }
+};
+template <> struct Raw<23> {
+    uint32_t q0, q1;
+    float dl;
+    static Raw load(const uint8_t* bp, int s) {
+        const block_iq4_xs& b = *reinterpret_cast<const block_iq4_xs*>(bp);
+        const int ib = s / 2, hl = s % 2;
+        const int ls = ((b.scales_l[ib / 2] >> (4 * (ib % 2))) & 0xF) | (((b.scales_h >> (2 * ib)) & 3) << 4);
+        const uint8_t* q = b.qs + 16 * ib + 8 * hl;
+        return {uint32_t(strata::kernels::ld32(q)), uint32_t(strata::kernels::ld32(q + 4)), (float) b.d * float(ls - 32)};
+    }
+    void put(int s, const uint32_t* tab, sycl::half* col) const {
+        int l0, h0, l1, h1;
+        strata::kernels::iq4_bytes(q0, tab, l0, h0);
+        strata::kernels::iq4_bytes(q1, tab, l1, h1);
+        sycl::vec<sycl::half, 8> lo, hi;
+#pragma unroll
+        for (int b = 0; b < 4; ++b) {
+            lo[b] = sycl::half(dl * float(int8_t(uint32_t(l0) >> (8 * b))));
+            lo[4 + b] = sycl::half(dl * float(int8_t(uint32_t(l1) >> (8 * b))));
+            hi[b] = sycl::half(dl * float(int8_t(uint32_t(h0) >> (8 * b))));
+            hi[4 + b] = sycl::half(dl * float(int8_t(uint32_t(h1) >> (8 * b))));
+        }
+        *reinterpret_cast<sycl::vec<sycl::half, 8>*>(col + 8 * (s % 2)) = lo;
+        *reinterpret_cast<sycl::vec<sycl::half, 8>*>(col + 16 + 8 * (s % 2)) = hi;
+    }
+};
+// N groups of 4 dwords at a 4-byte aligned address, 16 bytes a lane a load (the hardware's d32x4) instead of 4
+template <int N> inline void ld4n(const uint32_t* p, uint32_t* u) {
+#pragma unroll
+    for (int i = 0; i < N; ++i) *reinterpret_cast<xe::u4a*>(u + 4 * i) = *reinterpret_cast<const xe::u4a*>(p + 4 * i);
+}
+// A lane's block for mmq_xmx_r a part at a time, read with 16-byte loads: the bytes Raw<T>::load reads for the part's
+// steps (IQ3_XXS's 98-byte blocks lie 2-byte aligned every other block), so the same values, and no more of the block
+// held in registers than the part's (a whole block's spilled at 128 registers).  IQ3_XXS: two parts of 4 steps (qs
+// bytes 2 + 32h .. 34 + 32h, the scales and signs 66 + 16h .. 82 + 16h); IQ4_XS: a part a step (its 16 code bytes),
+// the scales once.  No byte read past the block's own (an odd IQ3_XXS block's two before it are its neighbour's).
+template <int TYPE> struct Part;
+template <> struct Part<18> {
+    static constexpr int STEPS = 4;
+    float d;
+    uint32_t q[9], a[5];   // bytes 4 (8h + i) .. 4 (8h + i) + 3 and 4 (16 + 4h + i) .. of the block
+    void head(const uint8_t* bp) { d = float(*reinterpret_cast<const sycl::half*>(bp)); }
+    void part(const uint8_t* bp, int h) {
+        if (reinterpret_cast<uintptr_t>(bp) & 2) {
+            const uint32_t* p = reinterpret_cast<const uint32_t*>(bp - 2);
+            uint32_t u[10], v[6];
+            ld4n<2>(p + 8 * h, u);
+            *reinterpret_cast<xe::u2a*>(u + 8) = *reinterpret_cast<const xe::u2a*>(p + 8 * h + 8);
+            *reinterpret_cast<xe::u4a*>(v) = *reinterpret_cast<const xe::u4a*>(p + 16 + 4 * h);
+            v[4] = p[20 + 4 * h];
+            v[5] = h == 0 ? p[21] : 0u;
+#pragma unroll
+            for (int i = 0; i < 9; ++i) q[i] = (u[i] >> 16) | (u[i + 1] << 16);
+#pragma unroll
+            for (int i = 0; i < 5; ++i) a[i] = (v[i] >> 16) | (v[i + 1] << 16);
+        } else {
+            const uint32_t* p = reinterpret_cast<const uint32_t*>(bp);
+            ld4n<2>(p + 8 * h, q);
+            q[8] = p[8 * h + 8];
+            *reinterpret_cast<xe::u4a*>(a) = *reinterpret_cast<const xe::u4a*>(p + 16 + 4 * h);
+            a[4] = h == 0 ? p[20] : uint32_t(*reinterpret_cast<const uint16_t*>(bp + 96));
+        }
+    }
+    Raw<18> raw(int s) const {   // s in 8h .. 8h + 7
+        const int ib = s / 2, hl = s % 2, qi = (2 * ib + hl) % 8, ai = ib % 4;
+        return {(q[qi] >> 16) | (q[qi + 1] << 16), (a[ai] >> 16) | (a[ai + 1] << 16), d};
+    }
+};
+template <> struct Part<23> {
+    static constexpr int STEPS = 1;
+    float d;
+    uint32_t sc, sh, q[4];
+    void head(const uint8_t* bp) {
+        const uint32_t* p = reinterpret_cast<const uint32_t*>(bp);
+        const uint32_t w0 = p[0];
+        sc = p[1];
+        d = float(sycl::bit_cast<sycl::half>(uint16_t(w0 & 0xFFFF)));
+        sh = w0 >> 16;
+    }
+    void part(const uint8_t* bp, int j) {
+        *reinterpret_cast<xe::u4a*>(q) = *reinterpret_cast<const xe::u4a*>(reinterpret_cast<const uint32_t*>(bp) + 2 + 4 * j);
+    }
+    Raw<23> raw(int s) const {
+        const int ib = s / 2, hl = s % 2;
+        const uint32_t sl = (sc >> (8 * (ib / 2))) & 0xFF;
+        const int ls = int(((sl >> (4 * (ib % 2))) & 0xF) | (((sh >> (2 * ib)) & 3) << 4));
+        return {q[2 * hl], q[2 * hl + 1], d * float(ls - 32)};
+    }
+};
+template <int TYPE> constexpr bool kParts = TYPE == 18 || TYPE == 23;
+
+template <> struct Raw<14> {   // Q6_K: a piece's 16 values share a scale; their low and high bits lie side by side
+    uint32_t lo[4], hi[4];
+    float dsc;
+    int shl, shh;
+    static Raw load(const uint8_t* bp, int s) {
+        const block_q6_K& b = *reinterpret_cast<const block_q6_K*>(bp);
+        const int j = s / 2, hl = s % 2, hf = j / 4, g = j % 4;
+        Raw r;
+        const uint8_t* ql = b.ql + 64 * hf + 32 * (g & 1) + 16 * hl;
+        const uint8_t* qh = b.qh + 32 * hf + 16 * hl;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            r.lo[w] = uint32_t(strata::kernels::ld16x2(ql + 4 * w));
+            r.hi[w] = uint32_t(strata::kernels::ld16x2(qh + 4 * w));
+        }
+        r.dsc = (float) b.d * float(b.scales[8 * hf + 2 * g + hl]);
+        r.shl = 4 * (g >> 1), r.shh = 2 * g;
+        return r;
+    }
+    void put(int s, const uint32_t*, sycl::half* col) const {
+        sycl::vec<sycl::half, 16> o;
+#pragma unroll
+        for (int w = 0; w < 4; ++w)
+#pragma unroll
+            for (int b = 0; b < 4; ++b) {
+                const int v = int((lo[w] >> (8 * b + shl)) & 0xF) | (int((hi[w] >> (8 * b + shh)) & 3) << 4);
+                o[4 * w + b] = sycl::half(dsc * float(v - 32));
+            }
+        *reinterpret_cast<sycl::vec<sycl::half, 16>*>(col + 16 * (s % 2)) = o;
+    }
+};
+#ifndef MV_RAW_GENERIC   // a diagnostic build's switch: -DMV_RAW_GENERIC takes deq<TYPE> a value for these too
+// Q4_K, Q5_K and Q3_K: a piece's 16 values in four 32-bit loads (Q5_K's high bits and Q3_K's mask in four more), a
+// scale (and Q4_K / Q5_K's minimum) for all of them: deq<TYPE>'s operations on the same numbers, so the same halves.
+template <> struct Raw<12> {
+    uint32_t q[4];
+    float ds, dm;
+    int sh;
+    static Raw load(const uint8_t* bp, int s) {
+        const block_q4_K& b = *reinterpret_cast<const block_q4_K*>(bp);
+        const int j = s / 2, hl = s % 2;
+        int sc, m;
+        scale_min_k4d(j, b.scales, sc, m);
+        Raw r;
+        const uint8_t* qp = b.qs + 32 * (j / 2) + 16 * hl;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) r.q[w] = uint32_t(strata::kernels::ld32(qp + 4 * w));
+        r.ds = (float) b.dm[0] * float(sc);
+        r.dm = (float) b.dm[1] * float(m);
+        r.sh = 4 * (j & 1);
+        return r;
+    }
+    void put(int s, const uint32_t*, sycl::half* col) const {
+        sycl::vec<sycl::half, 16> o;
+#pragma unroll
+        for (int w = 0; w < 4; ++w)
+#pragma unroll
+            for (int b = 0; b < 4; ++b) o[4 * w + b] = sycl::half(ds * float(int((q[w] >> (8 * b + sh)) & 0xF)) - dm);
+        *reinterpret_cast<sycl::vec<sycl::half, 16>*>(col + 16 * (s % 2)) = o;
+    }
+};
+template <> struct Raw<13> {
+    uint32_t q[4], h[4];
+    float ds, dm;
+    int sh, j;
+    static Raw load(const uint8_t* bp, int s) {
+        const block_q5_K& b = *reinterpret_cast<const block_q5_K*>(bp);
+        const int j = s / 2, hl = s % 2;
+        int sc, m;
+        scale_min_k4d(j, b.scales, sc, m);
+        Raw r;
+        const uint8_t* qp = b.qs + 32 * (j / 2) + 16 * hl;
+        const uint8_t* hp = b.qh + 16 * hl;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            r.q[w] = uint32_t(strata::kernels::ld32(qp + 4 * w));
+            r.h[w] = uint32_t(strata::kernels::ld32(hp + 4 * w));
+        }
+        r.ds = (float) b.dm[0] * float(sc);
+        r.dm = (float) b.dm[1] * float(m);
+        r.sh = 4 * (j & 1);
+        r.j = j;
+        return r;
+    }
+    void put(int s, const uint32_t*, sycl::half* col) const {
+        sycl::vec<sycl::half, 16> o;
+#pragma unroll
+        for (int w = 0; w < 4; ++w)
+#pragma unroll
+            for (int b = 0; b < 4; ++b) {
+                const int v = int((q[w] >> (8 * b + sh)) & 0xF) | int(((h[w] >> (8 * b + j)) & 1) << 4);
+                o[4 * w + b] = sycl::half(ds * float(v) - dm);
+            }
+        *reinterpret_cast<sycl::vec<sycl::half, 16>*>(col + 16 * (s % 2)) = o;
+    }
+};
+template <> struct Raw<11> {   // blocks of 110 bytes: 2-byte aligned, so 16-bit loads in pairs
+    uint32_t q[4], h[4];
+    float dsc;
+    int sh, hb;
+    static Raw load(const uint8_t* bp, int s) {
+        const block_q3_K& b = *reinterpret_cast<const block_q3_K*>(bp);
+        const int j = s / 2, hl = s % 2, hf = j / 4, g = j % 4;
+        Raw r;
+        const uint8_t* qp = b.qs + 32 * hf + 16 * hl;
+        const uint8_t* hp = b.hmask + 16 * hl;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            r.q[w] = uint32_t(strata::kernels::ld16x2(qp + 4 * w));
+            r.h[w] = uint32_t(strata::kernels::ld16x2(hp + 4 * w));
+        }
+        r.dsc = (float) b.d * float(strata::kernels::Fmt<11>::scale(b.scales, 8 * hf + 2 * g + hl));
+        r.sh = 2 * g;
+        r.hb = 4 * hf + g;
+        return r;
+    }
+    void put(int s, const uint32_t*, sycl::half* col) const {
+        sycl::vec<sycl::half, 16> o;
+#pragma unroll
+        for (int w = 0; w < 4; ++w)
+#pragma unroll
+            for (int b = 0; b < 4; ++b) {
+                const int v = int((q[w] >> (8 * b + sh)) & 3) - ((h[w] >> (8 * b + hb)) & 1 ? 0 : 4);
+                o[4 * w + b] = sycl::half(dsc * float(v));
+            }
+        *reinterpret_cast<sycl::vec<sycl::half, 16>*>(col + 16 * (s % 2)) = o;
+    }
+};
+// IQ2_XS and Q2_K: a piece's two grid entries (or 16 code bytes) and its scale, deq<TYPE>'s operations on them
+template <> struct Raw<17> {
+    uint32_t e2;
+    float db;
+    static Raw load(const uint8_t* bp, int s) {
+        const block_iq2_xs& b = *reinterpret_cast<const block_iq2_xs*>(bp);
+        const int j = s / 2, hl = s % 2;
+        return {uint32_t(strata::kernels::ld16x2(reinterpret_cast<const uint8_t*>(b.qs) + 2 * (4 * j + 2 * hl))),
+                (float) b.d * (0.5f + float((b.scales[j] >> (4 * hl)) & 0xF)) * 0.25f};
+    }
+    void put(int s, const uint32_t*, sycl::half* col) const {
+        sycl::vec<sycl::half, 16> o;
+#pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            const uint32_t e = (e2 >> (16 * k)) & 0xFFFF;
+            const uint64_t g = iq2xs_grid[e & 511];
+            const int signs = strata::kernels::ksigns(int(e >> 9));
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const int v = int((g >> (8 * i)) & 0xFF);
+                o[8 * k + i] = sycl::half(db * float((signs >> i) & 1 ? -v : v));
+            }
+        }
+        *reinterpret_cast<sycl::vec<sycl::half, 16>*>(col + 16 * (s % 2)) = o;
+    }
+};
+template <> struct Raw<10> {   // Q2_K: 84-byte blocks, 4-byte aligned
+    uint32_t q[4];
+    float ds, dm;
+    int sh;
+    static Raw load(const uint8_t* bp, int s) {
+        const block_q2_K& b = *reinterpret_cast<const block_q2_K*>(bp);
+        const int j = s / 2, hl = s % 2, n = j / 4, g = j % 4;
+        const int sc = b.scales[8 * n + 2 * g + hl];
+        Raw r;
+        const uint8_t* qp = b.qs + 32 * n + 16 * hl;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) r.q[w] = uint32_t(strata::kernels::ld32(qp + 4 * w));
+        r.ds = (float) b.dm[0] * float(sc & 0xF);
+        r.dm = (float) b.dm[1] * float(sc >> 4);
+        r.sh = 2 * g;
+        return r;
+    }
+    void put(int s, const uint32_t*, sycl::half* col) const {
+        sycl::vec<sycl::half, 16> o;
+#pragma unroll
+        for (int w = 0; w < 4; ++w)
+#pragma unroll
+            for (int b = 0; b < 4; ++b) o[4 * w + b] = sycl::half(ds * float(int((q[w] >> (8 * b + sh)) & 3)) - dm);
+        *reinterpret_cast<sycl::vec<sycl::half, 16>*>(col + 16 * (s % 2)) = o;
+    }
+};
+#endif
+// A block's bytes as dwords in registers: byte i, and the K formats' scales from them (scale_min_k4d's and
+// Fmt<11>::scale's operations on the same bytes, so the same values).
+inline int wb(const uint32_t* w, int i) { return int((w[i / 4] >> (8 * (i % 4))) & 0xFF); }
+inline void scale_min_k4w(int j, const uint32_t* s, int& d, int& m) {
+    if (j < 4) {
+        d = wb(s, j) & 63;
+        m = wb(s, j + 4) & 63;
+    } else {
+        d = (wb(s, j + 4) & 0xF) | ((wb(s, j - 4) >> 6) << 4);
+        m = (wb(s, j + 4) >> 4) | ((wb(s, j) >> 6) << 4);
+    }
+}
+inline float half_lo(uint32_t w) { return float(sycl::bit_cast<sycl::half>(uint16_t(w & 0xFFFF))); }
+inline float half_hi(uint32_t w) { return float(sycl::bit_cast<sycl::half>(uint16_t(w >> 16))); }
+// n dwords of a 2-byte aligned block from byte o (o % 4 == 0) on: from the 4-byte aligned p = bp - 2 when bp is odd by
+// 2 (n + 1 dwords, two bytes of them before the block), else straight.  N4 groups of 4 dwords and R more.
+template <int N4, int R> inline void ld_odd(const uint8_t* bp, int o, uint32_t* out) {
+    constexpr int N = 4 * N4 + R;
+    if (reinterpret_cast<uintptr_t>(bp) & 2) {
+        const uint32_t* p = reinterpret_cast<const uint32_t*>(bp - 2) + o / 4;
+        uint32_t u[N + 1];
+        ld4n<N4>(p, u);
+#pragma unroll
+        for (int i = 4 * N4; i <= N; ++i) u[i] = p[i];
+#pragma unroll
+        for (int i = 0; i < N; ++i) out[i] = (u[i] >> 16) | (u[i + 1] << 16);
+    } else {
+        const uint32_t* p = reinterpret_cast<const uint32_t*>(bp) + o / 4;
+        ld4n<N4>(p, out);
+#pragma unroll
+        for (int i = 4 * N4; i < N; ++i) out[i] = p[i];
+    }
+}
+// Q6_K (210-byte blocks, 2-byte aligned): a part a step, its 32 low bytes and 32 high (16-byte loads); the scales and d
+// once.  No byte read past the block's own.
+template <> struct Part<14> {
+    static constexpr int STEPS = 1;
+    uint32_t s[4], lo[8], hi[8];
+    float d;
+    void head(const uint8_t* bp) {
+        if (reinterpret_cast<uintptr_t>(bp) & 2) {   // bytes 192 .. 209: p's dwords 48 .. 52
+            const uint32_t* p = reinterpret_cast<const uint32_t*>(bp - 2);
+            uint32_t v[5];
+            *reinterpret_cast<xe::u4a*>(v) = *reinterpret_cast<const xe::u4a*>(p + 48);
+            v[4] = p[52];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) s[i] = (v[i] >> 16) | (v[i + 1] << 16);
+            d = half_hi(v[4]);
+        } else {
+            *reinterpret_cast<xe::u4a*>(s) = *reinterpret_cast<const xe::u4a*>(bp + 192);
+            d = float(*reinterpret_cast<const sycl::half*>(bp + 208));
+        }
+    }
+    void part(const uint8_t* bp, int j) {
+        const int hf = j / 4, g = j % 4;
+        ld_odd<2, 0>(bp, 64 * hf + 32 * (g & 1), lo);
+        ld_odd<2, 0>(bp, 128 + 32 * hf, hi);
+    }
+    Raw<14> raw(int sp) const {
+        const int j = sp / 2, hl = sp % 2, hf = j / 4, g = j % 4;
+        Raw<14> r;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            r.lo[w] = lo[4 * hl + w];
+            r.hi[w] = hi[4 * hl + w];
+        }
+        r.dsc = d * float(int8_t(wb(s, 8 * hf + 2 * g + hl)));
+        r.shl = 4 * (g >> 1), r.shh = 2 * g;
+        return r;
+    }
+};
+#ifndef MV_RAW_GENERIC
+// Q4_K (144-byte blocks): d, dmin and the scales once (16 bytes); a part two steps, their 32 code bytes
+template <> struct Part<12> {
+    static constexpr int STEPS = 2;
+    uint32_t h[4], q[8];
+    void head(const uint8_t* bp) { *reinterpret_cast<xe::u4a*>(h) = *reinterpret_cast<const xe::u4a*>(bp); }
+    void part(const uint8_t* bp, int p) { ld4n<2>(reinterpret_cast<const uint32_t*>(bp + 16) + 8 * p, q); }
+    Raw<12> raw(int s) const {
+        const int j = s / 2, hl = s % 2;
+        int sc, m;
+        scale_min_k4w(j, h + 1, sc, m);
+        Raw<12> r;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) r.q[w] = q[4 * hl + w];
+        r.ds = half_lo(h[0]) * float(sc);
+        r.dm = half_hi(h[0]) * float(m);
+        r.sh = 4 * (j & 1);
+        return r;
+    }
+};
+// Q5_K (176-byte blocks): d, dmin, the scales and the 32 high-bit bytes once; a part two steps, their 32 code bytes
+template <> struct Part<13> {
+    static constexpr int STEPS = 2;
+    uint32_t h[4], qh[8], q[8];
+    void head(const uint8_t* bp) {
+        const uint32_t* p = reinterpret_cast<const uint32_t*>(bp);
+        *reinterpret_cast<xe::u4a*>(h) = *reinterpret_cast<const xe::u4a*>(p);
+        ld4n<2>(p + 4, qh);
+    }
+    void part(const uint8_t* bp, int p) { ld4n<2>(reinterpret_cast<const uint32_t*>(bp + 48) + 8 * p, q); }
+    Raw<13> raw(int s) const {
+        const int j = s / 2, hl = s % 2;
+        int sc, m;
+        scale_min_k4w(j, h + 1, sc, m);
+        Raw<13> r;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            r.q[w] = q[4 * hl + w];
+            r.h[w] = qh[4 * hl + w];
+        }
+        r.ds = half_lo(h[0]) * float(sc);
+        r.dm = half_hi(h[0]) * float(m);
+        r.sh = 4 * (j & 1);
+        r.j = j;
+        return r;
+    }
+};
+// Q3_K (110-byte blocks, 2-byte aligned): the 32 mask bytes, the scales and d once; a part four steps, their 32 code
+// bytes.  No byte read past the block's own.
+template <> struct Part<11> {
+    static constexpr int STEPS = 4;
+    uint32_t hm[8], s[4], q[8];   // s: bytes 96 .. 109 (the scales, then d)
+    void head(const uint8_t* bp) {
+        ld_odd<2, 0>(bp, 0, hm);
+        if (reinterpret_cast<uintptr_t>(bp) & 2) {   // bytes 96 .. 109: p's dwords 24 .. 27
+            const uint32_t* p = reinterpret_cast<const uint32_t*>(bp - 2);
+            uint32_t v[4];
+            *reinterpret_cast<xe::u4a*>(v) = *reinterpret_cast<const xe::u4a*>(p + 24);
+#pragma unroll
+            for (int i = 0; i < 3; ++i) s[i] = (v[i] >> 16) | (v[i + 1] << 16);
+            s[3] = v[3] >> 16;
+        } else {
+            const uint32_t* p = reinterpret_cast<const uint32_t*>(bp);
+            *reinterpret_cast<xe::u2a*>(s) = *reinterpret_cast<const xe::u2a*>(p + 24);
+            s[2] = p[26];
+            s[3] = uint32_t(*reinterpret_cast<const uint16_t*>(bp + 108));
+        }
+    }
+    void part(const uint8_t* bp, int hf) { ld_odd<2, 0>(bp, 32 + 32 * hf, q); }
+    Raw<11> raw(int sp) const {
+        const int j = sp / 2, hl = sp % 2, hf = j / 4, g = j % 4, is = 8 * hf + 2 * g + hl;
+        const int lo = is < 8 ? wb(s, is) & 0xF : wb(s, is - 8) >> 4;
+        const int hi = (wb(s, 8 + (is % 4)) >> (2 * (is / 4))) & 3;
+        Raw<11> r;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            r.q[w] = q[4 * hl + w];
+            r.h[w] = hm[4 * hl + w];
+        }
+        r.dsc = half_lo(s[3]) * float((lo | (hi << 4)) - 32);
+        r.sh = 2 * g;
+        r.hb = 4 * hf + g;
+        return r;
+    }
+};
+template <int TYPE> constexpr bool kKParts = TYPE == 11 || TYPE == 12 || TYPE == 13 || TYPE == 14;
+#else
+template <int TYPE> constexpr bool kKParts = TYPE == 14;
+#endif
+template <int TYPE> struct Raw {   // the other formats: ggml's dequantize formula a value, on the block where it lies
+    const uint8_t* bp;
+    static Raw load(const uint8_t* bp, int) { return {bp}; }
+    void put(int s, const uint32_t*, sycl::half* col) const {
+        const int j = s / 2, hl = s % 2;
+        sycl::vec<sycl::half, 16> o;
+#pragma unroll
+        for (int l = 0; l < 16; ++l) o[l] = sycl::half(deq<TYPE>(bp, j, 16 * hl + l));
+        *reinterpret_cast<sycl::vec<sycl::half, 16>*>(col + 16 * hl) = o;
+    }
+};
+
+template <int TYPE, int SGS, int TOK, int XMX_NT = 1>
+void mmq_xmx(const uint8_t* w, const int64_t* at, size_t stride, int n, const sycl::half* xh, const int32_t* bounds,
+             const int32_t* ids, int64_t total_rows, int64_t max_rows, float* dst, int64_t ld_dst, int w_rows, int w_cols,
+             void* stream) {
+    using F = Fmt<TYPE>;
+    const int chunks = int((max_rows + TOK - 1) / TOK);
+    if (chunks == 0) return;
+    Q qq = q(stream);
+    const size_t groups = size_t(w_rows / (16 * XMX_NT * SGS));
+    qq.submit([&](sycl::handler& h) {
+        sycl::local_accessor<sycl::half, 1> bt(sycl::range<1>(SGS * XMX_NT * 32 * 16), h);
+        sycl::local_accessor<float, 1> ct(sycl::range<1>(SGS * 8 * 16), h);
+        sycl::local_accessor<uint32_t, 1> lt(sycl::range<1>(strata::kernels::kTable<TYPE> ? 256 : 1), h);
+        h.parallel_for(sycl::nd_range<2>({size_t(n) * size_t(chunks), groups * SGS * 16}, {1, SGS * 16}),
+                       [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(16)]] {
+            auto sg = it.get_sub_group();
+            const int sgi = int(sg.get_group_linear_id()), lane = int(sg.get_local_linear_id());
+            const int e = int(it.get_group(0)) / chunks, chunk = int(it.get_group(0)) % chunks;
+            const int64_t r_lo = bounds ? bounds[e] : 0, r_hi = bounds ? bounds[e + 1] : total_rows;
+            const int64_t t0 = r_lo + int64_t(chunk) * TOK;
+            if (t0 >= r_hi) return;   // the whole work-group
+            uint32_t* tab = lt.template get_multi_ptr<sycl::access::decorated::no>().get();
+            if constexpr (strata::kernels::kTable<TYPE>) {
+                for (int i = int(it.get_local_linear_id()); i < 256; i += SGS * 16)
+                    tab[i] = TYPE == 18 ? iq3xxs_grid[i] : strata::kernels::iq4_entry(i);
+                sycl::group_barrier(it.get_group());
+            }
+            const int64_t t1 = sycl::min<int64_t>(r_hi, t0 + TOK);
+            const int mt = int((t1 - t0 + 7) / 8);
+            const int row0 = int(it.get_group(1)) * (16 * XMX_NT * SGS) + 16 * XMX_NT * sgi;
+            const uint8_t* we = at ? w + at[e] : w + size_t(e) * stride;
+            const size_t row_bytes = size_t(w_cols / F::QK) * F::BYTES;
+            const uint8_t* wr = we + size_t(row0 + lane) * row_bytes;
+            sycl::half* B = &bt[sgi * 512 * XMX_NT];
+            auto bl = sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::no>(B);
+            mx::joint_matrix<sycl::sub_group, float, mx::use::accumulator, 8, 16> acc[TOK / 8][XMX_NT];
+#pragma unroll
+            for (int m = 0; m < TOK / 8; ++m)
+#pragma unroll
+                for (int nt = 0; nt < XMX_NT; ++nt) mx::joint_matrix_fill(sg, acc[m][nt], 0.0f);
+            // the 16 rows' chunk j, two lanes a row: row r's 32 values at B[32 * r], a column of B
+            const uint8_t* w0 = wr - size_t(lane) * row_bytes;   // the sub-group's first row
+            // piece i: row 16 (i / 2) + (lane + 16 (i % 2)) / 2 of the sub-group's, half lane % 2 of the chunk.  (Loading
+            // the next chunk's bytes ahead was 2% slower in the model.)
+            auto prow = [&](int i) { return 16 * (i / 2) + (lane + 16 * (i % 2)) / 2; };
+            for (int k0 = 0; k0 < w_cols; k0 += 32) {
+                const int j = (k0 % F::QK) / 32;
+#pragma unroll
+                for (int i = 0; i < 2 * XMX_NT; ++i)
+                    Raw<TYPE>::load(w0 + size_t(prow(i)) * row_bytes + size_t(k0 / F::QK) * F::BYTES, 2 * j + lane % 2)
+                        .put(2 * j + lane % 2, tab, B + 512 * (i / 2) + 32 * (prow(i) % 16));
+                sycl::group_barrier(sg);
+#pragma unroll
+                for (int kk = 0; kk < 2; ++kk) {
+                    mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::b, 16, 16, mx::layout::col_major> mb[XMX_NT];
+#pragma unroll
+                    for (int nt = 0; nt < XMX_NT; ++nt) mx::joint_matrix_load(sg, mb[nt], bl + 512 * nt + 16 * kk, 32);
+#pragma unroll
+                    for (int m = 0; m < TOK / 8; ++m)
+                        if (m < mt) {
+                            mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::a, 8, 16, mx::layout::row_major> ma;
+                            const sycl::half* xa = xh + size_t(t0 + 8 * m) * size_t(w_cols) + k0 + 16 * kk;
+                            mx::joint_matrix_load(sg, ma,
+                                sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(xa),
+                                size_t(w_cols));
+#pragma unroll
+                            for (int nt = 0; nt < XMX_NT; ++nt) mx::joint_matrix_mad(sg, acc[m][nt], ma, mb[nt], acc[m][nt]);
+                        }
+                }
+                sycl::group_barrier(sg);
+            }
+            float* C = &ct[sgi * 128];
+            auto cl = sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::no>(C);
+#pragma unroll
+            for (int m = 0; m < TOK / 8; ++m)
+                if (m < mt)
+#pragma unroll
+                    for (int nt = 0; nt < XMX_NT; ++nt) {
+                        mx::joint_matrix_store(sg, acc[m][nt], cl, 16, mx::layout::row_major);
+                        sycl::group_barrier(sg);
+                        for (int r = 0; r < 8; ++r) {
+                            const int64_t t = t0 + 8 * m + r;
+                            if (t < t1) dst[size_t(ids ? ids[t] : t) * size_t(ld_dst) + row0 + 16 * nt + lane] = C[r * 16 + lane];
+                        }
+                        sycl::group_barrier(sg);
+                    }
+        });
+    });
+}
+
+// The same products with B in registers: lane l decodes weight row row0 + l, its 32 values of a step, straight into the
+// dpas's B operand (lane = column, pairs of k); A comes by 2D block loads (rows past the batch read as zeros); the sums
+// go out from their registers.  No local memory but the table, no barrier.  The same halves, the same dpas in the same
+// order (k 16 at a time into one sum), so the same bits as mmq_xmx.
+template <int TYPE, int SGS, int TOK, bool PARTS = true>
+void mmq_xmx_r(const uint8_t* w, const int64_t* at, size_t stride, int n, const sycl::half* xh, const int32_t* bounds,
+               const int32_t* ids, int64_t total_rows, int64_t max_rows, float* dst, int64_t ld_dst, int w_rows, int w_cols,
+               void* stream) {
+    using F = Fmt<TYPE>;
+    const int chunks = int((max_rows + TOK - 1) / TOK);
+    if (chunks == 0) return;
+    Q qq = q(stream);
+    const size_t groups = size_t(w_rows / (16 * SGS));
+    qq.submit([&](sycl::handler& h) {
+        sycl::local_accessor<uint32_t, 1> lt(sycl::range<1>(strata::kernels::kTable<TYPE> ? 256 : 1), h);
+        h.parallel_for(sycl::nd_range<2>({size_t(n) * size_t(chunks), groups * SGS * 16}, {1, SGS * 16}),
+                       [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(16)]] {
+            auto sg = it.get_sub_group();
+            const int sgi = int(sg.get_group_linear_id()), lane = int(sg.get_local_linear_id());
+            const int e = int(it.get_group(0)) / chunks, chunk = int(it.get_group(0)) % chunks;
+            const int64_t r_lo = bounds ? bounds[e] : 0, r_hi = bounds ? bounds[e + 1] : total_rows;
+            const int64_t t0 = r_lo + int64_t(chunk) * TOK;
+            if (t0 >= r_hi) return;   // the whole work-group
+            uint32_t* tab = lt.template get_multi_ptr<sycl::access::decorated::no>().get();
+            if constexpr (strata::kernels::kTable<TYPE>) {
+                for (int i = int(it.get_local_linear_id()); i < 256; i += SGS * 16)
+                    tab[i] = TYPE == 18 ? iq3xxs_grid[i] : strata::kernels::iq4_entry(i);
+                sycl::group_barrier(it.get_group());
+            }
+            const int64_t t1 = sycl::min<int64_t>(r_hi, t0 + TOK);
+            const int mt = int((t1 - t0 + 7) / 8);
+            const int row0 = int(it.get_group(1)) * (16 * SGS) + 16 * sgi;
+            const uint8_t* we = at ? w + at[e] : w + size_t(e) * stride;
+            const size_t row_bytes = size_t(w_cols / F::QK) * F::BYTES;
+            const uint8_t* wr = we + size_t(row0 + lane) * row_bytes;
+            const int pitch = w_cols * 2, height = int(total_rows);   // bytes a row; rows (past them, zeros)
+            // MT tiles of 8 rows of xq, a compile-time count (mt rounded up to even; the tiles past t1 are computed, not
+            // stored): no branch between a step's products, so the tiles' loads overlap the products before them.
+            // Each row's sums are the same products in the same order whatever MT, so the same bits.
+            auto body = [&](auto mtc) {
+                constexpr int MT = decltype(mtc)::value, PRE = 2;
+                xe::f8v acc[MT];
+#pragma unroll
+                for (int m = 0; m < MT; ++m) acc[m] = 0.0f;
+                auto load_a = [&](int k0, int m, xe::u16x16& a) {
+                    xe::i2v co;
+                    co.x = k0;
+                    co.y = int(t0) + 8 * m;
+                    __spirv_Subgroup2DBlockLoadINTEL(2, 16, 8, 2, xh, pitch, height, pitch, co, &a);
+                };
+                // a step's first PRE tiles of xq are loaded before its weights are decoded; each next one into the
+                // registers of the tile PRE before it once that tile's products are issued
+                xe::u16x16 ap[PRE];
+                auto pre = [&](int k0) {
+#pragma unroll
+                    for (int m = 0; m < PRE && m < MT; ++m) load_a(k0, m, ap[m]);
+                };
+                auto step = [&](int k0, const sycl::half* v) {
+                    xe::i8v b0, b1;
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+                        b0[i] = int(uint32_t(sycl::bit_cast<uint16_t>(v[2 * i])) | (uint32_t(sycl::bit_cast<uint16_t>(v[2 * i + 1])) << 16));
+                        b1[i] = int(uint32_t(sycl::bit_cast<uint16_t>(v[16 + 2 * i])) |
+                                    (uint32_t(sycl::bit_cast<uint16_t>(v[16 + 2 * i + 1])) << 16));
+                    }
+#pragma unroll
+                    for (int m = 0; m < MT; ++m) {
+                        const xe::u16x16 a = ap[m % PRE];
+                        acc[m] = __spirv_SubgroupMatrixMultiplyAccumulateINTEL(16, sycl::bit_cast<xe::s8v>(a.lo), b0, acc[m], xe::kFp16AB);
+                        acc[m] = __spirv_SubgroupMatrixMultiplyAccumulateINTEL(16, sycl::bit_cast<xe::s8v>(a.hi), b1, acc[m], xe::kFp16AB);
+                        if (m + PRE < MT) load_a(k0, m + PRE, ap[m % PRE]);
+                    }
+                };
+                // a block a part at a time.  Replay, IQ3_XXS / IQ4_XS: 522 / 358 -> 441 / 325 ms
+                if constexpr ((kParts<TYPE> || (PARTS && kKParts<TYPE>)) && F::QK == 256) {
+                    for (int kb = 0; kb < w_cols; kb += 256) {
+                        const uint8_t* bp = wr + size_t(kb / 256) * F::BYTES;
+                        Part<TYPE> B;
+                        B.head(bp);
+#pragma unroll
+                        for (int j = 0; j < 8; ++j) {
+                            if (j % Part<TYPE>::STEPS == 0) B.part(bp, j / Part<TYPE>::STEPS);
+                            pre(kb + 32 * j);
+                            sycl::half v[32];
+                            B.raw(2 * j).put(2 * j, tab, v);
+                            B.raw(2 * j + 1).put(2 * j + 1, tab, v);
+                            step(kb + 32 * j, v);
+                        }
+                    }
+                } else {
+                    for (int k0 = 0; k0 < w_cols; k0 += 32) {
+                        const int j = (k0 % F::QK) / 32;
+                        const uint8_t* bp = wr + size_t(k0 / F::QK) * F::BYTES;
+                        pre(k0);
+                        sycl::half v[32];
+                        Raw<TYPE>::load(bp, 2 * j).put(2 * j, tab, v);
+                        Raw<TYPE>::load(bp, 2 * j + 1).put(2 * j + 1, tab, v);
+                        step(k0, v);
+                    }
+                }
+#pragma unroll
+                for (int m = 0; m < MT; ++m)
+#pragma unroll
+                    for (int r = 0; r < 8; ++r) {
+                        const int64_t t = t0 + 8 * m + r;
+                        if (t < t1) dst[size_t(ids ? ids[t] : t) * size_t(ld_dst) + row0 + lane] = acc[m][r];
+                    }
+            };
+            if (mt <= 2) body(std::integral_constant<int, 2>{});
+            else if (TOK == 32 || mt <= 4) body(std::integral_constant<int, 4>{});
+            else if (mt <= 6) body(std::integral_constant<int, (TOK == 64 ? 6 : 4)>{});
+            else body(std::integral_constant<int, TOK / 8>{});
+        });
+    });
+}
+
+// A dense matrix's product with the batch's rows, as halves (Mmq's dense path): dst[t * ld + o] = sum_k W[o][k] X[t][k].
+// The dpas built-ins, k 16 at a time in order into one sum, the bits oneMKL's fp16 gemm gives for these shapes
+// (tools' probe: 0 differences at Qwen3.6's).  A sub-group takes RT x 8 rows of W by 2D loads and NT x 16 of X by 2D
+// transposed loads (lane = row of X, its 16 halves of k: the dpas's B); a work-group SR x SC sub-groups.  The work-
+// groups next to each other share W's rows (X stays in the cache).  Rows of X past M read as zeros, not written.
+template <int RT, int NT, int SR, int SC>
+sycl::event dense_dpas(sycl::queue& q, const sycl::half* W, const sycl::half* X, float* dst, int64_t ld, int N, int K, int M) {
+    const size_t gr = size_t(N) / (8 * RT * SR), gc = (size_t(M) + 16 * NT * SC - 1) / (16 * NT * SC);
+    return q.parallel_for(sycl::nd_range<2>({gr, gc * SR * SC * 16}, {1, size_t(SR * SC * 16)}),
+                          [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(16)]] {
+        auto sg = it.get_sub_group();
+        const int sgi = int(sg.get_group_linear_id()), lane = int(sg.get_local_linear_id());
+        const int o0 = (int(it.get_group(0)) * SR + sgi / SC) * 8 * RT;
+        const int t0 = (int(it.get_group(1)) * SC + sgi % SC) * 16 * NT;
+        if (t0 >= M) return;   // the whole sub-group: no barrier below
+        xe::f8v acc[RT][NT];
+#pragma unroll
+        for (int r = 0; r < RT; ++r)
+#pragma unroll
+            for (int c = 0; c < NT; ++c) acc[r][c] = 0.0f;
+        for (int k0 = 0; k0 < K; k0 += 32) {
+            xe::i8v b0[NT], b1[NT];
+#pragma unroll
+            for (int c = 0; c < NT; ++c) {
+                xe::i2v co;
+                co.x = k0 / 2;
+                co.y = t0 + 16 * c;
+                __spirv_Subgroup2DBlockLoadTransposeINTEL(4, 8, 16, 1, X, K * 2, M, K * 2, co, &b0[c]);
+                co.x = k0 / 2 + 8;
+                __spirv_Subgroup2DBlockLoadTransposeINTEL(4, 8, 16, 1, X, K * 2, M, K * 2, co, &b1[c]);
+            }
+#pragma unroll
+            for (int r = 0; r < RT; ++r) {
+                xe::i2v co;
+                co.x = k0;
+                co.y = o0 + 8 * r;
+                xe::u16x16 a;
+                __spirv_Subgroup2DBlockLoadINTEL(2, 16, 8, 2, W, K * 2, N, K * 2, co, &a);
+#pragma unroll
+                for (int c = 0; c < NT; ++c) {
+                    acc[r][c] = __spirv_SubgroupMatrixMultiplyAccumulateINTEL(16, sycl::bit_cast<xe::s8v>(a.lo), b0[c], acc[r][c], xe::kFp16AB);
+                    acc[r][c] = __spirv_SubgroupMatrixMultiplyAccumulateINTEL(16, sycl::bit_cast<xe::s8v>(a.hi), b1[c], acc[r][c], xe::kFp16AB);
+                }
+            }
+        }
+#pragma unroll
+        for (int c = 0; c < NT; ++c) {
+            const int t = t0 + 16 * c + lane;
+            if (t < M)
+#pragma unroll
+                for (int r = 0; r < RT; ++r) {
+                    float* d = dst + size_t(t) * size_t(ld) + o0 + 8 * r;
+                    *reinterpret_cast<sycl::vec<float, 8>*>(d) =
+                        sycl::vec<float, 8>(acc[r][c][0], acc[r][c][1], acc[r][c][2], acc[r][c][3], acc[r][c][4], acc[r][c][5],
+                                            acc[r][c][6], acc[r][c][7]);
+                }
+        }
+    });
+}
+
+
+inline bool xmx_reg_on() {
+    static const bool on = [] {   // STRATA_SYCL_MMQ_XMX_REG=0: mmq_xmx (B through local memory) instead of mmq_xmx_r
+        const char* v = std::getenv("STRATA_SYCL_MMQ_XMX_REG");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+// STRATA_SYCL_MMQ_PARTS=0: the K formats' blocks a step at a time (Raw<T>::load) in mmq_xmx_r, as before
+inline bool k_parts_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_SYCL_MMQ_PARTS");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+template <int TYPE, int SGS, class... A> void mmq_xmx_tok(int tok, A... a) {
+    if (xmx_reg_on()) {   // B in registers; 64 rows a work-group past 32 (a 4096-token prompt's launches replayed: 333 -> 236 ms)
+        if constexpr (kKParts<TYPE>)
+            if (!k_parts_on()) {
+                if (tok == 32) mmq_xmx_r<TYPE, SGS, 32, false>(a...);
+                else mmq_xmx_r<TYPE, SGS, 64, false>(a...);
+                return;
+            }
+        if (tok == 32) mmq_xmx_r<TYPE, SGS, 32>(a...);
+        else mmq_xmx_r<TYPE, SGS, 64>(a...);
+        return;
+    }
+    if (tok == 16) mmq_xmx<TYPE, SGS, 16>(a...);
+    else if (tok == 32) mmq_xmx<TYPE, SGS, 32>(a...);
+    else mmq_xmx<TYPE, SGS, 64>(a...);
+}
+// tok: rows of xq a work-group takes, 16, 32 or 64 (mmq_xmx_r: 32 or 64)
+template <int TYPE, class... A> void mmq_xmx_any(int sgs, int tok, A... a) {
+    if (sgs == 16) mmq_xmx_tok<TYPE, 16>(tok, a...);
+    else if (sgs == 8) mmq_xmx_tok<TYPE, 8>(tok, a...);
+    else mmq_xmx_tok<TYPE, 4>(tok, a...);
+}
+// 32 for a launch of at most 32 rows a matrix (the engine's first tile class): fewer registers for the sums.
+// Replayed at a 512-token prompt's launches: 217 -> 213 ms of the experts' products.
+inline int xmx_tok(int64_t max_rows) { return max_rows <= 32 ? 32 : 64; }
+
+
+
+inline bool xmx_on() {
+    static const bool on = [] {   // STRATA_SYCL_MMQ_XMX=0: the integer kernel for the experts' products
+        const char* v = std::getenv("STRATA_SYCL_MMQ_XMX");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
+bool Mmq::fits(int ggml_type, int64_t w_rows, int64_t w_cols) {
+    const int be = mmq_block(ggml_type);
+    return be && w_rows > 0 && w_cols > 0 && w_cols % be == 0;
+}
+// the Q8_1 blocks, then the rows as halves for the XMX products (and XMX_PAD rows more that a tile may read)
+size_t Mmq::q8_bytes(int64_t rows, int64_t cols) {
+    const int64_t c = (cols + 31) / 32 * 32;
+    return xq_halves_at(rows, c) + size_t(rows + XMX_PAD) * size_t(c) * 2;
+}
+bool Mmq::half_sums(int) { return false; }   // the dots read no block sums: no guard needed
+bool Mmq::split_exact(int, int64_t) { return true; }
+bool Mmq::reads_by_index(int, int64_t) { return false; }
+// The rows swiglu_clamp_i8_rows() writes in quantize()'s place (the engine's fused swiglu) are this build's: halves.
+bool Mmq::int8(int ggml_type, int64_t w_cols) { return mmq_block(ggml_type) && w_cols % 32 == 0; }
+
+// The rows as halves (the XMX and dense products' input) at xq_halves_at(); the Q8_1 blocks before them are written
+// only for the integer kernel, from the halves (q8_1_from_halves), by the product that takes it.
+void Mmq::quantize(const float* x, const int32_t* ids, void* xq, int, int64_t cols, int64_t ld, int64_t rows, void* stream) {
+    if (rows <= 0) return;
+    if (cols % 32) throw std::runtime_error("Mmq::quantize: rows of whole 32-value blocks");
+    auto* yh = reinterpret_cast<sycl::half*>(static_cast<uint8_t*>(xq) + xq_halves_at(rows, cols));
+    const size_t n8 = size_t(rows) * size_t(cols) / 8;   // 8 values a work-item
+    q(stream).parallel_for(sycl::range<1>(n8), [=](sycl::id<1> id) {
+        const size_t i = id[0] * 8, r = i / size_t(cols), c = i % size_t(cols);
+        const float* xr = x + size_t(ids ? ids[r] : int32_t(r)) * size_t(ld) + c;
+        sycl::vec<sycl::half, 8> v;
+#pragma unroll
+        for (int k = 0; k < 8; ++k) v[k] = sycl::half(sycl::clamp(xr[k], -65504.0f, 65504.0f));   // no inf from a large value
+        *reinterpret_cast<sycl::vec<sycl::half, 8>*>(yh + i) = v;
+    });
+}
+
+// swiglu_clamp_rows() with its rows written as Mmq::quantize() writes them (halves, at xq_halves_at()): the same
+// floats rounded once, without the floats between the two kernels.  8 values a work-item.
+void swiglu_clamp_i8_rows(const float* gate_up, void* xq, int n, int rows, float limit, void* stream, const ExpertScales* scales) {
+    if (rows <= 0) return;
+    if (n % 8) throw std::runtime_error("swiglu_clamp_i8_rows: rows of whole 8-value groups");
+    const ExpertScales es = scales ? *scales : ExpertScales{};
+    auto* yh = reinterpret_cast<sycl::half*>(static_cast<uint8_t*>(xq) + xq_halves_at(rows, n));
+    const size_t n8 = size_t(rows) * size_t(n) / 8;
+    q(stream).parallel_for(sycl::range<1>(n8), [=](sycl::id<1> id) {
+        const size_t at = id[0] * 8, r = at / size_t(n), i0 = at % size_t(n);
+        const float* row = gate_up + r * 2 * size_t(n);
+        float sg = 1.0f, su = 1.0f;
+        if (es.gate || es.up) {
+            const int e = es.ids ? es.ids[r] : es.e[r];
+            sg = es.gate ? es.gate[e] : 1.0f;
+            su = es.up ? es.up[e] : 1.0f;
+        }
+        sycl::vec<sycl::half, 8> v;
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const float g = sycl::fmin(row[i0 + k] * sg, limit);
+            const float u = sycl::fmin(sycl::fmax(row[size_t(n) + i0 + k] * su, -limit), limit);
+            v[k] = sycl::half(sycl::clamp(g / (1.0f + sycl::exp(-g)) * u, -65504.0f, 65504.0f));
+        }
+        *reinterpret_cast<sycl::vec<sycl::half, 8>*>(yh + at) = v;
+    });
+}
+
+// the Q8_1 blocks of xq's rows from their halves, for the integer kernel
+void q8_1_from_halves(void* xq, int64_t cols, int64_t rows, void* stream) {
+    auto* y = static_cast<block_q8_1*>(xq);
+    const auto* xh = reinterpret_cast<const sycl::half*>(static_cast<const uint8_t*>(xq) + xq_halves_at(rows, cols));
+    const size_t n = size_t(rows) * size_t(cols);
+    q(stream).parallel_for(grid(unsigned((n + 255) / 256), 1, 1, 256), [=](sycl::nd_item<3> it) STRATA_SG32 {
+        const size_t i = it.get_global_id(2);
+        if (i >= n) return;   // n is a multiple of 32: whole sub-groups
+        const float xi = (float) xh[i];
+        const float amax = warp_max(sycl::fabs(xi));
+        const float sum = warp_sum(xi);
+        const float d = strata::kernels::q8_1_finite(amax / 127.0f);
+        int8_t qv = 0;
+        if (amax != 0.0f) {
+            const float rr = sycl::round(xi / d);
+            qv = (int8_t) (rr > 127.0f ? 127.0f : rr < -127.0f ? -127.0f : rr);
+        }
+        y[i / 32].qs[i % 32] = qv;
+        if (i % 32 == 0)
+            y[i / 32].ds = sycl::half2(sycl::half(strata::kernels::q8_1_finite(d)), sycl::half(strata::kernels::q8_1_finite(sum)));
+    });
+}
+
+void Mmq::mul(const void* w, int ggml_type, int64_t w_rows, int64_t w_cols, size_t stride, int n, const void* xq,
+              const int32_t* bounds, const int32_t* ids, int64_t total_rows, int64_t max_rows, float* dst, int64_t ld_dst,
+              void* stream, const int32_t* from) {
+    if (from) throw std::runtime_error("Mmq::mul: rows read by index are not taken on SYCL");
+    if (n <= 0 || max_rows <= 0) return;
+    const MmqCtx& c = *static_cast<const MmqCtx*>(ctx_);
+    const size_t need = size_t(w_rows) * size_t(w_cols);
+    static const bool dense_on = [] {
+        const char* v = std::getenv("STRATA_SYCL_MMQ_DENSE");
+        return !(v && v[0] == '0');
+    }();
+    static const bool keep_on = [] {
+        const char* v = std::getenv("STRATA_SYCL_MMQ_F16");
+        return !(v && v[0] == '0');
+    }();
+    sycl::half* kept = (dense_on && keep_on && n == 1 && !bounds && !ids && total_rows >= MMQ_DENSE_ROWS)
+                           ? kept_halves(w, ggml_type, w_rows, w_cols, stream) : nullptr;
+    if (kept || (dense_on && n == 1 && !bounds && !ids && total_rows >= MMQ_DENSE_ROWS && c.work && c.halves >= need)) {
+        // STRATA_SYCL_MMQ_DENSE=0: the integer kernel for these too
+        sycl::half* wh = kept ? kept : c.work;
+        const auto* xh = reinterpret_cast<const sycl::half*>(static_cast<const uint8_t*>(xq) + xq_halves_at(total_rows, w_cols));
+        if (!kept)
+            mmq_by_type(ggml_type, [&](auto t) { dequant_halves<t()>(static_cast<const uint8_t*>(w), wh, int(w_rows), int(w_cols), stream); });
+        // the dpas kernel where it was faster than oneMKL in the model: 4096 columns at 768 rows of the batch or more (a
+        // recurrent layer's output, 2048 x 4096: 612 -> 520 us a 1024-row batch on the Arc B390; at 8192 x 2048 and
+        // 4096 x 2048 the two were the same).  STRATA_SYCL_DENSE_DPAS=0: oneMKL for all.
+        static const bool dpas_on = [] {
+            const char* v = std::getenv("STRATA_SYCL_DENSE_DPAS");
+            return !(v && v[0] == '0');
+        }();
+        const bool fits = dpas_on && w_cols % 32 == 0 && ld_dst % 8 == 0 && w_rows <= INT32_MAX && total_rows <= INT32_MAX;
+        if (fits && w_cols >= 4096 && total_rows >= 768 && w_rows % 128 == 0) {
+            dense_dpas<4, 4, 4, 8>(q(stream).q, wh, xh, dst, ld_dst, int(w_rows), int(w_cols), int(total_rows));
+            return;
+        }
+        using oneapi::mkl::transpose;
+        try {
+            oneapi::mkl::blas::column_major::gemm(q(stream).q, transpose::trans, transpose::nontrans, w_rows,
+                                                                  total_rows, w_cols, 1.0f, wh, w_cols, xh, w_cols, 0.0f, dst, ld_dst);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(std::string("Mmq::mul (oneMKL): ") + e.what());
+        }
+        return;
+    }
+    const auto* xh = reinterpret_cast<const sycl::half*>(static_cast<const uint8_t*>(xq) + xq_halves_at(total_rows, w_cols));
+    if (const int sgs = xmx_sgs(w_rows); xmx_on() && sgs && w_cols % 32 == 0) {
+        mmq_by_type(ggml_type, [&](auto t) {
+            mmq_xmx_any<t()>(sgs, xmx_tok(bounds ? max_rows : total_rows), static_cast<const uint8_t*>(w), static_cast<const int64_t*>(nullptr), stride, n, xh, bounds, ids, total_rows,
+                         bounds ? max_rows : total_rows, dst, ld_dst, int(w_rows), int(w_cols), stream);
+        });
+        return;
+    }
+    q8_1_from_halves(const_cast<void*>(xq), w_cols, total_rows, stream);
+    mmq_by_type(ggml_type, [&](auto t) {
+        mmq_launch<t()>(static_cast<const uint8_t*>(w), nullptr, stride, n, static_cast<const block_q8_1*>(xq), bounds, ids,
+                        total_rows, bounds ? max_rows : total_rows, dst, ld_dst, int(w_rows), int(w_cols), stream);
+    });
+}
+
+void Mmq::mul_at(const void* w, const int64_t* at, int ggml_type, int64_t w_rows, int64_t w_cols, int n, const void* xq,
+                 const int32_t* bounds, const int32_t* ids, int64_t total_rows, int64_t max_rows, float* dst, int64_t ld_dst,
+                 void* stream, const int32_t* from) {
+    if (from) throw std::runtime_error("Mmq::mul_at: rows read by index are not taken on SYCL");
+    if (n <= 0 || max_rows <= 0) return;
+    const auto* xh = reinterpret_cast<const sycl::half*>(static_cast<const uint8_t*>(xq) + xq_halves_at(total_rows, w_cols));
+    if (const int sgs = xmx_sgs(w_rows); xmx_on() && sgs && w_cols % 32 == 0) {
+        mmq_by_type(ggml_type, [&](auto t) {
+            mmq_xmx_any<t()>(sgs, xmx_tok(bounds ? max_rows : total_rows), static_cast<const uint8_t*>(w), static_cast<const int64_t*>(at), 0, n, xh, bounds, ids, total_rows,
+                         bounds ? max_rows : total_rows, dst, ld_dst, int(w_rows), int(w_cols), stream);
+        });
+        return;
+    }
+    q8_1_from_halves(const_cast<void*>(xq), w_cols, total_rows, stream);
+    mmq_by_type(ggml_type, [&](auto t) {
+        mmq_launch<t()>(static_cast<const uint8_t*>(w), at, 0, n, static_cast<const block_q8_1*>(xq), bounds, ids, total_rows,
+                        bounds ? max_rows : total_rows, dst, ld_dst, int(w_rows), int(w_cols), stream);
+    });
+}
+
+// the dense path's halves: the matrix and the rows (none for the experts' products, which go by ids)
+Mmq::Work Mmq::work(int ggml_type, int64_t w_rows, int64_t w_cols, int64_t rows, bool by_ids, int64_t) {
+    Work wk;
+    if (!by_ids && rows >= MMQ_DENSE_ROWS && mmq_block(ggml_type)) wk.halves = size_t(w_rows) * size_t(w_cols);
+    return wk;
+}
+void Mmq::give(float*, size_t, void* dq, size_t halves, void*) {
+    auto& c = *static_cast<MmqCtx*>(ctx_);
+    c.work = static_cast<sycl::half*>(dq);
+    c.halves = dq ? halves : 0;
+}
+
+}  // namespace strata::poly

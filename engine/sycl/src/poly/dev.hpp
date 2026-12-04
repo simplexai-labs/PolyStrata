@@ -1,0 +1,93 @@
+// engine/sycl/src/poly/dev.hpp - what the SYCL kernels of strata-poly share.
+//
+// The kernels are translations of src/poly/kernels.cu and src/kernels/cuda/*.cu, kept close to the CUDA so that a
+// value is summed in the same order (the engine's results are checked against the CUDA build's and llama.cpp's).  A
+// CUDA warp is a sub-group of 32 here (Xe2 runs sub-groups of 16 and 32): warp_sum() then adds in the CUDA order.
+#pragma once
+
+#include <sycl/sycl.hpp>
+
+#include <cstdint>
+#include <cstring>
+
+namespace strata::gpu {
+sycl::queue& sycl_queue(void* stream);   // runtime.cpp: the stream's in-order queue (nullptr: the default one)
+}
+
+namespace strata::sycl_dev {
+
+constexpr int WARP = 32;
+#define STRATA_SG32 [[sycl::reqd_sub_group_size(32)]]
+
+// The kernels' queue.
+struct Q {
+    sycl::queue& q;
+    template <class R, class K> sycl::event parallel_for(R r, K k) { return q.parallel_for(r, k); }
+    template <class F> sycl::event submit(F f) { return q.submit(f); }
+};
+inline Q q(void* stream) { return Q{strata::gpu::sycl_queue(stream)}; }
+
+// __shfl_xor_sync over the sub-group of 32
+template <class T> inline T shfl_xor(T x, int mask) {
+    auto sg = sycl::ext::oneapi::this_work_item::get_sub_group();
+    return sycl::permute_group_by_xor(sg, x, mask);
+}
+template <class T> inline T shfl(T x, int lane) {
+    auto sg = sycl::ext::oneapi::this_work_item::get_sub_group();
+    return sycl::select_from_group(sg, x, lane);
+}
+inline float warp_sum(float x) {
+#pragma unroll
+    for (int o = WARP / 2; o > 0; o >>= 1) x += shfl_xor(x, o);
+    return x;
+}
+inline float warp_max(float x) {
+#pragma unroll
+    for (int o = WARP / 2; o > 0; o >>= 1) x = sycl::fmax(x, shfl_xor(x, o));
+    return x;
+}
+inline int lane_id() { return (int) sycl::ext::oneapi::this_work_item::get_sub_group().get_local_linear_id(); }
+inline void sync_block(const sycl::nd_item<3>& it) { sycl::group_barrier(it.get_group()); }
+inline void sync_block(const sycl::nd_item<1>& it) { sycl::group_barrier(it.get_group()); }
+
+// CUDA's block_sum (kernels.cu): warp sums, then every thread adds the warps' sums in order.  part: a float a warp.
+template <class It> inline float block_sum(float x, float* part, const It& it, int threads) {
+    x = warp_sum(x);
+    const int t = (int) it.get_local_linear_id();
+    if ((t & 31) == 0) part[t >> 5] = x;
+    sync_block(it);
+    float s = 0.0f;
+    for (int k = 0; k < threads / WARP; ++k) s += part[k];
+    sync_block(it);
+    return s;
+}
+
+inline float half_to_float(uint16_t h) { return (float) sycl::bit_cast<sycl::half>(h); }
+inline uint16_t float_to_half(float f) { return sycl::bit_cast<uint16_t>(sycl::half(f)); }   // round to nearest even
+inline float bf16_to_float(uint16_t b) { return sycl::bit_cast<float>(uint32_t(b) << 16); }
+
+// CUDA's __expf etc. are approximations; the CUDA build of poly uses the full functions (no --use_fast_math) except
+// where a kernel says so, and so does this port.
+inline float silu(float x) { return x / (1.0f + sycl::exp(-x)); }
+inline float sigmoid(float x) { return 1.0f / (1.0f + sycl::exp(-x)); }
+
+// grid helpers: a CUDA launch <<<grid(x, y, z), block(bx, by, bz)>>> as a SYCL nd_range<3>.  SYCL's dimension 2 is
+// CUDA's x.
+inline sycl::nd_range<3> grid(unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by = 1, unsigned bz = 1) {
+    return sycl::nd_range<3>(sycl::range<3>(size_t(gz) * bz, size_t(gy) * by, size_t(gx) * bx), sycl::range<3>(bz, by, bx));
+}
+struct Cu {   // blockIdx / threadIdx / blockDim / gridDim of a grid() item, CUDA's names
+    const sycl::nd_item<3>& it;
+    int bx() const { return (int) it.get_group(2); }
+    int by() const { return (int) it.get_group(1); }
+    int bz() const { return (int) it.get_group(0); }
+    int tx() const { return (int) it.get_local_id(2); }
+    int ty() const { return (int) it.get_local_id(1); }
+    int tz() const { return (int) it.get_local_id(0); }
+    int dx() const { return (int) it.get_local_range(2); }
+    int dy() const { return (int) it.get_local_range(1); }
+    int gx() const { return (int) it.get_group_range(2); }
+    int gy() const { return (int) it.get_group_range(1); }
+};
+
+}  // namespace strata::sycl_dev
