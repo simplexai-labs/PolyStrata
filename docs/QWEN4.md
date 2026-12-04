@@ -8,6 +8,56 @@ plus hyper-connections on every block. For sizes and memory see [MODELS.md](MODE
 The numbers below were measured on one RTX 3080 Ti (12 GB). This is a 12 GB hybrid-mode run: about a third of the
 experts stay in VRAM and the rest are read from RAM over PCIe, so a card with more memory will be faster.
 
+## How this branch adapts the model
+
+The published GGUF is readable by llama.cpp, but not by this engine as shipped. Four mismatches have to be resolved,
+in this order, and each one is a separate, testable change rather than a patch to the model:
+
+```
+Unsloth shard 1 (41 blocks, fused tensors)
+        │  1. geometry: 41 blocks = 40 trunk + 1 in-file MTP drafter
+        │  2. tokenizer: pre "qwen4" = the qwen35 split + ignore_merges
+        ▼
+40-layer trunk view (qwen4_split_gguf.py, quantized bytes untouched)
+        │  3. split the four fused projections into the layout the kernels read
+        ▼
+native pack + even expert profile (iq_pack.py --compat-bf16, make_profile.py --n-layer 40)
+        │
+        ├── shard 2 is not trunk data: it is the PLE table, passed as --ple-gguf
+        └── MTP sidecar → drafter runtime (mtp_qwen4_rt.py) → --mtp … --spec 2
+        ▼
+serve.server + models.json → OpenAI and Anthropic APIs, 131072 tokens with --kv-grow
+```
+
+**1. Geometry is the first blocker.** `read_geometry` starts from the compiled shape (`q4_lite` declares one MTP
+layer), so the trunk view — which deliberately drops the key — inherited `n_mtp_layers = 1` and was rejected for
+counting 41 layers against a 40-entry `compress_ratios`. The fix resets the field to 0 before reading the key,
+validates the ratio array over trunk + MTP (an MTP block is full attention), and removes `n_mtp_layers` from the
+kernel-shape guard, because it describes the file's layout, not the shapes the kernels execute. `q4_lite.hpp` now
+documents that it matches the published model rather than a synthetic target.
+
+**2. The tokenizer is a correctness issue, not a speed one.** `pre_tokenizer_kind` accepts `qwen4` as an alias of the
+`qwen35` split, but `IGNORE_MERGES` gains `qwen4`. Without it, whole CJK pieces that exist in the vocabulary are
+rebuilt from merges and never match; about 201 single-piece tokens are unreachable that way. See
+[the tokenizer section](#the-tokenizer-qwen4-takes-ignore_merges).
+
+**3. Tensor layout is solved without losing a single bit of quantization.** The four fused tensors are concatenations
+along output rows, and every block format used here is self-contained along the input dimension. The splitter therefore
+copies quantized rows byte for byte — no dequantize/requantize round trip — and writes a GGUF whose metadata describes
+only the trunk. `iq_pack.py` then packs that view and *refuses* an unsplit file, so the mistake cannot come back.
+
+**4. Speed comes from the model's own MTP block, and 128K comes from growing KV on demand.** The sidecar is the same
+weights as `blk.40`, repackaged as a drafter runtime; `--spec 2` is the measured optimum on 12 GB
+([why](#speed)). `--kv-grow` allocates KV only for the cells a request reaches instead of reserving 131072 tokens up
+front, which is what makes the long context affordable on this card: 3,305 resident experts instead of 3,539.
+
+The serving layer needed no engine change. `terminal/models.json` supplies the facts the engine path cannot derive
+(the config names its GGUF with `--native`, not `--model`), and the run config carries the arguments and the thinking
+budget. A sibling `*.shared-settings.json` can hold the default output cap for clients that do not send one.
+
+**Deliberate non-goals:** the `qsa_pattn` fast path stays disabled at 16:2 rather than deriving `G = 8` unsafely, and
+the DFlash2 tap work is not ported. Both are explained under [Relationship to PR #7774](#relationship-to-pr-7774).
+
 ## What the published file contains
 
 Unsloth's [Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) ships three things the engine reads
@@ -17,7 +67,7 @@ separately:
 | --- | --- |
 | `UD-IQ4_XS/...-00001-of-00002.gguf` | The trunk **and** the MTP block: `block_count` 41, `nextn_predict_layers` 1, so `blk.40.*` is the drafter, not a trunk layer. Also the fused projections. |
 | `UD-IQ4_XS/...-00002-of-00002.gguf` | One tensor, `per_layer_token_embd.weight` (PLE), and no metadata at all. |
-| `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | The same `blk.40` drafter on its own, Q8_0, 2.0 GB. |
+| `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | The same `blk.40` drafter on its own, Q8_0, 1.87 GiB. |
 
 Two consequences for the pack:
 
@@ -36,6 +86,11 @@ Two consequences for the pack:
 from the unsplit shard by accident.
 
 ## Quick start
+
+**One command, on a fresh clone:** `./qwen4-run.sh` checks the machine, builds the engine if needed, prepares the four
+artifacts idempotently, writes the run config and starts the server. Use `./qwen4-run.sh --download` if the Unsloth
+files are not on disk yet (about 32 GiB to download), or `--check` to run only the preflight. Details and options are
+in the script's `--help`. The four manual steps below are what it runs, and are still the reference for debugging.
 
 Four steps, then run. `M` is the model directory and `P` the pack directory.
 
@@ -229,6 +284,13 @@ Prompt read on the same workload: 200 to 233 tok/s, time to first token 196 to 2
 token because the fixed costs do not amortize: a 32-token English answer decoded at 79.6 tok/s and a 64-token Chinese
 one at 94.2 tok/s without MTP.
 
+**A real agent workload, not a benchmark prompt.** A longer session through the serving API (117 requests, prompts
+growing to about 78K tokens, 97% prompt reuse) averaged **192.9 tok/s decode and 1,906 tok/s prefill**, with per-request
+decode between 126.9 and 256.0 tok/s and a 73-81% expert VRAM hit rate. One turn produced 1,955 tokens at 169.1 tok/s.
+The monitor showed 11.4 of 12 GB VRAM, 3,305 cached experts and 39.5 of 47 GB system RAM. This is the configuration
+shipped here (131072 context, `--kv-grow`, MTP `--spec 2`), and it is faster than the short-prompt numbers above
+because the cached prefix does most of the prompt work.
+
 **What the MTP layer costs.** It takes 1,915 MiB of VRAM (816 experts, 580 dense, the rest head and norms), and the
 resident expert count drops from about 4,835 to about 3,645 of 10,240. The speedup is what is left after paying that:
 on a card where every expert already fits, the trade is different.
@@ -322,3 +384,17 @@ deliberate differences:
 Ported from the PR beyond the above: the WMMA wave pin in `qsa_prompt_attn.cu` (a store guard that only half the wave
 passes must not pull the WMMAs into that branch, which matters at G <= 8 on gfx11/gfx12) and the non-finite output
 count in `qsa_prompt_attn_parity.cpp` (a NaN fails every later comparison silently).
+
+## TODO
+
+- **setup menu integration.** Preparing this model still means running the four commands above (or `qwen4-run.sh`); it
+  is not an option in the installer yet. The work is a setup entry that knows the trunk view is required — a normal
+  family entry would offer the published shard 1 and fail — plus pack size, RAM and disk guidance. Serving was done
+  first deliberately; this is a separate, contained piece.
+- **`qwen4_intake.py` does not know the `q4_lite` geometry or the `qwen4` pre-tokenizer yet.** It is a read-only
+  diagnostic and already classifies the trunk view as case B; teaching it the geometry would make its report exact.
+- **QSA at 16:2.** A `qsa_pattn` reduction tree and `px_head` permutation for G = 8 would enable the fast path. This is
+  kernel work with a parity gate, not a constant change (see above).
+- **Vision is not wired.** The model directory ships `mmproj-F16.gguf`; this adaptation is text-only.
+- **Concurrency and other cards are unmeasured.** All numbers are one request at a time on one RTX 3080 Ti. Multi-slot
+  batching, AMD/Intel paths and cards with more VRAM need their own measurements before any claim is made.
