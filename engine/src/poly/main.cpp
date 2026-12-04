@@ -2392,6 +2392,12 @@ void usage() {
                  "                         --no-loop-bf16 says the default (F32; the last one counts)\n"
                  "  --loopcd-hidden F      Inkling 2: optional LoopCD-Hidden extrapolation weight at loop exit (0 to 1,\n"
                  "                         default 0 = off; STRATA_INK_LOOPCD_HIDDEN=F overrides it)\n"
+                 "  --ablation FILE        Inkling 2: optional INKABL01 runtime directional projection file\n"
+                 "                         (CUDA/HIP; INKLING_ABLATION=FILE also supported)\n"
+                 "  --ablation-scale F     Inkling 2: multiplier on per-visit projection weights (default 1.0;\n"
+                 "                         INKLING_ABLATION_SCALE=F overrides it)\n"
+                 "  --ablation-gate 0|1    Inkling 2: override the file's detector gating (0 = unconditional,\n"
+                 "                         1 = use file detectors; INKLING_ABLATION_GATE overrides it)\n"
                  "  --prompt-int8          Inkling 2 on an RTX 20 (Turing): its prompt products on the int8 tensor\n"
                  "                         cores as on RTX 30 and newer, not as halves and cuBLAS (the default on\n"
                  "                         Turing): faster prompts, and the answers move more, activations int8 a\n"
@@ -2552,6 +2558,26 @@ int main(int argc, char** argv) {
                 std::exit(2);
             }
             o.loopcd_hidden = x;
+        }
+        else if (a == "--ablation") o.ablation = val();
+        else if (a == "--ablation-scale") {
+            const char* raw = val();
+            char* end = nullptr;
+            const float x = std::strtof(raw, &end);
+            if (end == raw || *end != '\0' || !std::isfinite(x)) {
+                std::fprintf(stderr, "strata-poly: --ablation-scale %s: expected a finite number\n", raw);
+                std::exit(2);
+            }
+            o.ablation_scale = x;
+        }
+        else if (a == "--ablation-gate") {
+            const std::string v = val();
+            if (v == "0" || v == "off") o.ablation_gate = 0;
+            else if (v == "1" || v == "on") o.ablation_gate = 1;
+            else {
+                std::fprintf(stderr, "strata-poly: --ablation-gate %s: expected 0/off or 1/on\n", v.c_str());
+                std::exit(2);
+            }
         }
         else if (a == "--prompt-int8") o.prompt_int8 = 1;
         else if (a == "--no-prompt-int8") o.prompt_int8 = 0;

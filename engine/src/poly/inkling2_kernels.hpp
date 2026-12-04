@@ -119,6 +119,16 @@ void ink_conv_add_rows(const float* x, const InkStateRows& state, const float* w
 void ink_moe_conv_add(const float* x, const float* w, const float* scale, const int* ids, int n_used, float* fo,
                       float* state, const float* cw, float* out, float* acc, float a, int channels, int taps,
                       void* stream);
+/// Optional inline runtime directional projection for the fused conv+mix kernels (CUDA/HIP).
+/// When dir != nullptr, computes c = par[0] * max(dir.y - par[1], par[2]) (zeroed if detect && !(det.y > par[3]))
+/// over the post-conv write y using ink_ablate_kernel's exact 256-thread reduction order, then subtracts c * dir
+/// from the updated residual stream acc before mixing.
+struct InkAblate {
+    const float* dir = nullptr;
+    const float* det = nullptr;
+    const float* par = nullptr;
+    int detect = 0;
+};
 /// One token's ink_conv_add() followed immediately by ink_mix_norm() over `states` (states.p[states.n - 1] == acc;
 /// in mode 1, states.p[states.n - 2] == keep), in one launch with the same bits.
 #if defined(STRATA_GPU_METAL)
@@ -128,14 +138,22 @@ void ink_conv_mix(const float* x, float* state, const float* w, float* ao, float
 #else
 void ink_conv_mix(const float* x, float* state, const float* w, float* ao, float* acc, float* keep, float a, int mode,
                   int taps, const InkStates& states, const float* query, int n_query, float* const* out, int n_embd,
-                  const float* norm_w, float* norm_out, float eps, void* stream, void* q8 = nullptr, bool ffn = false);
+                  const float* norm_w, float* norm_out, float eps, void* stream, void* q8 = nullptr, bool ffn = false,
+                  InkAblate abl = {});
 #endif
 /// One token's ink_moe_conv_add() followed immediately by ink_mix_norm() over `states` (states.p[states.n - 1] == acc),
 /// in one launch with the same bits.
+#if defined(STRATA_GPU_METAL)
 void ink_moe_conv_mix(const float* x, const float* w, const float* scale, const int* ids, int n_used, float* fo,
                       float* state, const float* cw, float* fc, float* acc, float a, int taps, const InkStates& states,
                       const float* query, int n_query, float* const* out, int n_embd, const float* norm_w,
                       float* norm_out, float eps, void* stream, void* q8 = nullptr);
+#else
+void ink_moe_conv_mix(const float* x, const float* w, const float* scale, const int* ids, int n_used, float* fo,
+                      float* state, const float* cw, float* fc, float* acc, float a, int taps, const InkStates& states,
+                      const float* query, int n_query, float* const* out, int n_embd, const float* norm_w,
+                      float* norm_out, float eps, void* stream, void* q8 = nullptr, InkAblate abl = {});
+#endif
 /// Multi-row (1..8) ink_moe_conv_add() with optional conv snapshots (eliminates memset + moe_sum + ink_conv_few).
 void ink_moe_conv_add_rows(const float* x, const float* w, const float* scale, const int* ids, int n_used, float* fo,
                            float* state, const float* cw, float* out, float* acc, float a, int channels, int taps,
@@ -154,7 +172,7 @@ void ink_conv_mix_rows(const float* x, const float* state, const float* w, float
 void ink_conv_mix_rows(const float* x, const float* state, const float* w, float* ao, float* acc, float* keep, float a,
                        int mode, int taps, const InkStates& states, const float* query, int n_query, float* const* out,
                        int n_embd, int rows, const float* norm_w, float* norm_out, float eps, void* stream,
-                       void* q8 = nullptr, bool ffn = false);
+                       void* q8 = nullptr, bool ffn = false, InkAblate abl = {});
 #endif
 /// Updates a convolution state and optional window snapshots from `x`.
 void ink_conv_state_update(const float* x, float* state, int channels, int taps, int rows, float* snap,
@@ -227,6 +245,10 @@ void ink_softcap(float* logits, int n_keep, int n_all, int rows, float cap, void
 
 /// LoopCD-Hidden in-place extrapolation: dst[i] += omega * (dst[i] - ref[i]), n values.
 void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void* stream);
+/// Local patch: runtime abliteration (satellitedown's "ingine" form).  Per row: y = write, c = par[0] *
+/// max(dir.y - par[1], par[2]), zeroed unless det.y > par[3] (with detect); cur -= c * dir.
+void ink_ablate(float* cur, const float* write, const float* dir, const float* det, const float* par, int detect,
+                int n_embd, int rows, void* stream);
 
 /// Expert Deferral for Inkling 2 (non-doorbell single-sequence path: eval/window): injects deferred CPU expert sum
 /// `def` (rows x channels) from the previous MoE step into its target residual stream `dst` through the previous

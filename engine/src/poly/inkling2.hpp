@@ -200,6 +200,28 @@ private:
     bool router_bf16() const override { return true; }
     void copy_rows(const float* from, float* to, int n);
     void tail_rows(int il, int n);
+    bool tail_rows_body(int il, int n);
+    // Optional runtime directional projection (--ablation / $INKLING_ABLATION, INKABL01 flat binary).
+    // Kind 0 is the attention's write (ao_), kind 1 the experts' write (fc_), per application (visit_of()).
+    bool abl_tried_ = false, abl_detect_ = false;
+    int abl_visits_ = 0;
+    float* abl_dir_[2] = {};
+    float* abl_det_[2] = {};
+    float* abl_par_[2] = {};
+    std::vector<float> abl_w_[2];
+    void abl_load();
+    bool abl_on(int kind, int il) const {
+        if (abl_visits_ == 0) return false;
+        const int v = visit_of(il, pass_of(il));
+        return v >= 0 && v < abl_visits_ && abl_w_[kind][(size_t) v] != 0.f;
+    }
+    InkAblate abl_arg(int kind, int il) const {
+        if (!abl_on(kind, il)) return {};
+        const size_t v = (size_t) visit_of(il, pass_of(il));
+        return {abl_dir_[kind] + v * n_embd_, abl_det_[kind] + v * n_embd_, abl_par_[kind] + 4 * v,
+                abl_detect_ ? 1 : 0};
+    }
+    void abl_apply(int kind, int il, const float* write, int n);
     /// The application of layer il in pass `pass`, in the order a token runs them.
     int visit_of(int il, int pass) const {
         const int core = core_end_ - core_start_;

@@ -1135,12 +1135,49 @@ struct ConvMixArgs {
     float cnorm;
     int mode;
     int taps;
+    InkAblate abl;
 };
+
+__device__ __forceinline__ float abl_coef_mix(const float* sy, int n_embd, const InkAblate& abl) {
+    __shared__ float rs[256 / WARP], rd[256 / WARP];
+    __shared__ float coef;
+    const int tid = threadIdx.x;
+    __syncthreads();
+    if (tid < 256) {
+        float s = 0.0f, d = 0.0f;
+        for (int i = tid; i < n_embd; i += 256) {
+            const float yi = sy[i];
+            s += yi * abl.dir[i];
+            if (abl.detect) d += yi * abl.det[i];
+        }
+        s = warp_sum(s);
+        if (abl.detect) d = warp_sum(d);
+        const int lane = tid & (WARP - 1), wid = tid / WARP;
+        if (lane == 0) {
+            rs[wid] = s;
+            if (abl.detect) rd[wid] = d;
+        }
+    }
+    __syncthreads();
+    if (tid == 0) {
+        float S = 0.0f, D = 0.0f;
+        for (int k = 0; k < 256 / WARP; ++k) {
+            S += rs[k];
+            if (abl.detect) D += rd[k];
+        }
+        float cc = abl.par[0] * fmaxf(S - abl.par[1], abl.par[2]);
+        if (abl.detect && !(D > abl.par[3])) cc = 0.0f;
+        coef = cc;
+    }
+    __syncthreads();
+    return coef;
+}
 
 template <int NS, int NQ>
 __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_kernel(ConvMixArgs c, int n_embd) {
     pdl_trigger();
     pdl_wait();
+    __shared__ float sy[kMixHeld * kMixThreads];
     const int tid = threadIdx.x;
     float x[kMixHeld][NS];
     float sum[NS][1 + NQ];
@@ -1175,6 +1212,15 @@ __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_kernel(ConvMixArgs c
             }
             const float y = (x0 + cacc) * c.cnorm;
             c.ao[i] = y;
+            sy[i] = y;
+        }
+    }
+    const float cc = c.abl.dir ? abl_coef_mix(sy, n_embd, c.abl) : 0.0f;
+#pragma unroll
+    for (int h = 0; h < kMixHeld; ++h) {
+        const int i = tid + h * kMixThreads;
+        if (i < n_embd) {
+            const float y = sy[i];
             const float old_r = c.acc[i];
             float new_r;
             if (c.mode == 0) {
@@ -1183,6 +1229,7 @@ __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_kernel(ConvMixArgs c
                 if (c.mode == 1) c.keep[i] = old_r;
                 new_r = y;
             }
+            if (cc != 0.0f) new_r -= cc * c.abl.dir[i];
             c.acc[i] = new_r;
             float q[NQ];
 #pragma unroll
@@ -1204,6 +1251,7 @@ template <int NS, int NQ>
 __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_rows_kernel(ConvMixArgs c, int n_embd) {
     pdl_trigger();
     pdl_wait();
+    __shared__ float sy[kMixHeld * kMixThreads];
     const int t = int(blockIdx.x), tid = threadIdx.x;
     const size_t row = size_t(t) * n_embd;
     float x[kMixHeld][NS];
@@ -1238,6 +1286,15 @@ __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_rows_kernel(ConvMixA
             }
             const float y = (xt + cacc) * c.cnorm;
             c.ao[row + i] = y;
+            sy[i] = y;
+        }
+    }
+    const float cc = c.abl.dir ? abl_coef_mix(sy, n_embd, c.abl) : 0.0f;
+#pragma unroll
+    for (int h = 0; h < kMixHeld; ++h) {
+        const int i = tid + h * kMixThreads;
+        if (i < n_embd) {
+            const float y = sy[i];
             const float old_r = c.acc[row + i];
             float new_r;
             if (c.mode == 0) {
@@ -1246,6 +1303,7 @@ __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_rows_kernel(ConvMixA
                 if (c.mode == 1) c.keep[row + i] = old_r;
                 new_r = y;
             }
+            if (cc != 0.0f) new_r -= cc * c.abl.dir[i];
             c.acc[row + i] = new_r;
             float q[NQ];
 #pragma unroll
@@ -1278,6 +1336,7 @@ struct MoeConvMixArgs {
     float cnorm;
     int n_used;
     int taps;
+    InkAblate abl;
 };
 
 template <int NS, int NQ>
@@ -1285,6 +1344,7 @@ __global__ void __launch_bounds__(kMixThreads) ink_moe_conv_mix_kernel(MoeConvMi
     pdl_trigger();
     pdl_wait();
     __shared__ float swk[16];
+    __shared__ float sy[kMixHeld * kMixThreads];
     const int tid = threadIdx.x;
     if (tid < c.n_used && tid < 16) swk[tid] = c.mscale ? c.mw[tid] * c.mscale[c.mids[tid]] : c.mw[tid];
     __syncthreads();
@@ -1327,7 +1387,16 @@ __global__ void __launch_bounds__(kMixThreads) ink_moe_conv_mix_kernel(MoeConvMi
             }
             const float y = (f0 + cacc) * c.cnorm;
             c.fc[i] = y;
-            const float new_r = c.acc[i] + y * c.a_scale;
+            sy[i] = y;
+        }
+    }
+    const float cc = c.abl.dir ? abl_coef_mix(sy, n_embd, c.abl) : 0.0f;
+#pragma unroll
+    for (int h = 0; h < kMixHeld; ++h) {
+        const int i = tid + h * kMixThreads;
+        if (i < n_embd) {
+            float new_r = c.acc[i] + sy[i] * c.a_scale;
+            if (cc != 0.0f) new_r -= cc * c.abl.dir[i];
             c.acc[i] = new_r;
             float q[NQ];
 #pragma unroll
@@ -4007,7 +4076,7 @@ void ink_conv_state_update2(const float* x0, float* state0, float* snap0, int ro
 
 void ink_conv_mix(const float* x, float* state, const float* w, float* ao, float* acc, float* keep, float a, int mode,
                   int taps, const InkStates& states, const float* query, int n_query, float* const* out, int n_embd,
-                  const float* norm_w, float* norm_out, float eps, void* stream, void* q8, bool ffn) {
+                  const float* norm_w, float* norm_out, float eps, void* stream, void* q8, bool ffn, InkAblate abl) {
     if (states.n < 1 || states.n > InkStates::kMax || n_query < 1 || n_query > kQueries || taps < 2 || taps > 8 ||
         n_embd > kMixHeld * kMixThreads || sum_threads(n_embd) != kMixThreads)
         throw std::invalid_argument("ink_conv_mix: unsupported shape");
@@ -4034,6 +4103,7 @@ void ink_conv_mix(const float* x, float* state, const float* w, float* ao, float
     c.cnorm = 1.0f / std::sqrt((float) (taps + 1));
     c.mode = mode;
     c.taps = taps;
+    c.abl = abl;
     launch_mix<ConvMixOne>(states.n, n_query, dim3(1), cs(stream), c, n_embd);
     launched("ink_conv_mix");
 }
@@ -4041,7 +4111,7 @@ void ink_conv_mix(const float* x, float* state, const float* w, float* ao, float
 void ink_conv_mix_rows(const float* x, const float* state, const float* w, float* ao, float* acc, float* keep, float a,
                        int mode, int taps, const InkStates& states, const float* query, int n_query, float* const* out,
                        int n_embd, int rows, const float* norm_w, float* norm_out, float eps, void* stream, void* q8,
-                       bool ffn) {
+                       bool ffn, InkAblate abl) {
     if (rows <= 0) return;
     if (states.n < 1 || states.n > InkStates::kMax || n_query < 1 || n_query > kQueries || taps < 2 || taps > 8 ||
         rows > kConvFew || n_embd > kMixHeld * kMixThreads || sum_threads(n_embd) != kMixThreads)
@@ -4069,6 +4139,7 @@ void ink_conv_mix_rows(const float* x, const float* state, const float* w, float
     c.cnorm = 1.0f / std::sqrt((float) (taps + 1));
     c.mode = mode;
     c.taps = taps;
+    c.abl = abl;
     launch_mix<ConvMixRows>(states.n, n_query, dim3(rows), cs(stream), c, n_embd);
     launched("ink_conv_mix_rows");
 }
@@ -4076,7 +4147,7 @@ void ink_conv_mix_rows(const float* x, const float* state, const float* w, float
 void ink_moe_conv_mix(const float* x, const float* w, const float* scale, const int* ids, int n_used, float* fo,
                       float* state, const float* cw, float* fc, float* acc, float a, int taps, const InkStates& states,
                       const float* query, int n_query, float* const* out, int n_embd, const float* norm_w,
-                      float* norm_out, float eps, void* stream, void* q8) {
+                      float* norm_out, float eps, void* stream, void* q8, InkAblate abl) {
     if (states.n < 1 || states.n > InkStates::kMax || n_query < 1 || n_query > kQueries || taps < 2 || taps > 8 ||
         n_embd > kMixHeld * kMixThreads || sum_threads(n_embd) != kMixThreads)
         throw std::invalid_argument("ink_moe_conv_mix: unsupported shape");
@@ -4106,6 +4177,7 @@ void ink_moe_conv_mix(const float* x, const float* w, const float* scale, const 
     c.cnorm = 1.0f / std::sqrt((float) (taps + 1));
     c.n_used = n_used;
     c.taps = taps;
+    c.abl = abl;
     launch_mix<MoeConvMixOne>(states.n, n_query, dim3(1), cs(stream), c, n_embd);
     launched("ink_moe_conv_mix");
 }
@@ -4322,6 +4394,44 @@ void ink_softcap(float* logits, int n_keep, int n_all, int rows, float cap, void
     if (rows <= 0) return;
     ink_softcap_kernel<<<grid((size_t) rows * n_all, 256), 256, 0, cs(stream)>>>(logits, n_keep, n_all, rows, cap);
     launched("ink_softcap");
+}
+
+__global__ void ink_ablate_kernel(float* __restrict__ cur, const float* __restrict__ write,
+                                  const float* __restrict__ r, const float* __restrict__ det,
+                                  const float* __restrict__ par, int detect, int H) {
+    const size_t row = blockIdx.x;
+    float* c = cur + row * H;
+    const float* y = write + row * H;
+    float s = 0.0f, d = 0.0f;
+    for (int i = threadIdx.x; i < H; i += blockDim.x) {
+        s += y[i] * r[i];
+        if (detect) d += y[i] * det[i];
+    }
+    s = warp_sum(s);
+    if (detect) d = warp_sum(d);
+    __shared__ float rs[32], rd[32];
+    __shared__ float coef;
+    const int lane = threadIdx.x & (WARP - 1), wid = threadIdx.x / WARP;
+    if (lane == 0) { rs[wid] = s; rd[wid] = d; }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float S = 0.0f, D = 0.0f;
+        for (int k = 0; k < (int) (blockDim.x / WARP); ++k) { S += rs[k]; D += rd[k]; }
+        float cc = par[0] * fmaxf(S - par[1], par[2]);
+        if (detect && !(D > par[3])) cc = 0.0f;
+        coef = cc;
+    }
+    __syncthreads();
+    const float cc = coef;
+    if (cc == 0.0f) return;
+    for (int i = threadIdx.x; i < H; i += blockDim.x) c[i] -= cc * r[i];
+}
+
+void ink_ablate(float* cur, const float* write, const float* dir, const float* det, const float* par, int detect,
+                int n_embd, int rows, void* stream) {
+    if (rows <= 0) return;
+    ink_ablate_kernel<<<rows, 256, 0, cs(stream)>>>(cur, write, dir, det, par, detect, n_embd);
+    launched("ink_ablate");
 }
 
 void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void* stream) {

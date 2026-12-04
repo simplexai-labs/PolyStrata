@@ -1973,8 +1973,87 @@ void Inkling2::alloc_caches() {
 #endif
 }
 
+// Optional runtime directional projection (--ablation / $INKLING_ABLATION).  Flat little-endian INKABL01 layout:
+// "INKABL01", int32 n_visit, int32 n_embd, float floor, int32 detect, then for attention (0) and MLP (1):
+// dirs[n_visit][n_embd], det[n_visit][n_embd], weight[n_visit], offset[n_visit], threshold[n_visit].
+// --ablation-scale / $INKLING_ABLATION_SCALE scales weights; --ablation-gate / $INKLING_ABLATION_GATE overrides detectors.
+void Inkling2::abl_load() {
+    if (std::exchange(abl_tried_, true)) return;
+#if !defined(STRATA_GPU_METAL)
+    const char* env_path = std::getenv("INKLING_ABLATION");
+    const std::string path_str = !opt_.ablation.empty() ? opt_.ablation : (env_path ? std::string(env_path) : std::string());
+    if (path_str.empty()) return;
+    const char* path = path_str.c_str();
+    FILE* f = std::fopen(path, "rb");
+    if (!f) {
+        std::fprintf(stderr, "strata-poly: [InkAbl] cannot open %s - projection OFF\n", path);
+        return;
+    }
+    const auto rd = [&](void* dst, size_t n) { return std::fread(dst, 1, n, f) == n; };
+    char magic[8];
+    int32_t nv = 0, ne = 0, det = 0;
+    float fl = 0.f;
+    const int visits = n_layer_ + (n_pass_ - 1) * (core_end_ - core_start_);
+    bool ok = rd(magic, 8) && rd(&nv, 4) && rd(&ne, 4) && rd(&fl, 4) && rd(&det, 4) &&
+              std::memcmp(magic, "INKABL01", 8) == 0 && ne == n_embd_ && nv == visits;
+    float scale = opt_.ablation_scale;
+    if (const char* s = std::getenv("INKLING_ABLATION_SCALE"); s && *s) scale = (float) std::atof(s);
+    const size_t nd = ok ? (size_t) nv * ne : 0, nvs = ok ? (size_t) nv : 0;
+    std::vector<float> dirs(nd), dets(nd), w(nvs), off(nvs), tau(nvs), par(nvs * 4);
+    for (int k = 0; ok && k < 2; ++k) {
+        ok = rd(dirs.data(), nd * 4) && rd(dets.data(), nd * 4) && rd(w.data(), nvs * 4) && rd(off.data(), nvs * 4) &&
+             rd(tau.data(), nvs * 4);
+        if (!ok) break;
+        abl_w_[k].assign(nvs, 0.f);
+        for (size_t v = 0; v < nvs; ++v) {
+            abl_w_[k][v] = w[v] * scale;
+            par[4 * v + 0] = w[v] * scale;
+            par[4 * v + 1] = off[v];
+            par[4 * v + 2] = fl;
+            par[4 * v + 3] = tau[v];
+        }
+        ck(cudaMalloc((void**) &abl_dir_[k], nd * 4), "the projection's directions");
+        ck(cudaMalloc((void**) &abl_det_[k], nd * 4), "the projection's detectors");
+        ck(cudaMalloc((void**) &abl_par_[k], nvs * 16), "the projection's weights");
+        ck(cudaMemcpy(abl_dir_[k], dirs.data(), nd * 4, cudaMemcpyHostToDevice), "the projection's directions");
+        ck(cudaMemcpy(abl_det_[k], dets.data(), nd * 4, cudaMemcpyHostToDevice), "the projection's detectors");
+        ck(cudaMemcpy(abl_par_[k], par.data(), nvs * 16, cudaMemcpyHostToDevice), "the projection's weights");
+    }
+    std::fclose(f);
+    if (!ok) {
+        for (int k = 0; k < 2; ++k) {
+            if (abl_dir_[k]) cudaFree(abl_dir_[k]), abl_dir_[k] = nullptr;
+            if (abl_det_[k]) cudaFree(abl_det_[k]), abl_det_[k] = nullptr;
+            if (abl_par_[k]) cudaFree(abl_par_[k]), abl_par_[k] = nullptr;
+            abl_w_[k].clear();
+        }
+        std::fprintf(stderr, "strata-poly: [InkAbl] %s is not a valid INKABL01 file for %d applications of %d - OFF\n",
+                     path, visits, n_embd_);
+        return;
+    }
+    abl_detect_ = det != 0;
+    if (opt_.ablation_gate >= 0) abl_detect_ = opt_.ablation_gate != 0;
+    if (const char* g = std::getenv("INKLING_ABLATION_GATE"); g && *g) abl_detect_ = g[0] != '0';
+    abl_visits_ = nv;
+    std::fprintf(stderr,
+                 "strata-poly: [InkAbl] runtime projection ON: %s (%d applications, detectors %s, floor %g, scale %g)\n",
+                 path, nv, abl_detect_ ? "on" : "off", fl, scale);
+#endif
+}
+
+void Inkling2::abl_apply(int kind, int il, const float* write, int n) {
+#if !defined(STRATA_GPU_METAL)
+    const size_t v = (size_t) visit_of(il, pass_of(il));
+    ink_ablate(r_, write, abl_dir_[kind] + v * n_embd_, abl_det_[kind] + v * n_embd_, abl_par_[kind] + 4 * v,
+               abl_detect_ ? 1 : 0, n_embd_, n, st_);
+#else
+    (void) kind, (void) il, (void) write, (void) n;
+#endif
+}
+
 // Per-token buffers hold buf_rows_ tokens, row after row.
 void Inkling2::assign_scratch() {
+    abl_load();
     const size_t n = (size_t) buf_rows_, e = n * n_embd_, heads = n * n_head_ * head_dim_, kv = n * n_kv_ * head_dim_;
     for (float*& b : bl_) b = fbuf(e);
     bank_ = fbuf(e);
@@ -2103,6 +2182,13 @@ void Inkling2::assign_scratch() {
 Inkling2::Inkling2() = default;
 
 Inkling2::~Inkling2() {
+#if !defined(STRATA_GPU_METAL)
+    for (int k = 0; k < 2; ++k) {
+        if (abl_dir_[k]) cudaFree(abl_dir_[k]);
+        if (abl_det_[k]) cudaFree(abl_det_[k]);
+        if (abl_par_[k]) cudaFree(abl_par_[k]);
+    }
+#endif
     if (side_) cudaStreamSynchronize(cs(side_));
     for (void* e : {side_go_, side_done_})
         if (e) cudaEventDestroy((cudaEvent_t) e);
@@ -3123,6 +3209,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         return;
     }
 #else
+    const bool abl_attn = abl_on(0, il);
     if (n == 1 && !per_row && n_embd_ <= 3072 && sum_threads(n_embd_) == 1024) {
         const int mode = il % blk_ != 0 ? 0 : il == core_start_ && looped ? 2 : 1;
         float* const keep = mode == 1 ? bl_[il / blk_] : nullptr;
@@ -3131,7 +3218,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         ink_conv_mix(aoraw_, past_a(run_slot(il, 0)), fp(B.a_conv), ao_, r_, keep, 1.f, mode, taps_,
                      streams_of(il / blk_ + 1, 0), fp(B.ffn_query), 1, mixed, n_embd_,
                      ffn_normed ? fp(B.ffn_norm) : nullptr, ffn_normed ? xn_ : nullptr, rms_eps_, st_,
-                     ffn_normed ? xq_ : nullptr, ffn_normed);
+                     ffn_normed ? xq_ : nullptr, ffn_normed, abl_arg(0, il));
         dbg("attn", il, ao_, n_embd_);
         if (!ffn_normed) {
             const bool ffn_done = looped && control_ffn(msg[3], B.ctrl[3], B, 1);
@@ -3153,7 +3240,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         ink_conv_mix_rows(aoraw_, past_a(S), fp(B.a_conv), ao_, r_, keep, 1.f, mode, taps_,
                           streams_of(il / blk_ + 1, 0), fp(B.ffn_query), 1, mixed, n_embd_, n,
                           ffn_normed ? fp(B.ffn_norm) : nullptr, ffn_normed ? xn_ : nullptr, rms_eps_, st_,
-                          ffn_normed ? xq_ : nullptr, ffn_normed);
+                          ffn_normed ? xq_ : nullptr, ffn_normed, abl_arg(0, il));
         dbg("attn", il, ao_, n_embd_);
         if (!ffn_normed) {
             const bool ffn_done = looped && control_ffn(msg[3], B.ctrl[3], B, n);
@@ -3223,6 +3310,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             }
         }
     }
+    if (abl_attn) abl_apply(0, il, ao_, n);   // fallback for non-fused paths
 
     // the experts' input
     float* mixed[1] = {mixf_};
@@ -3264,6 +3352,10 @@ void Inkling2::layer_tail(Layer&, int il, int n) {
 }
 
 void Inkling2::tail_rows(int il, int n) {
+    if (!tail_rows_body(il, n) && abl_on(1, il)) abl_apply(1, il, fc_, n);   // fallback for non-fused paths
+}
+
+bool Inkling2::tail_rows_body(int il, int n) {
     const Slot& S = slots_[(size_t) slot_of(il, pass_of(il))];
     if (std::exchange(moe_left_, false)) {   // moe_card() left the experts' sum here
 #if defined(STRATA_GPU_METAL)
@@ -3280,7 +3372,7 @@ void Inkling2::tail_rows(int il, int n) {
                     ink_conv_add(fo_ + t, past_f(run_slot(il, i)), fp(blocks_[(size_t) il].f_conv), fc_ + t, r_ + t,
                                  nullptr, 1.f, 0, n_embd_, taps_, st_);
                 }
-                return;
+                return false;
             }
             if (n <= kConvFew && whole_rec_ && !rows_of_ && !loop_restart && !cd_block_fuse && next_il < hi_ && n_embd_ <= 4096) {
                 const Block& NB = blocks_[(size_t) next_il];
@@ -3297,7 +3389,7 @@ void Inkling2::tail_rows(int il, int n) {
                 pending_fconv_ = {fo_, past_f(S), snap_bits_ ? snap_of(past_f(S)) : nullptr, n};
                 attn_mixed_il_ = next_il;
                 attn_mixed_pass_ = next_pass;
-                return;
+                return false;
             }
             if (pending_aconv_.x) {
                 gpu::metal::ParallelScope par(static_cast<gpu::Stream>(st_));
@@ -3305,12 +3397,12 @@ void Inkling2::tail_rows(int il, int n) {
                 ink_moe_conv_add_rows(d_, d_wts_, moe_left_scale_, d_ids_, n_used_, fo_, past_f(S),
                                       fp(blocks_[(size_t) il].f_conv), fc_, r_, 1.f, n_embd_, taps_, n, st_,
                                       snap_of(past_f(S)), rec_n_, snap_bits_);
-                return;
+                return false;
             }
             ink_moe_conv_add_rows(d_, d_wts_, moe_left_scale_, d_ids_, n_used_, fo_, past_f(S),
                                   fp(blocks_[(size_t) il].f_conv), fc_, r_, 1.f, n_embd_, taps_, n, st_,
                                   snap_of(past_f(S)), rec_n_, snap_bits_);
-            return;
+            return false;
         }
         if (whole_rec_ && !loop_restart && !cd_block_fuse && next_il < hi_ && n_embd_ <= 4096) {
             const Block& NB = blocks_[(size_t) next_il];
@@ -3325,7 +3417,7 @@ void Inkling2::tail_rows(int il, int n) {
                              rms_eps_, st_, next_mix_normed ? xq3_[0] : nullptr);
             attn_mixed_il_ = next_il;
             attn_mixed_pass_ = next_pass;
-            return;
+            return false;
         }
 #else
         const bool loop_restart = il == core_end_ - 1 && pass_ + 1 < n_pass_;
@@ -3346,18 +3438,18 @@ void Inkling2::tail_rows(int il, int n) {
                                   streams_of((next_il - 1) / blk_ + 1, 0), fp(NB.attn_query), NB.swa ? 1 : 3, out,
                                   n_embd_, n, next_mix_normed ? fp(NB.attn_norm) : nullptr,
                                   next_mix_normed ? xin_[0] : nullptr, rms_eps_, st_,
-                                  next_mix_normed ? xq3_[0] : nullptr, false);
+                                  next_mix_normed ? xq3_[0] : nullptr, false, abl_arg(1, il));
                 pending_fconv_ = {fo_, past_f(S), snap_bits_ ? snap_of(past_f(S)) : nullptr, n};
                 flush_pending_convs();
                 attn_mixed_il_ = next_il;
                 attn_mixed_pass_ = next_pass;
-                return;
+                return true;
             }
             flush_pending_convs();
             ink_moe_conv_add_rows(d_, d_wts_, moe_left_scale_, d_ids_, n_used_, fo_, past_f(S),
                                   fp(blocks_[(size_t) il].f_conv), fc_, r_, 1.f, n_embd_, taps_, n, st_,
                                   snap_bits_ ? snap_of(past_f(S)) : nullptr, rec_n_, snap_bits_);
-            return;
+            return false;
         }
         flush_pending_convs();
         if (can_fuse_next) {
@@ -3370,15 +3462,15 @@ void Inkling2::tail_rows(int il, int n) {
                              fp(blocks_[(size_t) il].f_conv), fc_, r_, 1.f, taps_,
                              streams_of((next_il - 1) / blk_ + 1, 0), fp(NB.attn_query), NB.swa ? 1 : 3, out, n_embd_,
                              next_mix_normed ? fp(NB.attn_norm) : nullptr, next_mix_normed ? xin_[0] : nullptr,
-                             rms_eps_, st_, next_mix_normed ? xq3_[0] : nullptr);
+                             rms_eps_, st_, next_mix_normed ? xq3_[0] : nullptr, abl_arg(1, il));
             attn_mixed_il_ = next_il;
             attn_mixed_pass_ = next_pass;
-            return;
+            return true;
         }
 #endif
         ink_moe_conv_add(d_, d_wts_, moe_left_scale_, d_ids_, n_used_, fo_, past_f(run_slot(il, 0)),
                          fp(blocks_[(size_t) il].f_conv), fc_, r_, 1.f, n_embd_, taps_, st_);
-        return;
+        return false;
     }
     flush_pending_convs();
     if (n == 1 || rows_of_) {   // step()'s rows: each with its own sequence's state, in one launch
@@ -3388,7 +3480,7 @@ void Inkling2::tail_rows(int il, int n) {
             for (int i = 0; i < n; ++i) st.p[i] = past_f(run_slot(il, i));
             ink_conv_add_rows(fo_, st, fp(blocks_[(size_t) il].f_conv), fc_, r_, nullptr, 1.f, 0, n_embd_, taps_, n,
                               st_);
-            return;
+            return false;
         }
 #endif
 #if defined(STRATA_GPU_METAL)
@@ -3400,18 +3492,19 @@ void Inkling2::tail_rows(int il, int n) {
             ink_conv_add(fo_ + t, past_f(run_slot(il, i)), fp(blocks_[(size_t) il].f_conv), fc_ + t, r_ + t, nullptr,
                          1.f, 0, n_embd_, taps_, st_);
         }
-        return;
+        return false;
     }
     if (n <= kConvFew) {   // the convolution and the stream's update in one launch, as for a token
         InkConv c;
         c.x = fo_, c.state = past_f(S), c.w = fp(blocks_[(size_t) il].f_conv), c.out = fc_, c.acc = r_;
         if (snap_bits_) c.snap = snap_of(past_f(S));
         ink_conv_few(c, InkConv{}, n_embd_, 1, taps_, n, st_, rec_n_, snap_bits_);
-        return;
+        return false;
     }
     ink_conv(fo_, past_f(S), fp(blocks_[(size_t) il].f_conv), nullptr, fc_, n_embd_, 1, taps_, n, st_,
              snap_of(past_f(S)), rec_n_, snap_bits_);
     axpy(fc_, 1.f, r_, n * n_embd_, true, st_);
+    return false;
 }
 
 int Inkling2::swap_half() const {
