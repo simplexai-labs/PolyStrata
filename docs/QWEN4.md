@@ -92,6 +92,45 @@ The run config is `terminal/strata-qwen4-35b-ud-iq4_xs.json`; `terminal/models.j
 engine path cannot derive from a `--model` argument (this config names its file with `--native`, which the Strata
 engine's main argument loop reads — `--model` is only recognised by the qwen35moe family pre-scan).
 
+The config is **not in the repository**: `.gitignore` excludes `/terminal/strata-*.json`, because it names paths on one
+machine. Save this as `terminal/strata-qwen4-35b-ud-iq4_xs.json`, with `/path/to/packs/` and `/path/to/models/` pointing
+at the `$P` and `$M` of the quick start above:
+
+```json
+{
+  "exe": "build-q4lite/strata",
+  "args": [
+    "--pack", "/path/to/packs/qwen4-35b-ud-iq4_xs-trunk40",
+    "--native", "/path/to/models/Qwen4-35B-A3B-GGUF/trunk40/Qwen4-35B-A3B-UD-IQ4_XS-trunk40.gguf",
+    "--native-dense-gguf", "/path/to/models/Qwen4-35B-A3B-GGUF/trunk40/Qwen4-35B-A3B-UD-IQ4_XS-trunk40.gguf",
+    "--ple-gguf", "/path/to/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+    "--expert-profile", "/path/to/packs/qwen4-35b-ud-iq4_xs-trunk40/expert-profile.bin",
+    "--mtp", "/path/to/packs/qwen4-35b-ud-iq4_xs-trunk40/mtp-rt",
+    "--spec", "2", "--prefill", "auto",
+    "--max-context", "131072", "--kv-grow", "--vram-reserve-mib", "512"
+  ],
+  "cwd": ".",
+  "tokenizer": "/path/to/packs/qwen4-35b-ud-iq4_xs-trunk40/tokenizer",
+  "model_name": "qwen4-35b-a3b-ud-iq4_xs",
+  "display_name": "Qwen4-35B-A3B UD-IQ4_XS (MTP)",
+  "log": "terminal/strata-qwen4-35b-ud-iq4_xs.log",
+  "port": 8080,
+  "gpu": 0,
+  "host": "127.0.0.1",
+  "open_browser": false,
+  "answer_room": true,
+  "reasoning_budget_tokens": 512
+}
+```
+
+`tokenizer` must be the pack's tokenizer directory: it has to contain `vocab.json`, which is what `serve.models.describe()`
+reads. On a card with less than 12 GB, or to leave more VRAM for experts, lower `--max-context`; `--kv-grow` is what makes
+131072 affordable here (below).
+
+If the engine cannot find its CUDA libraries, add `"lib_dirs": ["/usr/local/cuda/bin", "/usr/local/cuda/lib64"]` (your own
+CUDA paths). It is optional — the server only prepends those directories to the library search path — but the run measured
+here sets it, because CUDA 12.8 lives in `/usr/local/cuda` rather than on the default loader path.
+
 ```sh
 cd terminal
 .venv/bin/python -m serve.server --engine strata \
