@@ -103,9 +103,7 @@ Notes:
 
 - **Qwen4** decodes slower than the other 35B-A3B models on this card (about 67–68 against 90–114), but it has the fastest
   prefill at 31K (1,013 tok/s, 31.8 s to the first token).
-- **Inkling 2 Mini:** the UD-Q4_K_XL file carries a DFlash2 drafter. With setup's small-card config the engine reported
-  `drafting: off` at every load and offered 0 drafts in all 58 requests. Whether that is intended for 12 GB cards, we can't tell
-  from here.
+- **Inkling 2 Mini:** drafting is off by design. poly.10's `setup.py` skips Inkling's DFlash2 drafter on AMD HIP (and when only part of the experts fit, as here), as `docs/models/inkling.md` says. It does not download the drafter, which is a separate repo, not part of the GGUF. The engine reported `drafting: off` at every load and offered 0 drafts, as expected.
 - **Short prompt:** with `--think medium` and 256 tokens, it often ends while the model is still thinking. That is the tool's default
   and is reported as it is.
 - **VRAM column:** "VRAM" in `polystrata.py benchmark` is the whole card's peak use, 11.57–11.66 GiB in every run.
