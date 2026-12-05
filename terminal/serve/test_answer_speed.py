@@ -5,7 +5,7 @@ holds the prompt being read (no GPU or model pack).
 """
 import unittest
 
-from serve.server import answer_speed, request_timings
+from serve.server import answer_speed, prefill_speed, request_timings
 
 
 class AnswerSpeed(unittest.TestCase):
@@ -34,6 +34,37 @@ class AnswerSpeed(unittest.TestCase):
 
     def test_without_a_done_line_the_server_clock_from_the_first_token_is_used(self):
         self.assertEqual(answer_speed({}, 50, 2.0), 25.0)
+
+
+class PrefillSpeed(unittest.TestCase):
+    REAL = {"generated": 73, "decode_ms": 1108.0, "prompt_ms": 1212.0, "drafts_accepted": 45, "drafts_offered": 68}
+
+    def test_it_matches_the_timings_figure(self):
+        self.assertEqual(prefill_speed(308, self.REAL), request_timings(308, 73, self.REAL)["prompt_per_second"])
+        self.assertEqual(prefill_speed(308, self.REAL), 254.1)
+
+    def test_only_the_read_tokens_count_not_the_cached_ones(self):
+        last = {**self.REAL, "prompt_ms": 50.0, "reused": 1000, "prompt_read": 200}
+        self.assertEqual(prefill_speed(1200, last), 4000.0)
+
+    def test_the_slot_session_cache_is_not_counted_as_read(self):
+        # #1870: prompt_read says 200 of the 1200 were read, the conversation cache held only 900 - the rest was the slot's
+        last = {**self.REAL, "prompt_ms": 50.0, "reused": 900, "prompt_read": 200}
+        self.assertEqual(prefill_speed(1200, last), 4000.0)
+
+    def test_a_fully_cached_prompt_has_no_rate(self):
+        self.assertIsNone(prefill_speed(1200, {**self.REAL, "reused": 1200, "prompt_read": 0}))
+
+    def test_a_cancelled_read_counts_only_what_was_read(self):
+        last = {**self.REAL, "prompt_ms": 100.0, "reused": 100, "prompt_read": 50, "finish": "cancel"}
+        self.assertEqual(prefill_speed(150, last), 500.0)
+
+    def test_an_old_engine_without_prompt_read_falls_back_to_reused(self):
+        self.assertEqual(prefill_speed(308, {**self.REAL, "reused": 8}), round(300 / 1.212, 1))
+
+    def test_no_clock_no_rate(self):
+        self.assertIsNone(prefill_speed(308, {}))
+        self.assertIsNone(prefill_speed(308, {**self.REAL, "prompt_ms": 0.0}))
 
 
 if __name__ == "__main__":

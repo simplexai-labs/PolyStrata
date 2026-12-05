@@ -144,6 +144,7 @@ from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file spli
     dead_markup_tail,
     markup_names,
     prefill_leg_stats,
+    prefill_speed,
     prompt_tokens_seen,
     request_stats,
     request_timings,
@@ -8051,6 +8052,7 @@ class Service:
                                 "prompt_ms": last.get("prompt_ms"), "decode_ms": last.get("decode_ms"),
                                 "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
                                 if n and (last.get("generated") or 0) >= 2 and last.get("decode_ms") else None,
+                                "prefill_tok_s": prefill_speed(seen, last),
                                 "hit_rate": hit_rate, "pcie_share": pcie_share, "ram_blobs": last.get("ram_blobs"),
                                 "file_blobs": last.get("file_blobs"), "file_mb": last.get("file_mb"),
                                 # #457: the speculative drafts from the DONE line (None: the engine did not say)
@@ -8082,7 +8084,9 @@ class Service:
                             if hit_msg and pcie_share:
                                 hit_msg += f" (+{pcie_share*100:.1f}% of the routed experts over PCIe)"
                             rate_txt = f"{rate:.1f} tok/s" if rate is not None else "no speed"
-                            print(f"[strata] done: {n} tokens in {el:.0f} s ({rate_txt}) "
+                            pp = prefill_speed(seen, last)
+                            pp_txt = f", prefill {pp:.1f} tok/s" if pp is not None else ""
+                            print(f"[strata] done: {n} tokens in {el:.0f} s ({rate_txt}){pp_txt} "
                                   f"({finish}, cancel={cancel.is_set()}){hit_msg}", flush=True)
                             if finish == "length" and parser.state in ("reasoning", "rcall") and by_context:
                                 print(f"[strata] the reply reached the end of the context while still thinking, so it "

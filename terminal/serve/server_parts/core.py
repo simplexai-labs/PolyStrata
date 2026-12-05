@@ -469,6 +469,20 @@ def answer_speed(last: dict, generated: int, wall_s: float | None = None) -> flo
     return None
 
 
+def prefill_speed(prompt_tokens: int, last: dict) -> float | None:
+    """The prompt read rate over the engine's own prompt clock - the same figures request_timings turns into
+    prompt_per_second: the tokens actually read (not the cached ones) over prompt_ms.  None when nothing was
+    read (a fully cached prompt) or the engine keeps no clock."""
+    prompt_ms = last.get("prompt_ms")
+    if not prompt_ms or prompt_ms <= 0:
+        return None
+    cache_n = int(last.get("reused") or 0)
+    if last.get("prompt_read") is not None and last.get("finish") != "cancel":
+        cache_n = max(cache_n, max(0, prompt_tokens - int(last["prompt_read"])))
+    prompt_n = max(0, prompt_tokens - cache_n)
+    return round(prompt_n / (prompt_ms / 1000), 1) if prompt_n else None
+
+
 def request_timings(prompt_tokens: int, generated: int, last: dict) -> dict | None:
     """One request's `timings` in llama.cpp's names (what its clients show as speed), from the engine's own clock
     (StrataEngine.last): prompt_n is what was read, cache_n what the conversation cache already held.  None when the

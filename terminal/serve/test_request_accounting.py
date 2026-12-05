@@ -109,6 +109,7 @@ class RequestAccounting(unittest.TestCase):
         self.assertEqual((row["prompt_tokens"], row["reused"], row["prompt_read"]), (original, 5, original - 5))
         self.assertEqual(row["engine_generated"], native_generated)
         self.assertEqual(row["decode_tok_s"], timings["predicted_per_second"])
+        self.assertEqual(row["prefill_tok_s"], round((original - 5) / 0.047, 1))
         self.assertEqual((row["prompt_ms"], row["decode_ms"]), (47.0, 280.0))
         self.assertEqual((row["ram_blobs"], row["file_blobs"], row["file_mb"]), (4, 6, 4.0))
         self.assertAlmostEqual(row["hit_rate"], 16 / 18, places=3)
