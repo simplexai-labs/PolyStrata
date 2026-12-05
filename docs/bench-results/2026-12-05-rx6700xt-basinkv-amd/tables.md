@@ -25,3 +25,19 @@
 | Qwen3.6-35B-A3B UD-Q4_K_M, BasinKV | 128k (107,774) | found / found / found |
 | Qwen4-35B-A3B UD-Q4_K_XL, plain | 128k (107,785) | found / found / found |
 | Qwen3.6-35B-A3B UD-Q4_K_M, plain | 128k (107,774) | found / found / found |
+
+#### Context ramp (`context-ramp/`): `polystrata.py benchmark --prompt-tokens N`, one fresh load per config, n = 1
+
+| Config | Context | Prompt, tokens | Prefill, tok/s | TTFT, s | Decode, tok/s | MTP kept |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B UD-Q4_K_XL, BasinKV | 196,608 | 176,888 | 247.5 | 715.1 | 68.8 | 75% |
+| Qwen4-35B-A3B UD-Q4_K_XL, BasinKV | 262,144 | 236,135 | 191.0 | 1,236.8 | 67.5 | 71% |
+| Qwen4-35B-A3B UD-Q4_K_XL, plain | 262,144 | 236,135 | 716.6 | 329.7 | 36.6 | 75% |
+
+#### Context ramp recall: `needle_bench.py --depths 50`, one fresh load per config
+
+| Config | Context | Length (real prompt tokens) | Depth 50 % |
+| --- | ---: | --- | --- |
+| Qwen4-35B-A3B UD-Q4_K_XL, BasinKV | 196,608 | 192k (160,485) | found |
+| Qwen4-35B-A3B UD-Q4_K_XL, BasinKV | 262,144 | 256k (210,354) | found |
+| Qwen4-35B-A3B UD-Q4_K_XL, plain | 262,144 | 256k (210,354) | found |

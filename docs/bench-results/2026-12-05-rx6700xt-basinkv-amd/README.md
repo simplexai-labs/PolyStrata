@@ -1,4 +1,4 @@
-# BasinKV on a physical AMD GPU: RX 6700 XT 12 GB, Qwen4 and Qwen3.6 at 128K
+# BasinKV on a physical AMD GPU: RX 6700 XT 12 GB, Qwen4 and Qwen3.6 at 128K, Qwen4 to 262K
 
 Community measurement, 2026-12-05 (UTC), PolyStrata **v0.2.20-poly.10** (`df2c3ff3`) with the ready-made rdna2 HIP engine
 `strata-poly` 0.1.66, downloaded by `setup.py`. [`docs/BASINKV.md`](../../BASINKV.md) says of HIP: "compiled and linked cleanly…
@@ -9,6 +9,8 @@ not yet executed on physical AMD GPU hardware". As far as we know, this is the f
 - It ran with no crash, out-of-memory error, HIP error or garbage output, and 0 failures.
 - The needle check passed **24 of 24**.
 - Decode stayed flat out to a 125K-token prompt.
+- Qwen4 also ran at 196K and at its full 262K context, out to a 236K-token prompt, with the needle found at 210K tokens
+  ([Context ramp](#context-ramp-qwen4-to-262k)).
 
 Every config was written by poly.10's own `setup.py`. Nothing was edited by hand, and there was no local build and no wrapper.
 All results come from one card.
@@ -44,6 +46,29 @@ At a 125K-token prompt (`polystrata.py benchmark --prompt-tokens 94000`):
    Why plain Qwen3.6 is already slow at 125K while plain Qwen4 is not, we can't tell from these runs. For prompts longer than a few
    thousand tokens, though, the choice on this card is a trade-off: BasinKV for decode, plain for reading a long prompt once.
 
+## Context ramp: Qwen4 to 262K
+
+Three more configs by the same `setup.py`, at 196K and at Qwen4's full 262K context (262,144, its trained maximum, no rope
+scaling). Each had one fresh load for `polystrata.py benchmark` at about 90% of the context, then a fresh load for the needle check
+at 50% depth. These are single runs (n = 1). The 125K rows are from the 128K configs above.
+
+| Qwen4 UD-Q4_K_XL | Context | Prompt, tokens | Decode, tok/s | Prefill, tok/s | Time to first token | Experts in VRAM | Needle, 50% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `--basinkv` | 128K | 125,129 | 69.5 | 324.8 | 386 s | 3,873 | found at 107.8K |
+| `--basinkv` | 196K | 176,888 | **68.8** | 247.5 | 715 s | 3,857 | found at 160.5K |
+| `--basinkv` | 262K | 236,135 | **67.5** | 191.0 | 1,237 s | 3,832 | found at 210.4K |
+| plain | 128K | 125,129 | 49.5 | 863.6 | 145 s | 2,432 | found at 107.8K |
+| plain | 262K | 236,135 | 36.6 | **716.6** | **330 s** | 905 | found at 210.4K |
+
+1. **BasinKV runs at the full context.** There was no crash, out-of-memory error or HIP error, and the needle was found at every
+   step. Decode stays flat from a 7.6K prompt to a 236K one: 71.7 → 67.5 tok/s.
+2. **Plain also fits at 262K, but its KV takes most of the expert cache.** At load, plain 262K keeps 905 experts in VRAM, against
+   2,432 at 128K and about 3,830 with BasinKV. Its decode falls from 49.5 to 36.6 tok/s, so BasinKV is about 1.8× plain at 236K.
+3. **The prefill gap grows with the prompt.** At 236K, BasinKV reads at 191 tok/s against 717 plain (about 73% lower; 62% at 125K),
+   so the first token takes 20.6 minutes instead of 5.5.
+4. **The BasinKV footprint grows with the context**, as the engine's load line shows: GPU 134.4 / 179.4 / 224.5 MiB and pinned
+   RAM 1,430 / 2,145 / 2,860 MiB at 128K / 196K / 262K. The container's RAM peak was 6.3 GiB.
+
 ## Setup
 
 - PolyStrata v0.2.20-poly.10, tag commit `df2c3ff3002cd8af4c914c7fe4ee21379a5210d3`, the same checkout and engine package as
@@ -56,6 +81,9 @@ At a 125K-token prompt (`polystrata.py benchmark --prompt-tokens 94000`):
   | `q36-bkv128k/` | `--family qwen36 --model UD-Q4_K_M --context 131072 --basinkv` |
   | `q4-128k/` | `--family qwen4 --model UD-Q4_K_XL --context 131072` (plain reference) |
   | `q36-128k/` | `--family qwen36 --model UD-Q4_K_M --context 131072` (plain reference) |
+  | `context-ramp/q4-bkv196k/` | `--family qwen4 --model UD-Q4_K_XL --context 196608 --basinkv` |
+  | `context-ramp/q4-bkv262k/` | `--family qwen4 --model UD-Q4_K_XL --context 262144 --basinkv` |
+  | `context-ramp/q4-262k/` | `--family qwen4 --model UD-Q4_K_XL --context 262144` (plain reference) |
 
   - What setup wrote: `--conversation-cache-mib auto` (8,192 MiB, 4 slots) and `--kv-whole`. MTP draft on, as setup configures it.
     The engine chose 7 threads. Qwen3.6 also got `--tail-skip 6`.
@@ -69,18 +97,31 @@ At a 125K-token prompt (`polystrata.py benchmark --prompt-tokens 94000`):
   - N = 6000, 24000, 47000 and 94000, which is about 7.6K, 31.9K, 62.7K and 125.1K prompt tokens.
   - One N per fresh load, so no prompt reuses another's prefix.
   - The BasinKV configs had 3 loads per N. The plain references had **one load, at 94000 only**.
+  - Context ramp: N = 133000 at 196K and 177500 at 262K, which is about 176.9K and 236.1K prompt tokens. One load per config.
 - **Recall:** PolyStrata's `terminal/tools/needle_bench.py --url http://127.0.0.1:8099 --lengths 32k,64k,128k --depths 10,50,90`
   (SHA-256 `a4facf1f…dfa0`, as on main), with thinking off and greedy decoding.
   - The needle sits far outside the 2,048-token hot slab at every depth.
   - The tool's lengths come out 14–18% under the label, because it cuts the text by characters. The real prompt sizes are in
     `NEEDLE.csv`: "128k" is 107.8K tokens.
+  - Context ramp: `--lengths 192k` or `256k` with `--depths 50`, on a fresh load ("256k" is 210.4K tokens).
+- **Ramp stop rules**, set before the runs: an out-of-memory error, crash or HIP error; a failed recall or garbage output; a tool
+  running over 35 minutes; or the container's free RAM under 6 GiB, watched every 5 s (`memavail-load*.txt`). None was hit.
 - **Isolation:**
   - This PC's production server was stopped from 02:14:34Z to 05:03:45Z, and nothing else used the GPU. The same window also held a
     separate llama.cpp comparison, which is not part of this PR.
+  - For the context ramp, it was stopped from 07:28:04Z to 10:41:59Z. The only break was 2 seconds at 09:41:25Z, between two
+    scripts, when no load was running. The ramp ran from 09:30:22Z. Earlier in the same window, the GPU ran a separate test that
+    is not part of this PR.
   - Every server was bound to 127.0.0.1, and the clients ran on the same machine.
   - Each load has its health, `/metrics` before and after, the server journal and the engine's per-request lines.
 - One attempt per config. Nothing was rerun, and every tool exited 0 (`FAILURES.txt`). The tables were recomputed from the raw JSON
-  by [`tables.py`](tables.py) and match `SUMMARY.csv`.
+  by [`tables.py`](tables.py) and match `SUMMARY.csv` and `context-ramp/SUMMARY.csv`.
+- **One script error in the ramp, before any engine started.** At 09:30:20Z, our run script left the previous test's config in the
+  PolyStrata checkout. `setup.py` then moved it into the 196K folder with its own Qwen4 config, the launcher found two configs and
+  started nothing (empty server journal). The 262K step was chained after it and was skipped. Both ran afterwards from a second
+  script, with the stray files moved aside. The setup-written Qwen4 configs were never changed. The empty attempt's files are in
+  `context-ramp/harness-error-0930/`, the stray files in `context-ramp/q4-bkv196k/setup/harness-error-stray-files/`, and
+  `context-ramp/FAILURES.txt` explains its one `FAILED` line.
 
 ## Hardware
 
@@ -120,9 +161,26 @@ Per prompt, median (min–max). Generated by `tables.py` into [`tables.md`](tabl
 | Qwen4-35B-A3B UD-Q4_K_XL, plain | 128k (107,785) | found / found / found |
 | Qwen3.6-35B-A3B UD-Q4_K_M, plain | 128k (107,774) | found / found / found |
 
+#### Context ramp (`context-ramp/`): `polystrata.py benchmark --prompt-tokens N`, one fresh load per config, n = 1
+
+| Config | Context | Prompt, tokens | Prefill, tok/s | TTFT, s | Decode, tok/s | MTP kept |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B UD-Q4_K_XL, BasinKV | 196,608 | 176,888 | 247.5 | 715.1 | 68.8 | 75% |
+| Qwen4-35B-A3B UD-Q4_K_XL, BasinKV | 262,144 | 236,135 | 191.0 | 1,236.8 | 67.5 | 71% |
+| Qwen4-35B-A3B UD-Q4_K_XL, plain | 262,144 | 236,135 | 716.6 | 329.7 | 36.6 | 75% |
+
+#### Context ramp recall: `needle_bench.py --depths 50`, one fresh load per config
+
+| Config | Context | Length (real prompt tokens) | Depth 50 % |
+| --- | ---: | --- | --- |
+| Qwen4-35B-A3B UD-Q4_K_XL, BasinKV | 196,608 | 192k (160,485) | found |
+| Qwen4-35B-A3B UD-Q4_K_XL, BasinKV | 262,144 | 256k (210,354) | found |
+| Qwen4-35B-A3B UD-Q4_K_XL, plain | 262,144 | 256k (210,354) | found |
+
 ## Caveats
 
 - One card. The plain references are a single load at 125K only, and their recall was checked at 128k only.
+- The context ramp is one load per config, with recall at one depth (50%).
 - "VRAM" in `polystrata.py benchmark` is the whole card. PolyStrata fills free VRAM with experts, so it is about 11.6 GiB in every
   run, and "experts in VRAM" is the comparable figure. RAM is the container's.
 - Setup writes one expert-profile pack per model, so the four configs share one per model. The engine updates it on stop, so later
@@ -141,3 +199,6 @@ Per prompt, median (min–max). Generated by `tables.py` into [`tables.md`](tabl
   - `engine.log`, `engine-requests.csv`, `loads.csv`, `experts-at-load.txt` and `server-starts.txt`.
 - `SUMMARY.csv`, `NEEDLE.csv`, `FAILURES.txt`, `ENV.txt`, and `run/`: the scripts and logs that drove setup and the runs.
 - `SHA256SUMS` covers every exported file. `tables.md`, `tables.py` and this README are added beside it.
+- `context-ramp/`: the 196K and 262K configs in the same layout, with their own `SUMMARY.csv`, `NEEDLE.csv`, `FAILURES.txt`,
+  `ENV.txt`, `run/` and `SHA256SUMS`. `run/run-groot.sh` drove the plain 262K config through its `q4ramp` stage; its other stages
+  belong to a separate test that is not part of this PR.
