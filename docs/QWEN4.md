@@ -5,6 +5,10 @@ This page is for people who run [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen
 `qwen4exp`: 40 trunk layers, 30 of them recurrent (GDN) and 10 full attention with a compressed KV selection (QSA),
 plus hyper-connections on every block. For sizes and memory see [MODELS.md](MODELS.md).
 
+For how this Strata-engine adaptation relates to upstream main's native `strata-poly` Qwen4 implementation —
+route differences, default behaviour and a same-box measurement snapshot — see
+[QWEN4_ENGINE_PATHS.md](QWEN4_ENGINE_PATHS.md) ([中文版](QWEN4_ENGINE_PATHS.zh-CN.md)).
+
 The numbers below were measured on one RTX 3080 Ti (12 GB). This is a 12 GB hybrid-mode run: about a third of the
 experts stay in VRAM and the rest are read from RAM over PCIe, so a card with more memory will be faster.
 
