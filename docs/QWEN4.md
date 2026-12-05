@@ -338,24 +338,97 @@ because the cached prefix does most of the prompt work.
 resident expert count drops from about 4,835 to about 3,645 of 10,240. The speedup is what is left after paying that:
 on a card where every expert already fits, the trade is different.
 
-### The MTP drafter is a dense-attention approximation
+### The MTP drafter's indexer (MTP QSA)
 
-`mtp_qwen4_rt.py` does not convert the drafter's indexer tensors, and the engine runs the retained MTP cells with
-**dense attention** instead of the model's indexer/top-k KV selection (QSA). This is an approximation, not the same
-computation:
+`mtp_qwen4_rt.py` converts the sidecar's `blk.40.indexer.{q_proj,k_proj,q_norm,k_norm}`, and the engine runs the draft
+layer's own indexer/top-k KV selection (QSA) — the same computation the trunk runs: project the indexer key, pool and
+rotate it on each block completion, score every block, take the top-k, attend to the selected cells. A sidecar without
+those tensors, or `STRATA_MTP_INDEXER=0`, keeps the previous **dense-attention approximation** over the retained cells.
 
-- The target model still verifies every draft, so an accepted token is the target's own — the approximation does not
-  by itself make answers wrong.
-- The draft distribution and the acceptance rate can differ from the indexer path; the measured 0.703 acceptance at
-  `--spec 2` is this approximation's number on the tested box.
-- At long context the drafter loses the indexer's compute advantage: dense attention reads every retained cell.
-- Full support means converting the indexer tensors and implementing the MTP QSA path in the engine; neither is done
-  here.
+- The target model verifies every draft either way, so an accepted token is the target's own. The path changes the
+  draft distribution and the acceptance rate, not the correctness of an accepted token.
+- With the indexer the drafter reads a bounded selection (2,048 cells plus the tail) instead of every retained cell,
+  so its per-round cost stops growing with the context.
+- The drafter has no turn checkpoint, so a conversation snapshot carries its whole indexer block with its K/V. A
+  borrowed prefix ends inside a block: the tail is cleared and the spare row takes the dead key, as a checkpoint
+  restore does. At most `idx_block - 1` cells of that one pooled key are then approximate — one block of 8,192 at a
+  32K prefix, and nothing at all below 2,048 cells. The trunk is exact here because its checkpoint exists.
 
-Two defaults are deliberately **not** changed without a same-box A/B measurement: `--mtp-hnorm` stays `pooled` even
-though the MTP hidden norm is 8192 = 4 x 2048 wide and `stream` may be the structurally right reading, and
-`--spec-min-p` stays `0.0`. Changing either would change the draft distribution and invalidate the speed numbers
-quoted above; they need their own measurements first.
+**Long context, indexer against the dense approximation.** A 64K prompt (65,570 tokens of real repository prose with
+a needle spliced at half depth), 256 greedy tokens, `--spec 2`, 2,000 expert cache slots so the resident expert set
+matches, `STRATA_PREFILL_CPU_SHARE=0`. Every arm read 72.6-80.4 GB/s, inside the validity gate below.
+
+| Drafter | Decode | Acceptance | ms/round |
+| --- | ---: | ---: | ---: |
+| dense approximation | 125.51 tok/s | 0.814 | 1.050 |
+| **indexer** | **139.03 tok/s** | 0.697 | 0.983 |
+| indexer compiled in, `STRATA_MTP_INDEXER=0` | 125.01 tok/s | 0.814 | 1.049 |
+
+The indexer trades acceptance for a cheaper round and wins on decode (**+10.8%**). The `STRATA_MTP_INDEXER=0` arm
+reproduces the dense runtime's emitted ids exactly, so the approximation is unchanged for anyone who keeps it.
+
+At 32K and 128K the two paths' acceptance overlaps within this box's run-to-run spread, and **every arm retrieved the
+needle correctly at 128K** — selection still finds the right blocks at the longest context tested. Those two batches
+read 52-72 GB/s, so their decode timings are not quoted; the acceptance counts and the needle check are.
+
+The spread is real and worth knowing before reading any acceptance number here: two runs of the *same* configuration
+(`--mtp-q4 proj` and `--mtp-q4 all`, which are identical on this pack because the head subset is absent) measured 0.733
+and 0.826 acceptance and 135.5 and 127.1 tok/s. Natural greedy decode is not bit-reproducible on this engine — the
+adaptive VRAM tier and the CPU pool's reduction order move with timing.
+
+#### The step record's width: a context-dependent overflow
+
+`qsa_block_topk` reads `step[kStepWidth]` and takes `n_kv <= width` as "everything is selected": it then writes `n_kv`
+ascending ids and returns. The ids buffer holds `cap` ids per query. The dense path fills `n_kv` and `window_ids`
+overwrites it with the window's own count (and its `cap` is sized to the context anyway); the indexer path has no such
+overwrite and its `cap` is the constant selection width, so filling `n_kv` there sent the kernel down the identity
+branch and wrote past the buffer by `n_kv - cap` ids.
+
+That is why the first indexer runs looked healthy at 32K and collapsed at 64K: the overflow grows with the context.
+Measured acceptance was 0.715 at 32K and **0.217 at 64K, twice**, against 0.76-0.89 for the same runtime with the
+indexer off. All five host fill sites now go through `MtpDrafter::fill_step`, which calls `qsa_step_fill` — the one
+writer of the quadruple — for the indexer and keeps the old arithmetic for the dense path. After the fix the 64K
+acceptance is 0.697 / 0.660 and the 128K needle is found.
+
+`mtp_step_test` is the regression: it checks the arithmetic without a device and runs the real selection over a guarded
+ids buffer with one. Fail-first on the old filling, **16 checks failed**, the overflow measured at 30,751 ids past the
+buffer for a 32,802-cell context and 63,519 for 65,570.
+
+### Two defaults, measured
+
+**`--mtp-hnorm` now defaults to `stream`.** It was frozen at `pooled` pending a same-box A/B; that measurement is done
+and the structural question is settled. `pre_fc_norm_hidden.weight` is 8192 = 4 x 2048 wide, and the reference readings
+normalize **each hyper-connection stream on its own**, scaled by its slice of the weight:
+
+- upstream's `q4_mtp_eh_concat_kernel` launches one block per (token, stream), sums squares over `n_embd` only, and
+  reads `w_hnorm + c * n_embd`;
+- llama.cpp's `qwen4exp` MTP graph does the same;
+- `tools/mtp_qwen4_rt.py` documents the conversion as "applied per hc stream to `hnorm(h)`".
+
+`pooled` — one RMS over all four streams — matches none of them. On this box at 32K, two runs of each:
+
+| `--mtp-hnorm` | Acceptance | Decode | Tokens per round |
+| --- | ---: | ---: | ---: |
+| `pooled` (the old default) | 0.679, 0.679 | 138.73, 137.56 tok/s | 1.71 |
+| **`stream` (the new default)** | **0.815, 0.852** | **142.30, 137.78 tok/s** | 1.90 |
+
+The two `pooled` runs were bit-identical; both `stream` runs accepted more and needed fewer rounds, and both decoded
+faster despite reading *less* bandwidth (60.0 / 52.1 GB/s against 62.2 / 65.2). A DGX Spark run independently recorded
+`stream` at **+4.3% decode** ([DGX_SPARK_LINUX.md](DGX_SPARK_LINUX.md)). `pooled` stays available as the opt-out.
+
+**`--spec-min-p` stays `0.0`.** Swept on the indexer path at 32K, one run per value: 0.05 gave 0.777 acceptance and
+146.74 tok/s, 0.10 gave 0.678 / 139.01, 0.20 gave 0.748 / 137.71, 0.40 gave 0.837 / 134.22, against the 0.0 baseline's
+0.679 / ~138.1. The ordering is not monotonic and the differences sit inside the run-to-run spread measured above, so
+one run per value cannot settle it. 0.40 shows the expected trade — the highest acceptance, the lowest decode, because
+a draft below the threshold ends the chain. Changing this default needs repeats per value on a quiet box.
+
+**`--mtp-q4` stays off, and is not a VRAM saving here.** The Q4_0 copies are *additive*: the prompt path's batched K/V
+pass keeps the Q8_0 originals. On this card 11 projections as Q4_0 cost **+566 MiB** (1,989 -> 2,555 MiB) and displaced
+26 resident experts (3,000 -> 2,974 slots). Acceptance rose (0.733 / 0.826) but decode did not (135.5 / 127.1 tok/s
+against the baseline's 135.4). `head` and the head part of `all` are inert without a draft-head subset
+(`rt/draft_vocab.bin` or `--mtp-draft-vocab`); the engine says so rather than silently drafting over the full head. On a
+card where the experts already fit the trade is different — a DGX Spark run recorded `--mtp-q4 all` at **+3.5% decode**
+([DGX_SPARK_LINUX.md](DGX_SPARK_LINUX.md)). The 12 GB result is a residency result, not a verdict on Q4_0 drafting.
 
 ### The validity gate: watch the CPU pool's bandwidth
 
@@ -390,10 +463,11 @@ regression test asserts the flag directly and adds a case that distinguishes the
 - **The CLI does not stop at the end of the turn.** `--max-new N` keeps generating past `<|im_end|>` and
   `<|endoftext|>`, so a short probe's tail is garbage. That is the benchmark harness, not the model: the server owns
   the stop. Judge correctness on the text before the first end marker.
-- **`qsa_pattn` is not used for this geometry.** Its reduce-scatter is written for 24:2 (G = 12): `px_head`'s
-  permutation and the `r[s + 6]` exchange need 12 slots, and `sp[h0]` indexes up to 11. Qwen4 is 16:2 (G = 8), so
-  `qsa_pattn_batch_any_arch` checks `s.n_head != G * s.n_head_kv` and refuses, and the QSA layers keep the usual
-  attention path. See [the divergence](#relationship-to-pr-7774) below.
+- **`qsa_pattn` supports this geometry now, but production here still does not use it.** The reduce-scatter and
+  `px_head` permutation are templated on G (8 or 12), so 16:2 no longer trips the head-count check. The kernel remains
+  gated on `STRATA_EXPERIMENTAL_SM60`, which the shipped `q4_lite` build leaves off: on sm_86 prefill falls back to the
+  decode loop exactly as before, and the G=8 work brings no speedup on this card. It is exercised through the any-arch
+  parity entry, which bypasses only the compute-capability gate. See [the divergence](#relationship-to-pr-7774) below.
 - **12 GB is hybrid mode.** At the shipped 131072 context, 6,935 of 10,240 experts are not in VRAM (3,305 resident,
   5.24 GiB); at 8192 it was 6,701. Either way the answer depends on the PCIe link and on RAM bandwidth. The prefill CPU
   share is on by default and can change the text slightly (the engine prints the mean KL it expects).
@@ -403,8 +477,9 @@ regression test asserts the flag directly and adds a case that distinguishes the
   text, and `--window-hashes` with `--adapt-every 0` to compare two builds' arithmetic.
 - The in-file MTP block and the sidecar are the same weights. Loading the sidecar (`--mtp`) is what enables drafting;
   the trunk view deliberately does not carry `blk.40`.
-- **The drafter runs a dense-attention approximation** of the model's indexer path (above). Acceptance and long-context
-  drafter cost are the approximation's, measured on one RTX 3080 Ti; the indexer tensors are not converted.
+- **The drafter's indexer is implemented; one snapshot corner stays approximate.** A borrowed prefix ends inside an
+  indexer block, so at most `idx_block - 1` cells of that one pooled key are rebuilt from the resumed position (above).
+  The rest is the model's own selection. Every number here is one RTX 3080 Ti.
 
 ## Testing
 
@@ -415,7 +490,7 @@ cd terminal
     tools.test_mtp_qwen4_rt tools.test_qwen4_run
 ```
 
-110 tests, 4 skipped (the skips need a tokenizer fixture that is not present).
+113 tests, 4 skipped (the skips need a tokenizer fixture that is not present).
 
 | Test | Checks |
 | --- | --- |
@@ -424,7 +499,7 @@ cd terminal
 | `test_make_profile.py` | `--n-layer` and the unchanged 48-layer default; the full 40-layer CLI path with its re-read verification. |
 | `test_qwen4_intake.py` | A `pre="qwen4"` set builds and probes (case A); the drafter report points at `tools/mtp_qwen4_rt.py` for Qwen4 and keeps `tools/mtp_pack.py` for Flash-Next. |
 | `test_iq_pack.py` | `native_experts.txt` is published last: an interrupted run leaves no completion marker, a resume does not depend on it, and a complete old pack survives a later interrupted index write. |
-| `test_mtp_qwen4_rt.py` | The four drafter artifacts are published only after a successful conversion, with a size-checked `complete.json`; a failed run keeps the previous set. |
+| `test_mtp_qwen4_rt.py` | The four drafter artifacts are published only after a successful conversion, with a size-checked `complete.json`; a failed run keeps the previous set. The indexer tensors convert with their real kinds, rows and byte-exact payloads; `--plus-one-norms` reaches the indexer norms; an older sidecar without an indexer still converts and carries none of those tensors. |
 | `test_qwen4_run.py` | The launcher, offline with fake hardware and tools: `--check` changes nothing, free VRAM and a busy port are refused before preparation, the build uses the detected architecture and the full requirements, incomplete packs/drafters are rebuilt, and shared settings are merged without losing user keys. |
 
 The serving changes have their own regressions — `serve.test_effort_paths` and `serve.test_model_card_sampling`
@@ -432,18 +507,30 @@ The serving changes have their own regressions — `serve.test_effort_paths` and
 defaults with explicit overrides) — and were re-run together with the wider serving suite around them (19 modules
 covering the frontend, models, settings, security, reasoning and thinking paths): 826 tests, 3 skipped, all passing.
 
+The engine-side work has its own regressions, run against a GPU build (`build-q4lite-tests`, sm_86):
+
+| Test | Checks |
+| --- | --- |
+| `mtp_step_test` | The step quadruple contract: the arithmetic fill matches `qsa_step_fill` at every cell count; a guarded real selection at 32K/40K/64K/128K writes only inside the capacity, and the cells below the selection width stay identity. Fail-first on the old code: 16 failures, up to 63519 out-of-bounds ids at 65570 KV. |
+| `conversation_snapshot_test` | 4639 checks, including the new `draft_indexer_roundtrip`: the block-span layout round-trips byte-exactly, a stale prefix resets, and a borrowed prefix keeps the block-granular approximation honest. |
+| CTest (GPU build) | 426 of 448 pass. The 22 failures are the pre-existing set plus two attributed ones: `native_i8_parity` fails 3/3 with the indexer changes stashed (a stochastic carved-tm parity check, pre-existing), and `poly_bell_test` passes when the machine is idle (load-sensitive timing flake). Neither is touched by this work. |
+
 ## Relationship to PR #7774
 
 [Niko1221/Strata#7774](https://github.com/Niko1221/Strata/pull/7774) is the reference implementation for this model.
 The splitter, the MTP runtime tool, `--n-layer`, the `qwen4` tokenizer rule and the geometry changes follow it. Three
 deliberate differences:
 
-1. **`qsa_pattn.cu` keeps `G = 12` and refuses other ratios at runtime.** The PR derives `G` from the geometry, which
-   makes it 8 for `q4_lite`. That is not safe as it stands: the reduction reads `r[s + 6]` for `s` up to 5 (slots 8 to
-   11 of an 8-element array) and writes `sp[h0]` with `h0` up to 11 into `[G][CHUNK]`. The PR's own review thread flags
-   the same out-of-bounds read and the `px_head` permutation. Keeping 12 and letting the existing shape check refuse
-   16:2 costs the QSA fast path but cannot corrupt memory. Making the kernel work at G = 8 means rewriting the
-   reduction tree and the permutation, not changing a constant.
+1. **`qsa_pattn.cu` is templated on G (8 or 12), not derived from the geometry unchecked.** The PR derives `G` from the
+   geometry, which makes it 8 for `q4_lite`, but its reduction reads `r[s + 6]` for `s` up to 5 (slots 8 to 11 of an
+   8-element array) and writes `sp[h0]` with `h0` up to 11 into `[G][CHUNK]`; the PR's own review thread flags the same
+   out-of-bounds read and the `px_head` permutation. Here the permutation generalises to
+   `P_L(i) = HALF*((i/HALF)^b3) + ((i%HALF + QUARTER*b2)%HALF)` with `HALF=G/2` and `QUARTER=G/4`, the reduction keeps
+   `warp_sum_x`'s xor nesting (16,8,4,2,1) so every partial sum adds in the same order, and the third-quarter lane fold
+   exists only for G=12 (`if constexpr`). The parity gate separates "not built" from "geometry refused" and runs both
+   ratios through the same 468 cases: G=8 **0 differ** (19,644,888 nonzero outputs), G=12 **0 differ** (29,724,792) —
+   the G=12 path stays bit for bit. Fail-first on the old kernel: 468/468 differ. The kernel is still SM60-gated, so
+   production sm_86 serving is unchanged.
 2. **`gguf_reader.hpp` resets `g.n_mtp_layers = 0` before reading the key.** `read_geometry` starts from
    `g = core::kCompiledGeometry`, not a default-constructed geometry, so with `q4_lite` declaring one MTP layer a file
    *without* `nextn_predict_layers` inherited 1 and counted 41 layers against a 40-entry `compress_ratios`. The trunk
@@ -465,10 +552,14 @@ count in `qsa_prompt_attn_parity.cpp` (a NaN fails every later comparison silent
   is not an option in the installer yet. The work is a setup entry that knows the trunk view is required — a normal
   family entry would offer the published shard 1 and fail — plus pack size, RAM and disk guidance. Serving was done
   first deliberately; this is a separate, contained piece.
-- **QSA at 16:2.** A `qsa_pattn` reduction tree and `px_head` permutation for G = 8 would enable the fast path. This is
-  kernel work with a parity gate, not a constant change (see above).
-- **The MTP indexer path.** Converting the indexer tensors and implementing MTP QSA would replace the dense-attention
-  approximation (above); `--mtp-hnorm stream` and `--spec-min-p` need same-box A/B runs before their defaults change.
+- **QSA at 16:2 in production.** The G=8 reduction tree and `px_head` permutation are done and parity-gated (above),
+  but the kernel is still SM60-gated. Enabling it for sm_86 prefill is its own measurement, not a flag flip.
+- **`--spec-min-p`.** Still `0.0`: the sweep's differences sit inside this box's run-to-run spread and need repeats per
+  value on a quiet box before the default changes (above). `--mtp-hnorm` is settled and now defaults to `stream`.
+- **An IQ4_NL drafter.** The community direction is a ~780 MiB IQ4_NL sidecar against this Q8_0 one's 2,194 MiB. It is
+  not implemented: this conversion chain requires Q8_0, and neither an IQ4_NL sidecar nor the Qwen4 MTP HF weights exist
+  on the tested box, so nothing here measures it. `--mtp-q4` is a different thing (Q4_0 copies of the Q8_0 projections)
+  and costs VRAM here rather than saving it (above).
 - **Vision is not wired.** The model directory ships `mmproj-F16.gguf`; this adaptation is text-only.
 - **Concurrency and other cards are unmeasured.** All numbers are one request at a time on one RTX 3080 Ti. Multi-slot
   batching, AMD/Intel paths and cards with more VRAM need their own measurements before any claim is made.

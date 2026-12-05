@@ -31,7 +31,7 @@ GGUF files on both routes.
 | PLE n-gram table | published shard 2 passed separately as `--ple-gguf` | read by the poly engine from the published shard; [#440](https://github.com/simplexai-labs/PolyStrata/pull/440) (open) reworks this to row-by-row O_DIRECT reads |
 | Expert profile | `tools/make_profile.py --n-layer 40` → `expert-profile.bin` | setup preparation → `expert-profile.txt` |
 | MTP weights | separate Q8_0 sidecar (`MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf`, 1.87 GiB) → drafter runtime (`tools/mtp_qwen4_rt.py`), passed as `--mtp`; costs 1,915 MiB VRAM | `blk.40` embedded in the published UD file: Q5_K matrices, F32 norms, BF16 indexer; loaded automatically, no flag |
-| MTP attention | **dense-attention approximation** — indexer tensors not converted ([details](QWEN4.md#the-mtp-drafter-is-a-dense-attention-approximation)) | indexer/QSA path retained (`blk.40.indexer.*` loaded like a trunk attention block) |
+| MTP attention | indexer/QSA path **implemented** — the sidecar's `blk.40.indexer.*` converted, block scores → top-k → selected cells; `STRATA_MTP_INDEXER=0` keeps the dense approximation ([details](QWEN4.md#the-mtp-drafters-indexer-mtp-qsa)) | indexer/QSA path retained (`blk.40.indexer.*` loaded like a trunk attention block) |
 | Verify window | `--spec 2` fixed cap; `--spec-min-p` stays `0.0`; suffix drafter available | no `--window` → the engine resolves a default cap of **8** for this model (GDN recurrent state, `snaps_spread()` true because `full_snaps_` is only set on the DFlash2 path); the adaptive `DraftPolicy` then picks the size per round |
 | KV / RAM | `--kv-grow`: KV allocated only for cells reached | `--conversation-cache-mib auto` (8 GiB, up to 4 parked conversations here); BasinKV offload available but not enabled in the measured config |
 | Sampling default with MTP | Qwen4 (`pre="qwen4"`) requests that name no sampling use the **model card** (this branch's change) | #3354 rule: MTP requests that name no sampling stay **greedy** (`serve/server.py`, `mtp_greedy`) |
@@ -129,13 +129,16 @@ directional reference points, not a like-for-like verdict.
 - **Drafter precision trades against VRAM and residency.** The Q8_0 sidecar costs 1,915 MiB of VRAM; the
   embedded Q5_K block is a fraction of that (its matrices are Q5_K in the published file). On a 12 GB card
   that difference goes to trunk expert residency. On a card where everything fits, the trade is different.
-- **The dense-attention approximation remains this branch's known limitation** (indexer tensors not
-  converted; see [QWEN4.md](QWEN4.md#the-mtp-drafter-is-a-dense-attention-approximation)). Upstream's poly
-  path retains the indexer. The matched-cap acceptance above suggests the approximation is not costing
-  much at depth 2 on this workload, but long-context drafter cost is a different question and is not
-  isolated by these runs.
-- **No defaults were changed on either side by this analysis.** The `--window 2` variant was a diagnostic
-  config on the upstream checkout; this branch ships `--spec 2` as before.
+- **This branch now runs the indexer too.** The sidecar's `blk.40.indexer.*` tensors are converted and the draft
+  layer runs the same block-score / top-k selection as the trunk, so the dense-attention approximation is no longer
+  this branch's limitation — it is the opt-out (`STRATA_MTP_INDEXER=0`, or a sidecar without the tensors). At a 64K
+  prompt the indexer decoded **10.8% faster** than the approximation on the same box
+  ([details](QWEN4.md#the-mtp-drafters-indexer-mtp-qsa)). The matched-cap acceptance above was measured with the
+  approximation and still stands as that configuration's number.
+- **This analysis changed no defaults on either side.** The `--window 2` variant was a diagnostic config on the
+  upstream checkout; this branch ships `--spec 2` as before. Separate later work settled `--mtp-hnorm` to `stream`
+  on reference-implementation and same-box A/B evidence ([details](QWEN4.md#two-defaults-measured));
+  `--spec-min-p` stays `0.0`.
 
 ## What would verify the remaining questions
 

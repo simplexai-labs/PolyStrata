@@ -85,15 +85,19 @@ ported. The reasons: [the technical page](../QWEN4.md#relationship-to-pr-7774).
 MTP is **about 46% faster**. It is the model's own "drafter layer": it guesses a few tokens, the main model checks
 them in one pass, and the correct guesses are kept together.
 
-**The drafter is a dense-attention approximation.** The conversion tool does not convert the drafter's indexer
-tensors; the engine runs the retained cells with dense attention instead of the model's indexer/top-k selection
-(QSA). This is an approximation, not the same computation: the target model still verifies every draft, so accepted
-tokens are the target's own and the approximation does not by itself make answers wrong — but the draft distribution
-and acceptance rate can differ from the indexer path, and at long context the drafter loses the indexer's compute
-advantage. The acceptance and speed above are this approximation's numbers on the tested box. Full support means
-converting the indexer and implementing the MTP QSA path; neither is done here. For the same reason, defaults that
-shape the draft distribution — `--mtp-hnorm` (stays `pooled`) and `--spec-min-p` (stays `0.0`) — are not changed
-without a same-box A/B measurement.
+**The drafter runs the model's own indexer (MTP QSA).** The conversion tool converts the sidecar's indexer tensors, and
+the engine scores every block, takes the top-k and attends to the selected cells, as the main model does. A sidecar
+without those tensors, or `STRATA_MTP_INDEXER=0`, keeps the previous dense-attention approximation over the retained
+cells. Either way the target model verifies every draft, so accepted tokens are the target's own and the path does not
+by itself make answers wrong. At a 64K prompt on the tested box the indexer decoded at **139.0 tokens/s against the
+approximation's 125.5** (+10.8%), trading acceptance (0.697 against 0.814) for a cheaper round; its cost stops growing
+with the context. The short-prompt acceptance and speed above were measured with the approximation and
+`--mtp-hnorm pooled`, and stay as that configuration's numbers.
+
+`--mtp-hnorm` now defaults to **`stream`**: the reference implementations normalize each hyper-connection stream on its
+own, and `pooled` (one RMS over all four) matches none of them. Two runs of each at 32K gave 0.815 / 0.852 acceptance
+for `stream` against 0.679 / 0.679 for `pooled`. `--spec-min-p` stays **`0.0`**: its sweep's differences sit inside this
+box's run-to-run spread and need repeats per value before the default changes.
 
 Through the serving API the same workload measured **154.5 tokens/s** (a short Chinese text, 344 tokens, normal
 stop). With the context raised to 128K: **163.9 tokens/s** writing (450 tokens, 72% of drafts accepted), a Chinese
@@ -172,8 +176,8 @@ does not enable it**. The template's default behaviour is not server-side memory
   is the benchmark harness, not the model; **the serving API stops correctly** (measured). Judge correctness on the
   text before the first end marker.
 - **No pictures yet.** The model directory ships a vision encoder (`mmproj-F16.gguf`); this adaptation is text-only.
-- **The drafter is a dense-attention approximation** (above): the indexer tensors are not converted, and the
-  acceptance and long-context costs are the approximation's measured values.
+- **The drafter's indexer is implemented; one snapshot corner stays approximate** (above): a borrowed prefix ends
+  inside an indexer block, so at most three cells of that one pooled key are rebuilt from the resumed position.
 - **One request at a time was measured.** There is no concurrency data.
 - **The context is 128K (131072 tokens).** A 12 GB card cannot reserve that much KV up front, so the config uses
   `--kv-grow`: KV occupies only the cells a request reaches, the rest of VRAM stays with the expert cache, and slots
@@ -191,10 +195,13 @@ from the reference implementation: [QWEN4.md](../QWEN4.md).
 - **Setup menu integration.** Preparing the files still means the four commands (or `qwen4-run.sh`); it is not an
   installer option yet. The entry must know that the 40-layer trunk view comes first — a normal family entry would
   offer the published shard 1 and fail — plus RAM and disk guidance. Serving was done first deliberately.
-- **The QSA fast path at 16:2.** Needs a G=8 reduction tree and `px_head` permutation with a parity gate, not a
-  constant change.
-- **The MTP indexer path.** Converting the indexer tensors and implementing MTP QSA would replace the dense-attention
-  approximation; `--mtp-hnorm stream` and `--spec-min-p` need same-box A/B runs before their defaults change.
+- **The QSA fast path at 16:2 in production.** The G=8 reduction tree and `px_head` permutation are done and
+  parity-gated; the kernel is still SM60-gated, so enabling it for sm_86 prefill is its own measurement.
+- **`--spec-min-p`.** Still `0.0`: the sweep's differences sit inside this box's run-to-run spread and need repeats
+  per value. `--mtp-hnorm` is settled and now defaults to `stream`.
+- **An IQ4_NL drafter.** Not implemented: this conversion chain requires Q8_0, and neither an IQ4_NL sidecar nor the
+  Qwen4 MTP HF weights exist on the tested box. `--mtp-q4` (Q4_0 copies) is a different thing and costs VRAM here
+  (+566 MiB for 11 projections).
 - **Vision is not wired.** The model directory ships `mmproj-F16.gguf`; this adaptation is text-only.
 - **Concurrency and other cards are unmeasured.** Every number here is one request at a time on one RTX 3080 Ti;
   multi-slot batching, AMD/Intel paths and bigger cards need their own measurements before any claim.
