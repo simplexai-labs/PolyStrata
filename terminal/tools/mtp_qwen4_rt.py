@@ -1,4 +1,4 @@
-"""The published Qwen4-35B-A3B MTP sidecar as a Strata drafter runtime.
+"""The published Qwen4-35B-A3B MTP sidecar as a PolyStrata drafter runtime.
 
 The sidecar (`MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf`, 2.0 GB) is a 41-block qwen4exp file: `blk.40.*` (a full attention
 block with hyper-connections and a Q8_0 shared expert), `blk.40.nextn.*` (eh_proj / enorm / hnorm and the hc head),
@@ -11,9 +11,11 @@ the same computation written differently:
   attn_hyper_connection.*             <- hc_attn_* (down+inject fused in the sidecar)
   mlp_hyper_connection.*              <- hc_ffn_*
   self_attn.*                         <- attn_*
+  indexer.*                         <- indexer.* (the QSA selection's own projections and norms; an older
+                                       sidecar without them converts unchanged and the runtime keeps dense attention)
   mlp.shared_expert.*                 <- ffn_*_shexp
 
-Dense tensors are Q8_0 (or F32/1-D norms, BF16 for the hyper-connection projections), matching what
+Dense tensors are Q8_0 (or F32/1-D norms, BF16 for the hyper-connection and indexer projections), matching what
 mtp_rt.py writes. The routed experts are the sidecar's Q8_0 gate/up/down, sliced per expert into the native
 `[gate rows | up rows | down rows]` blob - the engine's native expert kernels take Q8_0 unchanged.
 
@@ -160,6 +162,27 @@ def convert(a: argparse.Namespace, work: Path, out: Path) -> int:
                      (BLOCK + "attn_k_norm.weight", "self_attn.k_norm.weight")):
         g = norm_values(src)
         o.add(dst, "f32", 1, g.size, f32(g))
+
+    # ---- the indexer: the QSA selection scores pooled keys with the drafter's OWN q/k projections, not the
+    # attention's.  All four travel together or not at all; without them the runtime keeps its dense attention.
+    idx_names = [BLOCK + "indexer." + s for s in ("q_proj.weight", "k_proj.weight", "q_norm.weight", "k_norm.weight")]
+    present = [nm for nm in idx_names if nm in T]
+    if present and len(present) != len(idx_names):
+        raise SystemExit(f"the sidecar has {len(present)} of the 4 indexer tensors, not all of them")
+    if present:
+        iq = mat(idx_names[0])                    # [idx_heads * idx_dim, n_embd]
+        ik = mat(idx_names[1])                    # [idx_dim, n_embd]
+        if iq.shape[1] != n or ik.shape[1] != n:
+            raise SystemExit(f"indexer projections are {iq.shape} / {ik.shape}, expected (..., {n})")
+        if ik.shape[0] == 0 or iq.shape[0] % ik.shape[0] != 0:
+            raise SystemExit(f"indexer q_proj has {iq.shape[0]} rows, not a multiple of the {ik.shape[0]}-wide key")
+        o.add("indexer.q_proj.weight", "bf16", iq.shape[0], iq.shape[1], bf16(iq))
+        o.add("indexer.k_proj.weight", "bf16", ik.shape[0], ik.shape[1], bf16(ik))
+        for src, dst in ((idx_names[2], "indexer.q_norm.weight"), (idx_names[3], "indexer.k_norm.weight")):
+            g = norm_values(src)
+            if g.size != ik.shape[0]:
+                raise SystemExit(f"{src} has {g.size} values, expected {ik.shape[0]} (the indexer key width)")
+            o.add(dst, "f32", 1, g.size, f32(g))
 
     # ---- the shared expert, its gate, and the router
     for src, dst in ((BLOCK + "ffn_gate_shexp.weight", "mlp.shared_expert.gate_proj.weight"),
