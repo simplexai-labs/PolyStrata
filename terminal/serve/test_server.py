@@ -5321,6 +5321,25 @@ class ThinkingBudget(unittest.TestCase):
         self.assertIn("answering: 10 of max 6400 tokens", lines[1])
         self.assertIn("thinking: 10 of max 6400 tokens", lines[2])
 
+    def test_the_prompt_progress_line_shows_the_read_rate(self):
+        """The 'reading the prompt' line shows tok/s like the thinking/answering lines; without the engine's
+        progress (no PP lines yet) it stays as it was, without a rate."""
+        st = {"phase": "reading the prompt", "generated": 0, "first_token": None,
+              "started": time.time() - 42, "prompt_tokens": 68143}
+        out = io.StringIO()
+        self.svc.engine.progress = (30720, 68143)
+        try:
+            with contextlib.redirect_stdout(out):
+                self.svc._progress(0, st=st)
+        finally:
+            self.svc.engine.progress = None
+        self.assertIn("reading the prompt: 30,720 of 68,143 tokens, 731.4 tok/s, 42 s so far", out.getvalue())
+        out2 = io.StringIO()
+        with contextlib.redirect_stdout(out2):
+            self.svc._progress(0, st=st)
+        self.assertIn("reading the prompt: 68,143 tokens, 42 s so far", out2.getvalue())
+        self.assertNotIn("tok/s", out2.getvalue())
+
     def test_a_budget_above_max_tokens_is_capped_to_leave_room_for_the_answer(self):
         """#984: max_tokens 300 and a budget of 5000 never fired: the reply ended while still thinking.  The thinking
         is closed at max_tokens less the answer's reserve (max 512 or a quarter, at most half), with one log line."""
