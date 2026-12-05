@@ -254,10 +254,15 @@ def main() -> int:
         work = Path(tmp)
         convert(a, work, out)
         sizes = {name: (work / name).stat().st_size for name in ARTIFACTS}
+        # Whether this runtime carries the drafter's indexer, read back from the manifest just written. A launcher
+        # cannot tell a pre-indexer runtime from a current one by the four artifact sizes: both are self-consistent.
+        indexer = any(line.startswith("indexer.")
+                      for line in (work / "dense.txt").read_text(encoding="utf-8").splitlines())
         (work / "complete.json").write_text(json.dumps({
             "schema": 1,
             "source": {"name": Path(a.gguf).name, "size": Path(a.gguf).stat().st_size},
             "artifacts": sizes,
+            "indexer": indexer,
         }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         for name in ARTIFACTS:
             (work / name).replace(out / name)

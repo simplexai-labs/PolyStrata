@@ -96,6 +96,9 @@ try:
     m = json.loads((rt / "complete.json").read_text(encoding="utf-8"))
     assert m["schema"] == 1
     assert m["source"]["name"] == src.name and m["source"]["size"] == src.stat().st_size
+    # A record without the indexer marker was written before the drafter's QSA selection existed. Its artifact sizes
+    # are self-consistent, so only the missing marker reveals it: reconvert instead of serving dense attention.
+    assert "indexer" in m
     for name in ("dense.bin", "dense.txt", "experts.bin", "experts.txt"):
         assert m["artifacts"][name] == (rt / name).stat().st_size
 except Exception:

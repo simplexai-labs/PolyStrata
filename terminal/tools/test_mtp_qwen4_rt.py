@@ -113,6 +113,7 @@ class AtomicPublicationTests(unittest.TestCase):
             self.assertEqual(complete["schema"], 1)
             self.assertEqual(complete["source"], {"name": src.name, "size": src.stat().st_size})
             self.assertEqual(complete["artifacts"], {name: (out / name).stat().st_size for name in ARTIFACTS})
+            self.assertIs(complete["indexer"], True)
             self.assertFalse(list(root.glob("rt.tmp-*")))
 
     def test_late_failure_preserves_artifacts_but_invalidates_completion(self):
@@ -181,6 +182,8 @@ class IndexerConversionTests(unittest.TestCase):
             entries = dense_entries(out)
             for name in self.EXPECTED:
                 self.assertNotIn(name, entries)
+            complete = json.loads((out / "complete.json").read_text(encoding="utf-8"))
+            self.assertIs(complete["indexer"], False)
 
 
 if __name__ == "__main__":

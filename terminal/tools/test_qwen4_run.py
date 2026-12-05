@@ -142,6 +142,7 @@ class LauncherTests(unittest.TestCase):
             "schema": 1,
             "source": {"name": Path(MTP).name, "size": (self.model / MTP).stat().st_size},
             "artifacts": sizes,
+            "indexer": True,
         }).encode())
 
     def prepare_all(self):
@@ -204,6 +205,28 @@ class LauncherTests(unittest.TestCase):
         result = self.run_script("--build-only")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("mtp_qwen4_rt.py", self.tool_log.read_text())
+
+    def test_mtp_runtime_from_before_the_indexer_is_rebuilt(self):
+        # A drafter converted before the indexer existed is byte-consistent with its own record, so the sizes cannot
+        # tell it apart. Without the marker the launcher must reconvert: serving it would silently keep the dense
+        # attention approximation instead of the drafter's QSA selection.
+        self.prepare_all()
+        rt = self.pack / "mtp-rt"
+        record = json.loads((rt / "complete.json").read_text(encoding="utf-8"))
+        del record["indexer"]
+        put(rt / "complete.json", json.dumps(record).encode())
+        executable(self.root / "build-q4lite/strata", "#!/usr/bin/env bash\nexit 0\n")
+        result = self.run_script("--build-only")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("mtp_qwen4_rt.py", self.tool_log.read_text())
+
+    def test_mtp_runtime_with_the_indexer_marker_is_reused(self):
+        self.prepare_all()
+        executable(self.root / "build-q4lite/strata", "#!/usr/bin/env bash\nexit 0\n")
+        result = self.run_script("--build-only")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        logged = self.tool_log.read_text() if self.tool_log.exists() else ""
+        self.assertNotIn("mtp_qwen4_rt.py", logged)
 
 
 if __name__ == "__main__":
