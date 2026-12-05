@@ -67,6 +67,19 @@ void Qwen4::begin_pass() {
 
 Qwen4::~Qwen4() {
     stop_ple_warmer();
+    try {
+        ple_drain_ahead();   // the reads' landing places go before the reader
+        if (ple_reader_) ple_prompt_drain(INT64_MAX);
+    } catch (...) {
+    }
+    if (ple_reader_ && ple_reader_->is_open()) {   // the n-gram reads, reported the way Flash Next reports its own
+        const auto s = ple_reader_->snapshot();
+        std::fprintf(stderr,
+                     "strata-poly: qwen4: PLE table: %llu rows asked, %llu from the row cache, %llu SSD reads of "
+                     "%llu bytes, collect waited %.1f ms\n",
+                     (unsigned long long) s.requests, (unsigned long long) s.cache_hits, (unsigned long long) s.reads,
+                     (unsigned long long) s.bytes, s.wait_us / 1000.0);
+    }
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     if (prev_b6_rows_ >= 0) kernels::native_mmvq_set_b6_rows(prev_b6_rows_);
 #endif
@@ -224,13 +237,16 @@ void Qwen4::load_geometry() {
             need(ple_vocab_sizes_[(size_t) i] > 0, "zero ple.head_vocab_sizes entry");
         }
 
-        // Keep the 11+ GB PLE table mmap'd on host; never upload to VRAM.
+        // The 11+ GB PLE table never goes to VRAM.  By default its rows come straight off the disk through the
+        // same Direct n-gram row reader the Flash Next engine uses for its own PLE: unbuffered reads, a ~100 MB
+        // row cache, a keep-alive for the SSD - a few tens of MB of host RAM for a 150M-row table instead of
+        // paging a full map.  --ple-mmap asks for the map; a reader that cannot open the file falls back to it.
         const TensorInfo* pt = gg_->find("per_layer_token_embd.weight");
         need(pt != nullptr && pt->shape.size() == 2 && (int) pt->shape[0] == ple_head_dim_,
              "missing or bad per_layer_token_embd.weight");
         ple_type_ = pt->type;
         ple_table_rows_ = pt->shape[1];
-        ple_table_ = gg_->data(*pt);
+        const uint8_t* table_bytes = gg_->data(*pt);
         const size_t payload = gg_->payload(*pt);
         need(ple_table_rows_ > 0 && payload % ple_table_rows_ == 0, "bad per_layer_token_embd payload");
         ple_row_bytes_ = payload / (size_t) ple_table_rows_;
@@ -242,6 +258,32 @@ void Qwen4::load_geometry() {
         for (int i = 0; i < ple_n_heads_; ++i)
             need(ple_offsets_[(size_t) i] + ple_vocab_sizes_[(size_t) i] <= ple_table_rows_,
                  "ple head offset + vocab_size exceeds per_layer_token_embd rows");
+#if !defined(STRATA_GPU_METAL)
+        // Metal keeps the map: its unified-memory path writes small gathers into ple_emb_'s host view with no
+        // copy at all, and there the map costs nothing extra.  Everywhere else the reader's own reads replace it.
+        if (opt_.ple_direct) {
+            const auto [file, off] = gg_->place(table_bytes);
+            if (file >= 0) {
+                ple_reader_ = std::make_unique<strata::ngram::PleReader>();
+                std::string err;
+                if (ple_reader_->open(gg_->paths()[(size_t) file], (uint64_t) off, ple_table_rows_, 256, 1u << 20,
+                                      err, true, (uint32_t) ple_row_bytes_)) {
+                    ple_reader_->set_keepalive(100.0, 60.0);   // the Flash Next serve's own defaults
+                    ple_direct_ = true;
+                    const char* ahead = std::getenv("STRATA_QWEN4_PLE_AHEAD");
+                    ple_ahead_ = !(ahead && ahead[0] == '0');
+                    if (ple_ahead_)
+                        ple_ahead_raw_.resize((size_t) kPleAhead * (size_t) ple_n_heads_ * ple_row_bytes_);
+                } else {
+                    std::fprintf(stderr, "strata-poly: qwen4: the direct PLE table reader would not open (%s); "
+                                         "mapping the table instead\n",
+                                 err.c_str());
+                    ple_reader_.reset();
+                }
+            }
+        }
+#endif
+        if (!ple_direct_) ple_table_ = table_bytes;
         has_ple_ = true;
     }
 
@@ -653,6 +695,9 @@ void Qwen4::alloc_caches() {
         for (auto& rg : ple_ring_) rg.fill(ple_eos_);
         ple_idx_.resize((size_t) rows_ * (size_t) ple_n_heads_);
         h_ple_emb_ = (float*) hmalloc((size_t) rows_ * (size_t) ple_dim_ * sizeof(float), "pinned PLE embeddings");
+        if (ple_direct_)
+            h_ple_raw_ = (uint8_t*) hmalloc((size_t) rows_ * (size_t) ple_n_heads_ * ple_row_bytes_,
+                                            "pinned PLE table rows");
         cudaStream_t pst = nullptr;
         ck(cudaStreamCreateWithFlags(&pst, cudaStreamNonBlocking), "ple_stream");
         ple_stream_ = pst;
@@ -1049,11 +1094,31 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
     float* direct_dst = nullptr;
 #endif
     float* emb_dst = direct_dst ? direct_dst : h_ple_emb_;
+    if (ple_direct_) {
+        // the whole step's rows at once: the reader dedupes them, sorts them by page and runs its reads on its
+        // io thread, and collect blocks only for the ones the disk still owes - the same issue/collect pair the
+        // Flash Next engine runs for its own n-gram PLE, over the same table layout
+        ple_drain_ahead();   // the rows read ahead are in the row cache now
+        if (!ple_pr_.empty() || ple_pr_next_ < ple_pr_pos0_ + (int64_t) ple_pr_tok_.size()) {   // a prompt's (read_begins())
+            ple_prompt_drain(pos_ + n);
+            const int64_t pr_end = ple_pr_pos0_ + (int64_t) ple_pr_tok_.size();
+            if (pos_ >= ple_pr_pos0_ && pos_ < pr_end) ple_prompt_issue(pos_ + n + kPleAheadToks);
+            if (ple_pr_.empty() && ple_pr_next_ >= pr_end) ple_pr_tok_.clear();   // the read's rows are all in
+        }
+        std::vector<uint32_t> asked((size_t) n * (size_t) ple_n_heads_);
+        for (size_t i = 0; i < asked.size(); ++i) asked[i] = (uint32_t) ple_idx_[i];
+        const strata::ngram::PleReader::Ticket tk = ple_reader_->issue(asked.data(), asked.size(), h_ple_raw_);
+        std::string err;
+        if (!ple_reader_->collect(tk, err))
+            throw std::runtime_error("qwen4: the direct PLE table read failed: " + err);
+    }
     auto dequant_tok = [&](int t) {
         const int64_t* idx = ple_idx_.data() + (size_t) t * (size_t) ple_n_heads_;
         float* dst = emb_dst + (size_t) t * (size_t) ple_dim_;
         for (int h = 0; h < ple_n_heads_; ++h) {
-            const uint8_t* src = ple_table_ + (size_t) idx[h] * ple_row_bytes_;
+            const uint8_t* src = ple_direct_
+                                     ? h_ple_raw_ + ((size_t) t * (size_t) ple_n_heads_ + (size_t) h) * ple_row_bytes_
+                                     : ple_table_ + (size_t) idx[h] * ple_row_bytes_;
             type_to_floats(ple_type_, src, dst + (size_t) h * (size_t) ple_head_dim_, ple_head_dim_);
         }
     };
@@ -1083,6 +1148,114 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
         ple_inflight_ = true;
         ple_wait_needed_ = false;
     }
+}
+
+void Qwen4::ple_read_ahead(int32_t token, int64_t pos) {
+    if (!ple_direct_ || !ple_ahead_ || rows_of_ || ple_ahead_raw_.empty()) return;
+    const int i = (int) (pos - pos_);
+    if (i == 0) {   // a new window: whatever the last round asked for has been taken or is not wanted
+        ple_drain_ahead();
+        ple_ahead_next_ = 0;
+    }
+    // the window's tokens in order, from its first: the rows of each need the two before it
+    if (i != ple_ahead_next_ || ple_ahead_n_ >= kPleAhead) return;
+    const int32_t cur = image_at(pos) ? ple_img_ : token;
+    ple_ahead_tok_[i] = cur;
+    ++ple_ahead_next_;
+    // prepare_ple()'s hash of a token, its earlier tokens from the window read ahead so far and then the ring
+    const auto& rg = ple_ring_[(size_t) bound_];
+    int64_t ctx[8];
+    ctx[0] = (int64_t) cur;
+    bool cut = false;
+    for (int s = 1; s < ple_ngram_; ++s) {
+        const int64_t pp = pos - s;
+        int32_t pt = -1;
+        if (pp >= pos_) pt = ple_ahead_tok_[(size_t) (pp - pos_)];
+        else if (pp >= 0) pt = rg[(size_t) (pp & (kPleRing - 1))];
+        pt = cut ? -1 : pt;
+        cut = cut || pt < 0 || pt == ple_eos_;
+        ctx[s] = cut ? (int64_t) ple_eos_ : (int64_t) pt;
+    }
+    uint32_t asked[64];
+    if (ple_n_heads_ > 64) return;
+    for (int ng = 2; ng <= ple_ngram_; ++ng) {
+        uint64_t mixed = (uint64_t) ctx[0] * ple_mult_[0];
+        for (int j = 1; j < ng; ++j) mixed ^= (uint64_t) ctx[j] * ple_mult_[(size_t) j];
+        const int base = (ng - 2) * ple_per_gram_;
+        for (int g = 0; g < ple_per_gram_; ++g) {
+            const int h = base + g;
+            asked[h] = (uint32_t) (mixed % ple_vocab_sizes_[(size_t) h] + ple_offsets_[(size_t) h]);
+        }
+    }
+    uint8_t* land = ple_ahead_raw_.data() + (size_t) ple_ahead_n_ * (size_t) ple_n_heads_ * ple_row_bytes_;
+    ple_ahead_tk_[ple_ahead_n_++] = ple_reader_->issue(asked, (size_t) ple_n_heads_, land);
+}
+
+// A prompt read's rows: read() hands over all its tokens before the first call, and the reader fetches them in
+// chunks while the first layers run; each call's prepare_ple() waits for the chunks it needs and finds the rows in the
+// row cache.  Only with the Direct reader and one sequence (read() has no co-reads then).
+
+void Qwen4::read_begins(const int32_t* tokens, int n) {
+    if (!ple_direct_ || !ple_ahead_ || !has_ple_ || !runs(ple_layer_) || n < 2) return;
+    ple_prompt_drain(INT64_MAX);
+    ple_pr_tok_.resize((size_t) n);
+    for (int t = 0; t < n; ++t) ple_pr_tok_[(size_t) t] = image_at(pos_ + t) ? ple_img_ : tokens[t];
+    ple_pr_pos0_ = ple_pr_next_ = pos_;
+    ple_prompt_issue(pos_ + std::min(n, kPleAheadToks));
+}
+
+void Qwen4::ple_prompt_issue(int64_t to) {
+    const int64_t end = std::min<int64_t>(to, ple_pr_pos0_ + (int64_t) ple_pr_tok_.size());
+    const auto& rg = ple_ring_[(size_t) bound_];
+    std::vector<uint32_t> asked;
+    while (ple_pr_next_ < end) {
+        const int64_t p0 = ple_pr_next_;
+        const int m = (int) std::min<int64_t>(kPleChunk, end - p0);
+        asked.resize((size_t) m * (size_t) ple_n_heads_);
+        for (int t = 0; t < m; ++t) {   // prepare_ple()'s hash, the earlier tokens from the read and then the ring
+            const int64_t p = p0 + t;
+            int64_t ctx[8];
+            ctx[0] = (int64_t) ple_pr_tok_[(size_t) (p - ple_pr_pos0_)];
+            bool cut = false;
+            for (int s = 1; s < ple_ngram_; ++s) {
+                const int64_t pp = p - s;
+                int32_t pt = -1;
+                if (pp >= ple_pr_pos0_) pt = ple_pr_tok_[(size_t) (pp - ple_pr_pos0_)];
+                else if (pp >= 0) pt = rg[(size_t) (pp & (kPleRing - 1))];
+                pt = cut ? -1 : pt;
+                cut = cut || pt < 0 || pt == ple_eos_;
+                ctx[s] = cut ? (int64_t) ple_eos_ : (int64_t) pt;
+            }
+            uint32_t* dst = asked.data() + (size_t) t * (size_t) ple_n_heads_;
+            for (int ng = 2; ng <= ple_ngram_; ++ng) {
+                uint64_t mixed = (uint64_t) ctx[0] * ple_mult_[0];
+                for (int j = 1; j < ng; ++j) mixed ^= (uint64_t) ctx[j] * ple_mult_[(size_t) j];
+                const int base = (ng - 2) * ple_per_gram_;
+                for (int g = 0; g < ple_per_gram_; ++g) {
+                    const int h = base + g;
+                    dst[h] = (uint32_t) (mixed % ple_vocab_sizes_[(size_t) h] + ple_offsets_[(size_t) h]);
+                }
+            }
+        }
+        PleChunk& c = ple_pr_.emplace_back();
+        c.p0 = p0;
+        c.raw.resize(asked.size() * ple_row_bytes_);
+        c.tk = ple_reader_->issue(asked.data(), asked.size(), c.raw.data());
+        ple_pr_next_ = p0 + m;
+    }
+}
+
+void Qwen4::ple_prompt_drain(int64_t end) {
+    std::string err;   // a failed read fails the reader: the call's own read reports it
+    size_t k = 0;
+    while (k < ple_pr_.size() && ple_pr_[k].p0 < end) (void) ple_reader_->collect(ple_pr_[k++].tk, err);
+    ple_pr_.erase(ple_pr_.begin(), ple_pr_.begin() + (ptrdiff_t) k);
+}
+
+void Qwen4::ple_drain_ahead() {
+    std::string err;   // a failed read fails the reader: the window's own read reports it
+    for (int k = 0; k < ple_ahead_n_; ++k) (void) ple_reader_->collect(ple_ahead_tk_[k], err);
+    ple_ahead_n_ = 0;
 }
 
 void Qwen4::ple(Block& B, int n) {
@@ -2676,6 +2849,7 @@ void Qwen4::draft_step(int32_t token, int i) {
     Layer& L = layers_[(size_t) n_layer_];
     Block& B = blocks_[(size_t) n_layer_];
     float* own = hn_ + hc_dim_;
+    ple_read_ahead(token, pos_ + i);   // the next window's rows of this token, read while the guesses are drafted
     draft_input_q4(&token, pos_ + i, i == 0 ? hn_ : own, 1, /*synced_metal=*/true);
     block_attend(pos_ + i, 1);
     gr_read_after_write(B.hc_ffn, r_, ao_, gr_inj_attn_, xn_, xq_, gr_inj_ffn_, 1);

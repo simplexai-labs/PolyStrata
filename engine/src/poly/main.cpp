@@ -2308,6 +2308,9 @@ void usage() {
                  "  --basinkv-alpha F      BasinKV Quest shrunk-box radius weight in [0, 1] (default -1 = auto:\n"
                  "                         0.25 for head_dim >= 256, 1.0 below)\n"
                  "  --basinkv-beta F       BasinKV SphereIndex subspace radius weight >= 0 (default 0.10)\n"
+                 "  --ple-mmap             read a qwen4exp PLE n-gram table from a full host map of its file; by default\n"
+                 "                         its rows come straight from disk through the same Direct n-gram row reader the\n"
+                 "                         Flash Next engine uses (unbuffered reads, a ~100 MB row cache, SSD keep-alive)\n"
                  "  --kv fmt               the K and V attention caches' format, opt-in: fp16 (default,\n"
                  "                         unchanged); q8_0 (ggml Q8_0 blocks: half the KV VRAM, slightly\n"
                  "                         different answers; qwen35moe's, kolibri1's, Flint's and Inkling 2's,\n"
@@ -2545,6 +2548,7 @@ int main(int argc, char** argv) {
             }
             o.basinkv_beta = x;
         }
+        else if (a == "--ple-mmap") o.ple_direct = false;
         else if (a == "--kv") {
             const std::string fmt = val();
             if (fmt == "fp16") o.kv_format = KvFmt::kFp16;

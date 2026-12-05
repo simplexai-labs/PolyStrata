@@ -51,7 +51,10 @@ Useful options:
 All downloads come from [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) pinned to commit
 `742bc191ff171a5678cc369d5d82436612426e23` and checked by SHA-256. Each tier is a 2-shard GGUF: shard 1 holds the trunk
 and embedded MTP weights, and shard 2 holds the PLE n-gram table (shared by hardlink across tiers that use the same PLE
-table). `strata-poly` opens shard 1 via `--model` and maps shard 2 automatically.
+table). `strata-poly` opens shard 1 via `--model` and reaches shard 2's table row by row straight from disk: the same
+Direct n-gram row reader the Flash Next engine uses for its own PLE (unbuffered reads, a ~100 MB row cache, an SSD
+keep-alive), so the table is not mapped and its bytes stay out of RAM; `--ple-mmap` asks for the full host map instead,
+and Apple Silicon keeps the map there anyway (its gathers need no copy at all).
 
 | Size | Download (GB) | Routed experts (GB) | Dense weights (GB) | PLE table (GB) | Estimated RAM floor (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
