@@ -245,6 +245,14 @@ public:
     }
     /// The cells the draft layer attends to (0 = every cell), as load() settled it.
     int64_t window() const { return window_; }
+    /// MTP QSA: the sidecar's indexer is loaded and its selection replaces the dense window.
+    bool indexer_enabled() const { return indexer_; }
+    /// The drafter's per-row step record (pos, n_kv, n_bid, width), as the host upload fills it.
+    /// With the indexer the selection returns `qsa_selection_width(n_kv)` cells, so the width must be
+    /// the selection's own: `qsa_block_topk` takes `n_kv <= width` as "select everything" and writes
+    /// n_kv ids, which overruns the cap-sized ids buffer once the context passes the selection width.
+    /// The dense/window path keeps n_kv here and `window_ids` overwrites it with the window's count.
+    static void fill_step(int32_t* out, int64_t cell, const strata::kernels::QsaShapes& s, bool indexer);
     /// KVA: call before load().  The draft layer's attention then reads its cell range through a floor, which stays 0
     /// (the plain window, cell for cell) until set_cell_floor() raises it.  Off (the default): the code is 0.2.6's.
     void enable_cell_floor(bool on) { floor_on_ = on; }
@@ -417,6 +425,19 @@ private:
     float* head_logits_ = nullptr;
     float* dummy_inj_ = nullptr;
     int64_t cap_ = 0, attn_scratch_floats_ = 0;
+
+    // MTP QSA: the sidecar's own indexer (blk.40.indexer.*) replaces the dense window approximation. With it the
+    // drafter's K/V is planned like a trunk layer's (no ring, a full indexer pool) and its attention reads the
+    // blocks the indexer selects instead of the last `window` cells. STRATA_MTP_INDEXER=0 keeps the approximation.
+    bool indexer_ = false;
+    const uint16_t* w_idxq_ = nullptr;   ///< indexer.q_proj.weight, BF16
+    const uint16_t* w_idxk_ = nullptr;   ///< indexer.k_proj.weight, BF16
+    const float* w_iqn_ = nullptr;       ///< indexer.q_norm.weight, F32
+    const float* w_ikn_ = nullptr;       ///< indexer.k_norm.weight, F32
+    float* idx_raw_ = nullptr;           ///< (T, idx_key_dim) the raw indexer key, before its norm and pooling
+    float* q_idx_ = nullptr;             ///< (T, idx_q_heads * idx_key_dim)
+    float* cell_scores_ = nullptr;       ///< (T, max_cells) block scores, sized as the trunk's QsaBuffers
+    int64_t max_blocks_ = 0;
 
     // STRATA_BATCH_MTP_FUSED=1: lazily allocated only on first draft_slots() call (0 B when off)
     bool bm_ready_ = false;

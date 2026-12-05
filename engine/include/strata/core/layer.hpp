@@ -255,6 +255,10 @@ struct QsaState {
     float* idx_pooled_allocation = nullptr;
     size_t idx_pooled_allocation_bytes = 0;
     int32_t* idx_block_pos = nullptr;
+    /// The drafter's indexer (MTP QSA): its tail/dead/pooled/block_pos are one contiguous arena block and a
+    /// conversation snapshot carries the whole block in its pooled part. A trunk layer leaves this false - its
+    /// tail/dead/block_pos ride in the turn checkpoint and only the pooled rows are in the K/V image.
+    bool idx_block_snapshot = false;
 
     float* cos_tab = nullptr;        ///< (max_cells, n_rot/2), built on the HOST in float64
     bool owns_rope = false;          ///< built the table above (not borrowed with share_rope): it releases it

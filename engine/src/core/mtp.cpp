@@ -22,6 +22,8 @@
 #include "strata/kernels/native_moe.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/kernels/native_qsa.hpp"
+#include "strata/kernels/native_qsa_indexer.hpp"
+#include "strata/kernels/qsa_select.hpp"
 #include "strata/kernels/native_rope.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/qsa.hpp"
@@ -508,13 +510,36 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
                          (double) packed_bytes / 1048576.0);
     }
 
+    // ---- the indexer: the sidecar's blk.40.indexer.* (all four tensors, or none of them)
+    w_idxq_ = bf16("indexer.q_proj.weight");
+    w_idxk_ = bf16("indexer.k_proj.weight");
+    w_iqn_ = f32("indexer.q_norm.weight");
+    w_ikn_ = f32("indexer.k_norm.weight");
+    const bool have_indexer = w_idxq_ != nullptr && w_idxk_ != nullptr && w_iqn_ != nullptr && w_ikn_ != nullptr;
+    const bool indexer_off = [] { const char* v = std::getenv("STRATA_MTP_INDEXER"); return v != nullptr && v[0] == '0'; }();
+    indexer_ = have_indexer && !indexer_off;
+    if (have_indexer && indexer_off)
+        std::fprintf(stderr, "strata mtp: STRATA_MTP_INDEXER=0, the draft layer keeps its dense window attention\n");
+    if (indexer_) {
+        if (g.idx_q_heads <= 0 || g.idx_key_dim <= 0 || g.idx_block <= 0) {
+            err = "mtp: the indexer weights need an indexer geometry"; return false;
+        }
+        std::fprintf(stderr, "strata mtp: the draft layer's indexer (%lld heads x %lld, block %lld, top-k %lld): "
+                             "selection over every block, no attention window\n",
+                     (long long) g.idx_q_heads, (long long) g.idx_key_dim, (long long) g.idx_block,
+                     (long long) g.idx_top_k);
+    }
+
     // ---- the layer's own K/V (dense attention: no indexer state is read)
     const strata::kernels::QsaShapes s = shapes_of(g);
     const int64_t max_cells = ss.qsa_states[ss.qsa_primary()].max_cells;
     // KV streaming: the drafter only reads its last `window` cells, so with streaming on its K/V is a ring of the
     // window (plus the cells a round writes ahead of its queries) over a host copy, refilled on a resume. The host copy
     // is pinned after the expert arena has pinned what it could: if it does not fit, the K/V stays whole in VRAM.
-    int64_t ring = (window > 0 && window < max_cells) ? window + 4 * (int64_t) max_t + 64 : 0;
+    // With an indexer the selection names blocks anywhere in the sequence, which a ring of the last `window` cells
+    // cannot serve: the drafter is planned like a trunk layer instead (ring 0 -> a resident window over the full host
+    // copy, and a full indexer pool). Its host copy is the same full-context one the ring already kept.
+    int64_t ring = (!indexer_ && window > 0 && window < max_cells) ? window + 4 * (int64_t) max_t + 64 : 0;
     // K8V4 never applies to the drafter: its own attention paths (below, and verify.cpp) handle whole formats
     // only, whatever ring shape it takes (0, a window, or the -1 fully-resident fallback).
     const bool kv_hybrid_was = qsa_kv_hybrid();
@@ -536,14 +561,20 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     }
     qsa_set_kv_int8(kv_int8_was);
     qsa_set_kv_hybrid(kv_hybrid_was);
+    // The drafter has no turn checkpoint: its indexer block rides with its K/V in a conversation snapshot.
+    st_.idx_block_snapshot = indexer_;
     qsa_state_zero(st_, g, nullptr);
     cudaDeviceSynchronize();
     vram_ += sb;
 
     // ---- buffers
-    window_ = (window > 0 && window < max_cells) ? window : 0;
+    window_ = (!indexer_ && window > 0 && window < max_cells) ? window : 0;
     if (floor_on_ && !mapped(64, (void**) &h_floor_, (void**) &m_floor_)) { err = "mtp: the window floor does not fit"; return false; }
-    cap_ = (((window_ > 0 ? window_ : max_cells) + 63) / 64) * 64;
+    // With an indexer the attention reads the SELECTED cells, so the capacity is the selection width (a constant,
+    // as the trunk's), not the context: `ident_` holds the selected ids and the scratch is sized for them.
+    cap_ = indexer_ ? strata::kernels::qsa_selection_width(strata::kernels::kTopkMaxCells, s)
+                    : (((window_ > 0 ? window_ : max_cells) + 63) / 64) * 64;
+    max_blocks_ = (max_cells / s.idx_block) + 2;
     attn_scratch_floats_ = (int64_t) strata::kernels::qsa_decode_attn_scratch_floats(cap_, s);
     const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, HC = (uint64_t) g.hc, K = (uint64_t) ss.k;
     const uint64_t NH = (uint64_t) g.n_head, HD = (uint64_t) g.head_dim, NKV = (uint64_t) g.n_head_kv;
@@ -590,6 +621,11 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
                             : strata::kernels::moe_hit_grouped_scratch_bytes((int64_t) (T * K), g.n_embd, g.n_ff));
         sh_scratch_ = (float*) b.take<uint8_t>(strata::kernels::shared_expert_scratch_bytes(g.n_ff));
         x_bf16_ = b.take<uint16_t>(N);
+        if (indexer_) {
+            idx_raw_ = b.take<float>(T * (uint64_t) g.idx_key_dim);
+            q_idx_ = b.take<float>(T * (uint64_t) g.idx_q_heads * (uint64_t) g.idx_key_dim);
+            cell_scores_ = b.take<float>(T * (uint64_t) max_cells);
+        }
         out_ids_ = b.take<int32_t>(T + 4);
         probs_ = b.take<float>(T + 4);
         arg_scratch_ = b.take<uint8_t>(strata::kernels::argmax_rows_scratch_bytes((int) T));
@@ -1290,12 +1326,37 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
                     kv_append_step(st_.k_pool, st_.v_pool, st_.page_table, step + t * 4, kcur_ + t * NKV * HD,
                                    vcur_ + t * NKV * HD, s, cs, &st_.host);
             }
+        if (indexer_) {
+            // The indexer's raw key, from the same mixed input the attention reads, then its norm/pool/rotate on
+            // each block completion - the trunk's step 5, over the T rows of this front pass in one launch.
+            bf16_gemv_fp32_mmvf_multi(mixed_, N, w_idxk_, idx_raw_, g.idx_key_dim, (int) N, (int) g.idx_key_dim, T, cs);
+            const QsaIndexerBuffers ib{st_.idx_tail, st_.idx_dead, st_.idx_pooled, st_.idx_block_pos};
+            native_qsa_indexer_append_steps(idx_raw_, step, 4, T, 0, w_ikn_, EPS, ib, s, st_.max_cells,
+                                            rope_scaling(), cs);
+        }
         g_mp.stamp(4, cs);
     } catch (const std::exception& e) {
         err = std::string("mtp: ") + e.what();
         return false;
     }
     return true;
+}
+
+void MtpDrafter::fill_step(int32_t* out, int64_t cell, const strata::kernels::QsaShapes& s, bool indexer) {
+    using namespace strata::kernels;
+    if (indexer) {
+        // The selection returns qsa_selection_width(n_kv) cells, so the width is the selection's own.
+        // qsa_step_fill is the one writer of all four (qsa.hpp): filling them by hand is how the width
+        // came to be n_kv here, which sends qsa_block_topk down its "select everything" branch and
+        // writes n_kv ids into a cap-sized buffer.
+        qsa_step_fill(out, cell, s);
+        return;
+    }
+    // The dense/window path: n_kv, which window_ids / window_ids_floor overwrite with the window's count.
+    out[kStepPos] = (int32_t) cell;
+    out[kStepNKv] = (int32_t) (cell + 1);
+    out[kStepNBid] = (int32_t) ((cell + 1) / s.idx_block);
+    out[kStepWidth] = (int32_t) (cell + 1);
 }
 
 void MtpDrafter::norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs) {
@@ -1340,7 +1401,25 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         if (st_.kv_rot) fwht256_inplace_cuda(qcur_, (int64_t) T * NH, cs);
         g_mp.stamp(5, cs);
         const QsaAttnPools pools = qsa_attn_pools(st_);
-        if (floor_on_ && m_floor_ != nullptr)   // KVA: the window (or every cell) from the first real draft cell on
+        if (indexer_) {
+            // MTP QSA: the indexer's query, then score / select / resolve / attend over the selected cells -
+            // the trunk's steps 7-8, replacing the dense window. `ident_` holds the selected ids.
+            bf16_gemv_fp32_mmvf_multi(mixed_, N, w_idxq_, q_idx_, (int64_t) g.idx_q_heads * g.idx_key_dim,
+                                      (int) N, (int) (g.idx_q_heads * g.idx_key_dim), T, cs);
+            native_qsa_rms_norm_weighted(q_idx_, w_iqn_, q_idx_, (int) g.idx_key_dim, (int) (T * g.idx_q_heads), EPS, cs);
+            for (int t = 0; t < T; ++t) {   // one position per token, shared by its indexer heads
+                float* q = q_idx_ + (size_t) t * g.idx_q_heads * g.idx_key_dim;
+                if (native_rope_enabled())
+                    native_rope_apply(q, q, (int) g.idx_q_heads, (int) g.idx_key_dim, (int) s.n_rot, rope_scaling(),
+                                      pos + t * NH, cs);
+                else
+                    rope_neox_apply(q, q, (int) g.idx_q_heads, (int) g.idx_key_dim, (int) s.n_rot, st_.cos_tab,
+                                    st_.sin_tab, pos + t * NH, cs);
+            }
+            qsa_block_scores(st_.idx_pooled, st_.idx_dead, q_idx_, step, T, max_blocks_, s, cell_scores_, cs);
+            qsa_block_topk(cell_scores_, step, T, max_blocks_, cap_, s, ident_, cs);
+            qsa_kv_resolve(st_, g, ident_, step, T, cap_, cs);
+        } else if (floor_on_ && m_floor_ != nullptr)   // KVA: the window (or every cell) from the first real draft cell on
             window_ids_floor(const_cast<int32_t*>(step), T, window_ > 0 ? (int) window_ : 0x7fffffff, ident_, cap_, m_floor_, cs);
         else if (window_ > 0) window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
         // STRATA_QSA_SPLIT_ATTN=1: the draft layer's attention over its window, split the same way
@@ -1765,10 +1844,7 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
         for (int64_t i = 0; i < n; ++i) {
             const int64_t cell = cell0 + i;
             tk[i] = next_tokens[i];
-            stp[i * 4 + 0] = (int32_t) cell;
-            stp[i * 4 + 1] = (int32_t) (cell + 1);
-            stp[i * 4 + 2] = (int32_t) ((cell + 1) / 4);
-            stp[i * 4 + 3] = (int32_t) (cell + 1);
+            fill_step(stp + i * 4, cell, shapes_of(*g_), indexer_);
             for (int64_t h = 0; h < NHp; ++h) ps[i * NHp + h] = (int32_t) cell;
         }
         if (pf_ring_.h2d(pf_dev_, rec.data(), rec.size() * sizeof(int32_t), cs_) != cudaSuccess) {
@@ -1811,10 +1887,7 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
         for (int t = 0; t < T; ++t) {
             const int64_t cell = cell0 + c + t;
             h_tok_[t] = next_tokens[c + t];
-            h_step_[t * 4 + 0] = (int32_t) cell;
-            h_step_[t * 4 + 1] = (int32_t) (cell + 1);
-            h_step_[t * 4 + 2] = (int32_t) ((cell + 1) / 4);
-            h_step_[t * 4 + 3] = (int32_t) (cell + 1);
+            fill_step(h_step_ + t * 4, cell, shapes_of(*g_), indexer_);
             for (int64_t h = 0; h < g_->n_head; ++h) h_pos_[t * g_->n_head + h] = (int32_t) cell;
         }
         if (cudaMemcpyAsync(Rin_, R_rows + (size_t) c * HCN, (size_t) T * HCN * sizeof(float), cudaMemcpyDeviceToDevice,
@@ -1897,10 +1970,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
     const Clock::time_point t0 = Clock::now();
     const int64_t NH = g_->n_head;
     auto put = [&](int row, int64_t cell) {
-        h_step_[row * 4 + 0] = (int32_t) cell;
-        h_step_[row * 4 + 1] = (int32_t) (cell + 1);
-        h_step_[row * 4 + 2] = (int32_t) ((cell + 1) / 4);
-        h_step_[row * 4 + 3] = (int32_t) (cell + 1);
+        fill_step(h_step_ + row * 4, cell, shapes_of(*g_), indexer_);
         for (int64_t h = 0; h < NH; ++h) h_pos_[row * NH + h] = (int32_t) cell;
     };
     for (int t = 0; t < T; ++t) {
@@ -2124,10 +2194,7 @@ bool MtpDrafter::chain_launch(int T, const int32_t* tokens, int64_t p, int a, co
     const Clock::time_point t0 = Clock::now();
     const int64_t NH = g_->n_head;
     auto put = [&](int row, int64_t cell) {
-        h_step_[row * 4 + 0] = (int32_t) cell;
-        h_step_[row * 4 + 1] = (int32_t) (cell + 1);
-        h_step_[row * 4 + 2] = (int32_t) ((cell + 1) / 4);
-        h_step_[row * 4 + 3] = (int32_t) (cell + 1);
+        fill_step(h_step_ + row * 4, cell, shapes_of(*g_), indexer_);
         for (int64_t h = 0; h < NH; ++h) h_pos_[row * NH + h] = (int32_t) cell;
     };
     for (int t = 0; t < T; ++t) {
@@ -2257,6 +2324,11 @@ bool MtpDrafter::can_draft_slots(const BatchSlotDraft* items, int n_items) const
         for (int j = 0; j < i; ++j)
             if (items[j].slot == sl) return false;
         if (sl->device_ != device_ || sl->window_ != window_ || sl->cap_ != cap_ || sl->g_ != g_) return false;
+        // The batch pass scores every slot with this drafter's max_blocks_, which is max_cells/idx_block+2.
+        // cap_ does not imply it: with the indexer on, cap_ is the selection width (geometry only).  A slot
+        // with fewer cells would be read past its own idx_pooled, so decline and draft it on its own.
+        if (sl->indexer_ != indexer_) return false;
+        if (indexer_ && sl->st_.max_cells != st_.max_cells) return false;
         if (sl->max_t_ < 2 || std::min(sl->max_t_ - 1, sl->max_drafts_) != 1) return false;
         if (sl->coupled_active_ || sl->cell_floor_enabled() || sl->chain_live_ || sl->experts_lent_) return false;
         if (sl->rr_res_ != nullptr) return false;
@@ -2435,6 +2507,15 @@ bool MtpDrafter::record_front_slots(int T, const int32_t* tok_d, const int32_t* 
                 kv_append_step(st.k_pool, st.v_pool, st.page_table, step_d + t * 4, kcur_ + (size_t) t * NKV * HD,
                                vcur_ + (size_t) t * NKV * HD, s, cs, &st.host);
         }
+        if (indexer_) {   // each row's raw indexer key into its own slot's pool
+            bf16_gemv_fp32_mmvf_multi(mixed_, N, w_idxk_, idx_raw_, g.idx_key_dim, (int) N, (int) g.idx_key_dim, T, cs);
+            for (int t = 0; t < T; ++t) {
+                QsaState& st = *states[t];
+                const QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_block_pos};
+                native_qsa_indexer_append(idx_raw_ + (size_t) t * g.idx_key_dim, step_d + t * 4, 0, w_ikn_, EPS, ib, s,
+                                          st.max_cells, rope_scaling(), cs);
+            }
+        }
     } catch (const std::exception& e) {
         err = std::string("mtp batch front: ") + e.what();
         return false;
@@ -2478,8 +2559,37 @@ bool MtpDrafter::record_rest_slots(int T, int32_t* step_d, const int32_t* pos_d,
         }
         if (st_.kv_rot) fwht256_inplace_cuda(qcur_, (int64_t) T * NH, cs);
 
-        // ---- per-slot dense attention (dual-track: fused qsa_decode_attn_slots when available, else sequential per-row on attn_scratch_)
-        if (window_ > 0) window_ids(step_d, T, (int) window_, ident_, cap_, cs);
+        // ---- per-slot attention (dual-track: fused qsa_decode_attn_slots when available, else sequential per-row on attn_scratch_)
+        if (indexer_) {
+            // MTP QSA per slot: each slot scores its OWN indexer keys and resolves its own residency.
+            bf16_gemv_fp32_mmvf_multi(mixed_, N, w_idxq_, q_idx_, (int64_t) g.idx_q_heads * g.idx_key_dim,
+                                      (int) N, (int) (g.idx_q_heads * g.idx_key_dim), T, cs);
+            native_qsa_rms_norm_weighted(q_idx_, w_iqn_, q_idx_, (int) g.idx_key_dim, (int) (T * g.idx_q_heads), EPS, cs);
+            for (int t = 0; t < T; ++t) {
+                float* q = q_idx_ + (size_t) t * g.idx_q_heads * g.idx_key_dim;
+                if (native_rope_enabled())
+                    native_rope_apply(q, q, (int) g.idx_q_heads, (int) g.idx_key_dim, (int) s.n_rot, rope_scaling(),
+                                      pos_d + t * NH, cs);
+                else
+                    rope_neox_apply(q, q, (int) g.idx_q_heads, (int) g.idx_key_dim, (int) s.n_rot, states[t]->cos_tab,
+                                    states[t]->sin_tab, pos_d + t * NH, cs);
+            }
+            const float* pooled[8];
+            const float* dead[8];
+            bool scored = T <= 8;
+            if (scored) {
+                for (int t = 0; t < T; ++t) { pooled[t] = states[t]->idx_pooled; dead[t] = states[t]->idx_dead; }
+                scored = qsa_block_scores_slots(pooled, dead, q_idx_, step_d, T, max_blocks_, s, cell_scores_, cs);
+            }
+            if (!scored)
+                for (int t = 0; t < T; ++t)
+                    qsa_block_scores(states[t]->idx_pooled, states[t]->idx_dead,
+                                     q_idx_ + (size_t) t * g.idx_q_heads * g.idx_key_dim, step_d + t * 4, 1,
+                                     max_blocks_, s, cell_scores_ + (size_t) t * max_blocks_, cs);
+            qsa_block_topk(cell_scores_, step_d, T, max_blocks_, cap_, s, ident_, cs);
+            for (int t = 0; t < T; ++t)
+                qsa_kv_resolve(*states[t], g, ident_ + (size_t) t * (size_t) cap_, step_d + t * 4, 1, cap_, cs);
+        } else if (window_ > 0) window_ids(step_d, T, (int) window_, ident_, cap_, cs);
         QsaAttnSlotPools sp{};
         for (int t = 0; t < T; ++t) sp.p[t] = qsa_attn_pools(*states[t]);
         static const bool split_attn = [] {
@@ -2755,10 +2865,7 @@ bool MtpDrafter::draft_slots(const BatchSlotDraft* items, int n_items, std::stri
     const int64_t HCN = g_->hc * g_->n_embd;
     const int M = bm_max_t_;
     auto put_step = [&](int row, int64_t cell) {
-        h_bm_step_[row * 4 + 0] = (int32_t) cell;
-        h_bm_step_[row * 4 + 1] = (int32_t) (cell + 1);
-        h_bm_step_[row * 4 + 2] = (int32_t) ((cell + 1) / 4);
-        h_bm_step_[row * 4 + 3] = (int32_t) (cell + 1);
+        fill_step(h_bm_step_ + row * 4, cell, shapes_of(*g_), indexer_);
         for (int64_t h = 0; h < NH; ++h) h_bm_pos_[row * NH + h] = (int32_t) cell;
     };
 

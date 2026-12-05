@@ -37,6 +37,22 @@ bool valid_extent(const QsaState& st, int64_t upto, std::string& error) {
     return true;
 }
 
+// The drafter's indexer block: qsa_state_init takes tail, dead, pooled and block_pos in that order and every
+// size but the last is a multiple of the cursor's 16, so the four are contiguous. The span is measured, not
+// assumed: a state whose buffers came from anywhere else fails closed instead of copying the wrong bytes.
+size_t indexer_block_bytes(const QsaState& st, const ModelGeometry& g) {
+    if (!st.idx_block_snapshot || !st.idx_tail || !st.idx_dead || !st.idx_pooled || !st.idx_block_pos) return 0;
+    const auto s = strata::kernels::qsa_real_shapes();
+    const uint8_t* begin = reinterpret_cast<const uint8_t*>(st.idx_tail);
+    const uint8_t* end = reinterpret_cast<const uint8_t*>(st.idx_block_pos + 1);
+    if (end <= begin) return 0;
+    const size_t want = (size_t) (s.idx_block - 1) * g.idx_key_dim * sizeof(float) +
+                        (size_t) g.idx_key_dim * sizeof(float) +
+                        (size_t) st.idx_pooled_rows * g.idx_key_dim * sizeof(float) + sizeof(int32_t);
+    const size_t span = (size_t) (end - begin);
+    return span == want ? span : 0;
+}
+
 bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index, Layout& l, std::string& error) {
     if (!valid_extent(st, upto, error)) return false;
     if (st.kv_hybrid && (st.kv_mode == 2 || st.kv_q4 || st.kv_int8)) {   // a streamed one reads its host copy
@@ -55,7 +71,17 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
                               : (size_t) g.head_dim * (int8_keys ? 1 : 2);
     // Include the moving spare row, not only completed blocks. The checkpoint
     // restore reconstructs that row when rewinding to an earlier prefix.
-    const int64_t pooled = index && upto > 0 ? upto / s.idx_block + 1 : 0;
+    int64_t pooled = index && upto > 0 ? upto / s.idx_block + 1 : 0;
+    // A drafter with an indexer keeps no turn checkpoint: its whole indexer block rides with its K/V, at every
+    // extent (a borrowed prefix included - the rows past it are never read, selection being bounded by n_kv).
+    const size_t block = st.idx_block_snapshot ? indexer_block_bytes(st, g) : 0;
+    if (st.idx_block_snapshot) {
+        if (!block) {
+            error = "conversation snapshot: the drafter's indexer block is not contiguous";
+            return false;
+        }
+        pooled = st.idx_pooled_rows;
+    }
     // Format 3 identifies snapshot K8V4 only; never pass it to the block movers.  Rotated INT8 K/V (#293,
     // STRATA_KV_ROT=1) is another format too (+16): its bytes mean nothing to a state that does not rotate, so a
     // snapshot or prompt checkpoint taken with the rotation never restores into one without it, nor the reverse.
@@ -66,10 +92,11 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
     if (!product(l.data, {(uint64_t) cells, (uint64_t) g.n_head_kv, per}) ||
         !product(l.scales, {(uint64_t) cells, (uint64_t) g.n_head_kv,
                            int8_keys && !st.kv_q4 ? (uint64_t) (g.head_dim / 64) * 2 : 0}) ||
-        !product(l.pooled, {(uint64_t) pooled, (uint64_t) g.idx_key_dim, sizeof(float)})) {
+        (!block && !product(l.pooled, {(uint64_t) pooled, (uint64_t) g.idx_key_dim, sizeof(float)}))) {
         error = "conversation snapshot: K/V byte count overflow";
         return false;
     }
+    if (block) l.pooled = block;
     l.value_data = l.data;
     l.value_scales = l.scales;
     if (st.kv_hybrid) {
@@ -85,22 +112,25 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
 
 std::array<void*, 5> pools(const QsaState& st, bool resident = false) {
     const bool host = st.kv_mode != 0 && !resident;
+    // part 4: the trunk's pooled rows, or the drafter's whole indexer block (its tail is the block's first byte)
+    void* index = st.idx_block_snapshot ? static_cast<void*>(st.idx_tail) : static_cast<void*>(st.idx_pooled);
     if (st.kv_hybrid)
         return {host ? st.host.k_q : st.k_q, host ? st.host.v_q4 : st.v_q4, host ? st.host.k_scale : st.k_scale,
-                nullptr, st.idx_pooled};
+                nullptr, index};
     if (st.kv_q4)
-        return {host ? st.host.k_q4 : st.k_q4, host ? st.host.v_q4 : st.v_q4, nullptr, nullptr, st.idx_pooled};
+        return {host ? st.host.k_q4 : st.k_q4, host ? st.host.v_q4 : st.v_q4, nullptr, nullptr, index};
     if (st.kv_int8)
         return {host ? st.host.k_q : st.k_q, host ? st.host.v_q : st.v_q,
-                host ? st.host.k_scale : st.k_scale, host ? st.host.v_scale : st.v_scale, st.idx_pooled};
-    return {host ? st.host.k_pool : st.k_pool, host ? st.host.v_pool : st.v_pool, nullptr, nullptr, st.idx_pooled};
+                host ? st.host.k_scale : st.k_scale, host ? st.host.v_scale : st.v_scale, index};
+    return {host ? st.host.k_pool : st.k_pool, host ? st.host.v_pool : st.v_pool, nullptr, nullptr, index};
 }
 
 bool valid(const QsaState& st, const Layout& l, int64_t upto, std::string& error) {
     if (upto < 0 || upto > st.max_cells || st.n_pages < 0 || l.cells / l.page_size > st.n_pages ||
         st.kv_mode < 0 || st.kv_mode > 2 || st.n_slots <= 0 ||
         (st.kv_mode == 0 && st.n_slots < st.n_pages) ||
-        l.pooled_rows > st.idx_pooled_rows || (st.kv_mode != 0 && !st.host.present())) {
+        l.pooled_rows > st.idx_pooled_rows || (st.kv_mode != 0 && !st.host.present()) ||
+        (st.idx_block_snapshot && (!st.idx_tail || !st.idx_dead || !st.idx_pooled || !st.idx_block_pos))) {
         error = "conversation snapshot: invalid K/V extent or missing authoritative host pool";
         return false;
     }
@@ -699,6 +729,23 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
     return refresh_residency(st, g, upto, error);
 }
 
+// A borrowed prefix ends inside an indexer block. The completed rows below it are the donor's; the block being
+// filled is not, and the raw tail the image carries belonged to the donor's LAST block. Reset it the way a turn
+// checkpoint restore does - the spare row takes the constant dead key - and clear the tail. At most idx_block-1
+// cells of that one pooled key are then rebuilt from the resumed position; every row past the prefix is unread,
+// selection being bounded by n_kv. The trunk is exact here because a checkpoint at the borrowed length exists.
+bool reset_indexer_prefix(const QsaState& st, const ModelGeometry& g, int64_t upto, std::string& error) {
+    if (!st.idx_block_snapshot) return true;
+    const auto s = strata::kernels::qsa_real_shapes();
+    const size_t tail = (size_t) (s.idx_block - 1) * g.idx_key_dim * sizeof(float);
+    if (cudaMemset(st.idx_tail, 0, tail) != cudaSuccess) {
+        error = "conversation snapshot: indexer tail reset failed";
+        return false;
+    }
+    float* spare = st.idx_pooled + (size_t) (upto / s.idx_block) * g.idx_key_dim;
+    return transfer(spare, st.idx_dead, (size_t) g.idx_key_dim * sizeof(float), error);
+}
+
 bool conversation_kv_restore_prefix(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
                                     int64_t captured, int64_t upto, bool index, std::string& error) {
     const VramKvSlot* slot = vram_kv_find(image.dev_tag);   // (STRATA_PARK_VRAM_MIB, as in conversation_kv_restore)
@@ -715,13 +762,16 @@ bool conversation_kv_restore_prefix(const ConversationKv& image, const QsaState&
     for (size_t i = 0; i < src.size(); ++i)
         if (sizes[i] > src[i]->size()) { error = "conversation snapshot: prefix beyond the K/V payload"; return false; }
     const auto dst = pools(st);
+    auto finish = [&] {
+        return reset_indexer_prefix(st, g, upto, error) && refresh_residency(st, g, upto, error);
+    };
     // STRATA_PARK_VRAM_MIB: the prefix is the leading bytes of each part in the slot too
     std::array<size_t,5> off{};
     if (slot != nullptr && !vram_kv_locate(*slot, image.dev_tag, sizes, off)) { slot = nullptr; conversation_park_join(); }
     if (slot != nullptr) {
         for (size_t i = 0; i < src.size(); ++i)
             if (!transfer(dst[i], static_cast<const uint8_t*>(slot->p) + off[i], sizes[i], error)) return false;
-        return refresh_residency(st, g, upto, error);
+        return finish();
     }
     if (park_host_memcpy_on() && st.kv_mode != 0) {
         std::vector<HostCopySpan> host_spans;
@@ -736,13 +786,13 @@ bool conversation_kv_restore_prefix(const ConversationKv& image, const QsaState&
         if (!src[4]->visit(0, sizes[4], [&](const uint8_t* p, size_t n, size_t at) {
                 return transfer(static_cast<uint8_t*>(dst[4]) + at, p, n, error);
             })) return false;
-        return refresh_residency(st, g, upto, error);
+        return finish();
     }
     for (size_t i = 0; i < src.size(); ++i)
         if (!src[i]->visit(0, sizes[i], [&](const uint8_t* p, size_t n, size_t at) {
                 return transfer(static_cast<uint8_t*>(dst[i]) + at, p, n, error);
             })) return false;
-    return refresh_residency(st, g, upto, error);
+    return finish();
 }
 
 bool conversation_kv_part_sizes(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index,

@@ -3,6 +3,7 @@
 #include "strata/kernels/kv_q4.hpp"
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -579,11 +580,78 @@ void full_session(int fmt, int mode, int experts) {
     check(spare==a.checkpoints[0].dead,"checkpoint rebuilds spare row over a later completed block");
     check(ss.ple_prev[0]==2 && ss.ple_prev[1]==3,"checkpoint PLE token window");
 }
+
+// A drafter that carries an indexer keeps tail/dead/pooled/block_pos contiguous in its arena (qsa_state_init carves
+// them in that order, each a multiple of 16 B but the trailing 4 B block_pos, so the span has no internal padding).
+// Its K/V is saved with index=false (the draft is not a main layer), so the indexer state must ride part 4 whenever
+// the draft has a FULL pool (idx_pooled_rows > 2, versus the ring's two-row spare). Without it a restored session
+// drafts from a cold indexer: the selection scores zeroed blocks and the acceptance rate collapses (the trunk still
+// verifies every token, so the output stays correct - a performance regression, not a wrong answer). This round-trip
+// pins the persistence: save, wipe the device block, restore, and require every byte back.
+void draft_indexer_roundtrip() {
+    for (int fmt : {kKvF16, kKvInt8}) {
+        Fixture f(fmt, 1, true);   // mode 1: streaming, full host copy, full indexer pool
+        auto& st = f.state;
+        auto& g = f.g;
+        const auto s = qsa_real_shapes();
+        const size_t tail_b = (size_t)(s.idx_block - 1) * g.idx_key_dim * 4;
+        const size_t dead_b = (size_t)g.idx_key_dim * 4;
+        const size_t pool_b = (size_t)st.idx_pooled_rows * g.idx_key_dim * 4;
+        const size_t block_b = tail_b + dead_b + pool_b + 4;
+        void* block = nullptr;
+        cuda_check(cudaMalloc(&block, block_b));
+        f.device.push_back(block);   // the fixture's separate pooled allocation stays owned but unused
+        st.idx_tail = static_cast<float*>(block);
+        st.idx_dead = reinterpret_cast<float*>(static_cast<uint8_t*>(block) + tail_b);
+        st.idx_pooled = reinterpret_cast<float*>(static_cast<uint8_t*>(block) + tail_b + dead_b);
+        st.idx_block_pos = reinterpret_cast<int32_t*>(static_cast<uint8_t*>(block) + tail_b + dead_b + pool_b);
+        st.idx_pooled_allocation = st.idx_pooled;
+        st.idx_pooled_allocation_bytes = pool_b;
+        st.idx_block_snapshot = true;   // the drafter's indexer rides with its K/V, not in a turn checkpoint
+        f.sources[4] = st.idx_tail;   // fill() paints the whole contiguous indexer block
+        f.sizes[4] = block_b;
+        const int64_t upto = 64;
+        std::string err;
+        f.fill(91);
+        cuda_check(cudaDeviceSynchronize());
+        std::vector<uint8_t> want(block_b);
+        cuda_check(cudaMemcpy(want.data(), block, block_b, cudaMemcpyDeviceToHost));
+        ConversationKv image;
+        check(conversation_kv_save(image, st, g, upto, false, err), "draft indexer: save with index=false");
+        cuda_check(cudaMemset(block, 0, block_b));
+        check(conversation_kv_restore(image, st, g, upto, false, err), "draft indexer: restore with index=false");
+        cuda_check(cudaDeviceSynchronize());
+        std::vector<uint8_t> got(block_b);
+        cuda_check(cudaMemcpy(got.data(), block, block_b, cudaMemcpyDeviceToHost));
+        check(got == want, "draft indexer: tail/dead/pooled/block_pos survive a save/restore");
+        check(image.pooled.size() == block_b, "draft indexer: part 4 carries the whole indexer block");
+        // A borrowed prefix ends inside a block: the completed rows below it are the donor's, the block being
+        // filled takes the constant dead key and the raw tail (the donor's last block) is cleared.
+        const int64_t prefix = 37;
+        check(conversation_kv_restore_prefix(image, st, g, upto, prefix, false, err),
+              "draft indexer: restore a borrowed prefix");
+        cuda_check(cudaDeviceSynchronize());
+        const size_t row_b = (size_t)g.idx_key_dim * 4;
+        const size_t kept = (size_t)(prefix / s.idx_block) * row_b;
+        std::vector<uint8_t> head(kept), spare(row_b), tail(tail_b);
+        cuda_check(cudaMemcpy(head.data(), st.idx_pooled, kept, cudaMemcpyDeviceToHost));
+        cuda_check(cudaMemcpy(spare.data(), st.idx_pooled + kept / 4, row_b, cudaMemcpyDeviceToHost));
+        cuda_check(cudaMemcpy(tail.data(), st.idx_tail, tail_b, cudaMemcpyDeviceToHost));
+        const size_t pool_at = tail_b + dead_b;
+        check(std::equal(head.begin(), head.end(), want.begin() + pool_at),
+              "draft indexer: completed pooled rows below the prefix are the donor's");
+        check(std::equal(spare.begin(), spare.end(), want.begin() + tail_b),
+              "draft indexer: the block being filled takes the dead key");
+        check(std::all_of(tail.begin(), tail.end(), [](uint8_t b) { return b == 0; }),
+              "draft indexer: the donor's raw tail is cleared");
+    }
+}
 }
 
 int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
+    draft_indexer_roundtrip();
     for (int fmt : std::array<int,4>{kKvF16,kKvInt8,kKvQ4,3}) for (int mode : {0,1,2}) {
         if (fmt==3 && mode!=0) continue;
         Fixture f(fmt,mode);

@@ -440,6 +440,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(expert_cache_slot_guard_test PRIVATE strata_engine)
     add_test(NAME expert_cache_slot_guard_test COMMAND expert_cache_slot_guard_test)
     set_tests_properties(expert_cache_slot_guard_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    # the MTP draft layer's step record: with the indexer its width is the selection's, so qsa_block_topk
+    # cannot take the "select everything" branch and write n_kv ids into a cap-sized buffer (needs a device
+    # for the guarded selection; the arithmetic part runs without)
+    add_executable(mtp_step_test tests/core/mtp_step_test.cpp)
+    target_link_libraries(mtp_step_test PRIVATE strata_engine)
+    add_test(NAME mtp_step_test COMMAND mtp_step_test)
+    set_tests_properties(mtp_step_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   endif()
   if(STRATA_BUILD_CONVERSATION_TESTS)
     add_executable(conversation_snapshot_test src/core/conversation_snapshot_test.cpp)
