@@ -97,7 +97,7 @@ does not imply that every model or feature works on it.
 | --- | --- |
 | NVIDIA RTX / CUDA | [INSTALL.md](INSTALL.md#what-you-need) |
 | AMD Radeon / HIP | [AMD_HIP.md](AMD_HIP.md); RX 6000 validation differs from newer cards |
-| Intel Arc / SYCL | [INTEL_ARC.md](INTEL_ARC.md); experimental (`--backend sycl`): Linux, built from source, Qwen3.8-Flash-Next only. [INTEL.md](INTEL.md) records source-port details |
+| Intel Arc / SYCL | [INTEL_ARC.md](INTEL_ARC.md); experimental (`--backend sycl`): Linux, built from source, Qwen3.8-Flash-Next only. Qwen3.6-35B-A3B runs on `strata-poly` built by hand (Arc B390 only; [INTEL.md](INTEL.md#qwen36-35b-a3b-on-strata-poly-experimental)). [INTEL.md](INTEL.md) records source-port details |
 | Apple Silicon / Metal | [MAC.md](MAC.md) |
 | AMD Ryzen AI Max / Strix Halo | [STRIX_HALO.md](STRIX_HALO.md) |
 | Multiple GPUs and older hardware | [MULTI_GPU.md](MULTI_GPU.md), [OLDER_GPUS.md](OLDER_GPUS.md) |

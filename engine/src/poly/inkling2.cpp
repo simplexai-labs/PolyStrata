@@ -753,6 +753,12 @@ void Inkling2::ds_open() {
     ds_new_dspark_ = !ds2_ && ds_file_->find("markov_w2.weight") != nullptr;
     need(arch && arch->s == "dflash" && (ds2_ || ds_file_->find("markov_w1.weight")),
          "general.architecture dflash, markov_w1 or selector_hidden");
+#if defined(STRATA_GPU_SYCL)
+    // DSpark's kernels (ds_markov_*, ds_pick, ds_head_pick, ds_mix, ds_block_in) are not on SYCL yet: say so here,
+    // not with the first block's guess, where unported.cpp would end a running server
+    if (!ds2_)
+        throw std::runtime_error(opt_.draft_model + ": a DSpark drafter; on SYCL only the DFlash2 drafter runs yet");
+#endif
     const auto key = [&](const char* k) {
         const MetaValue* v = ds_file_->get(std::string("dflash.") + k);
         need(v != nullptr, std::string("dflash.") + k);
@@ -2465,7 +2471,17 @@ bool Inkling2::project(const Block& B, const float* const* x, int n, bool quanti
         }
     }
 #endif
-    if (n > 1 || !kOneType) {   // a window's: each input quantized once, in one launch, as lin() quantizes it
+    // On SYCL a token's go the window's way too: lin() alone quantizes its own input (mmvq.cpp, at icpx's default
+    // floating-point model), and a window's rows take what the norms' launch quantized (inkling.cpp, at
+    // -fp-model=precise), whose xi / d rounded a value at a half the other way now and then.  A token at a time then
+    // did not give a checked window token's bits, and drafting moved an answer's token (Arc B390, UD-Q2_K_XL and
+    // GSQ-RCO-IQ3_S, one of four 512-token requests each).  SYCL has no single launch of the five (native_mmvq_mixed()).
+#if defined(STRATA_GPU_SYCL)
+    constexpr bool kOneAsWindow = true;
+#else
+    constexpr bool kOneAsWindow = false;
+#endif
+    if (n > 1 || !kOneType || kOneAsWindow) {   // a window's: each input quantized once, in one launch, as lin() quantizes it
         if (!quantized) kernels::native_quantize_q8_1_many(xs, qs, nx, n_embd_ * n, st_);
 #if defined(STRATA_GPU_METAL)
         gpu::metal::ParallelScope par(static_cast<gpu::Stream>(st_));
