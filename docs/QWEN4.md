@@ -1,5 +1,7 @@
 # Qwen4-35B-A3B: the trunk view, the MTP layer and speed
 
+[中文版](QWEN4.zh-CN.md)
+
 This page is for people who run [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (35B mixture of experts,
 3B active, 256 experts, top-8) with PolyStrata on the Strata project's own engine path. The GGUF architecture is
 `qwen4exp`: 40 trunk layers, 30 of them recurrent (GDN) and 10 full attention with a compressed KV selection (QSA),
@@ -61,8 +63,10 @@ budget. A sibling `*.shared-settings.json` can hold the default output cap for c
 server does speak Qwen4's own reasoning-effort words and applies its model-card sampling with MTP — both are described
 under [Serving it](#serving-it).
 
-**Deliberate non-goals:** the `qsa_pattn` fast path stays disabled at 16:2 rather than deriving `G = 8` unsafely, and
-the DFlash2 tap work is not ported. Both are explained under [Relationship to PR #7774](#relationship-to-pr-7774).
+**Deliberate non-goals:** the `qsa_pattn` fast path now handles 16:2 (`G = 8`) behind a parity gate instead of deriving
+`G` unsafely, but it stays SM60-gated, so this geometry's production sm_86 build does not compile it and serving is
+unchanged; the DFlash2 tap work is not ported. Both are explained under
+[Relationship to PR #7774](#relationship-to-pr-7774).
 
 ## What the published file contains
 

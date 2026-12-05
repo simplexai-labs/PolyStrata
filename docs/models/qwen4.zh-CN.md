@@ -41,11 +41,12 @@ cd PolyStrata
 
 服务层不需要改引擎：`terminal/models.json` 补齐引擎推导不出的注册信息，运行配置由脚本生成。
 服务端还说 Qwen4 自己的思考力度词表，并在开着 MTP 时按模型卡采样（见下文「思考力度与采样」）。
-有意没做的两件事：16:2 头比例下不启用 `qsa_pattn` 快速路径（沿用参考 PR 的改法会越界读写），以及不移植 DFlash2 tap。
-原因见[技术页](../QWEN4.md#relationship-to-pr-7774)。
+有意没做的两件事：`qsa_pattn` 快速路径现在在 parity 门禁之后支持 16:2 头比例（沿用参考 PR 的改法会越界读写），
+但仍受 SM60 守卫，本几何的生产构建不编译它；以及不移植 DFlash2 tap。
+原因见[技术页](../QWEN4.zh-CN.md#relationship-to-pr-7774)。
 
 > **运行配置不在仓库里。** 它记录的是某一台机器上的路径，已被 `.gitignore` 排除；`qwen4-run.sh` 会自动生成。
-> 想手动准备文件或自己写配置的话，[QWEN4.md](../QWEN4.md)（英文技术页）给出了四条准备命令和完整配置模板，
+> 想手动准备文件或自己写配置的话，[QWEN4.zh-CN.md](../QWEN4.zh-CN.md)（中文技术页，[英文版](../QWEN4.md)）给出了四条准备命令和完整配置模板，
 > 把其中 `/path/to/` 换成你自己的目录即可。手动启动服务是一条命令：
 >
 > ```sh
@@ -106,7 +107,7 @@ MTP `--spec 2`，测到约 180 tokens/s（[#7780](https://github.com/Niko1221/St
 | **系统** | Linux，以及最新的 NVIDIA 显卡驱动。一键脚本是 bash 脚本；Windows 本次没有实测。 |
 
 **内存压力会让测速失真。** 如果电脑同时开着很多占内存的程序，专家权重可能被挤到交换区，回答速度会掉到正常值的几分之一。
-这不是模型或显卡的问题。技术页里说明了怎么一眼看出这种情况（[有效性判据](../QWEN4.md#the-validity-gate-watch-the-cpu-pools-bandwidth)）。
+这不是模型或显卡的问题。技术页里说明了怎么一眼看出这种情况（[有效性判据](../QWEN4.zh-CN.md#the-validity-gate-watch-the-cpu-pools-bandwidth)）。
 
 ## 中文支持
 
@@ -153,7 +154,7 @@ Anthropic 接口的 `thinking.budget_tokens` 按官方档位映射：小于 2048
 
 ## 它是怎么工作的？
 
-技术细节、完整的准备命令、实测方法，以及和参考实现的三处有意差异：[QWEN4.md](../QWEN4.md)。
+技术细节、完整的准备命令、实测方法，以及和参考实现的三处有意差异：[QWEN4.zh-CN.md](../QWEN4.zh-CN.md)（[英文版](../QWEN4.md)）。
 
 ## 还没做的事（TODO）
 

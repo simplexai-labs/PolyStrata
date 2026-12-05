@@ -53,8 +53,9 @@ mismatches, in order:
 
 The serving layer needed no engine change: `terminal/models.json` supplies the registry facts the engine cannot
 derive, and the runner writes the run config. The server also speaks Qwen4's own reasoning-effort words and applies
-its model-card sampling with MTP (below). Two deliberate non-goals: the `qsa_pattn` fast path stays disabled at the
-16:2 head ratio (the reference PR's change would read and write out of bounds), and the DFlash2 tap work is not
+its model-card sampling with MTP (below). Two deliberate non-goals: the `qsa_pattn` fast path now handles the 16:2
+head ratio behind a parity gate (the reference PR's change would read and write out of bounds), but it stays
+SM60-gated, so the production build for this geometry does not compile it; and the DFlash2 tap work is not
 ported. The reasons: [the technical page](../QWEN4.md#relationship-to-pr-7774).
 
 > **The run config is not in the repository.** It names paths on one machine and is excluded by `.gitignore`;
