@@ -59,7 +59,8 @@ There were **0 failures and 0 refusals**:
 ## Method
 
 - **A: `polystrata.py benchmark --model <name> --port 8099`** (the poly.10 copy).
-  - The tool's defaults: `--think medium`, 256 output tokens, a short prompt plus about 3K and 10K tokens.
+  - The tool's defaults: 256 output tokens, a short prompt plus about 3K and 10K tokens. The benchmark sends no thinking
+    setting (`--think` applies only to `polystrata.py chat`), so each model ran at the server's default thinking.
   - Run 3 times, then 3 more times with `--prompt-tokens 24000` (about 31–32K tokens).
   - Each run had a fresh server start.
   - Every run also sends the short prompt, so the short-prompt figures are pooled over all 6 loads.
@@ -104,8 +105,8 @@ Notes:
 - **Qwen4** decodes slower than the other 35B-A3B models on this card (about 67–68 against 90–114), but it has the fastest
   prefill at 31K (1,013 tok/s, 31.8 s to the first token).
 - **Inkling 2 Mini:** drafting is off by design. poly.10's `setup.py` skips Inkling's DFlash2 drafter on AMD HIP (and when only part of the experts fit, as here), as `docs/models/inkling.md` says. It does not download the drafter, which is a separate repo, not part of the GGUF. The engine reported `drafting: off` at every load and offered 0 drafts, as expected.
-- **Short prompt:** with `--think medium` and 256 tokens, it often ends while the model is still thinking. That is the tool's default
-  and is reported as it is.
+- **Short prompt:** with 256 output tokens and the server's default thinking, it often ends while the model is still
+  thinking. That is the tool's default and is reported as it is.
 - **VRAM column:** "VRAM" in `polystrata.py benchmark` is the whole card's peak use, 11.57–11.66 GiB in every run.
 
 Per-prompt detail, as median (min–max) over the loads, is in [`tables.md`](tables.md). It is regenerated from the raw files by
