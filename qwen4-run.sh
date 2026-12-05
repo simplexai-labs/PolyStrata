@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# run-qwen4.sh - one command from a fresh clone of the qwen4-35b branch to a running
+# qwen4-run.sh - one command from a fresh clone of the qwen4-35b branch to a running
 # Qwen4-35B-A3B server. Idempotent: existing artifacts are reused, so re-running is safe.
 #
-#   ./run-qwen4.sh                 prepare whatever is missing, then serve
-#   ./run-qwen4.sh --download      also fetch the Unsloth GGUF files (~32 GiB)
-#   ./run-qwen4.sh --check         preflight only; change nothing
-#   ./run-qwen4.sh --build-only    prepare everything, do not start the server
-#   ./run-qwen4.sh --rebuild       force a rebuild of the engine
+#   ./qwen4-run.sh                 prepare whatever is missing, then serve
+#   ./qwen4-run.sh --download      also fetch the Unsloth GGUF files (~32 GiB)
+#   ./qwen4-run.sh --check         preflight only; change nothing
+#   ./qwen4-run.sh --build-only    prepare everything, do not start the server
+#   ./qwen4-run.sh --rebuild       force a rebuild of the engine
+#   ./qwen4-run.sh --update        fast-forward this checkout, rebuild, then ask whether to start/restart
+#   ./qwen4-run.sh --stop          stop the instance this launcher started (identity-checked)
 #
 # Overrides: QWEN4_MODEL_DIR, QWEN4_PACK_DIR, QWEN4_PORT, QWEN4_HOST, QWEN4_CUDA_ARCH.
 set -euo pipefail
@@ -24,15 +26,18 @@ ENGINE="$ROOT/build-q4lite/strata"
 VENV="$ROOT/terminal/.venv"
 CONFIG="$ROOT/terminal/strata-qwen4-35b-ud-iq4_xs.json"
 SHARED="$ROOT/terminal/strata-qwen4-35b-ud-iq4_xs.shared-settings.json"
-DOWNLOAD=0; CHECK=0; SERVE=1; REBUILD=0
+DOWNLOAD=0; CHECK=0; SERVE=1; REBUILD=0; UPDATE=0; STOP=0
 
-usage() { sed -n '2,16p' "${BASH_SOURCE[0]}"; }
+# Only the leading comment block is the help text; printing a fixed line range leaked shell code.
+usage() { awk 'NR>1 && /^#/ {print; next} NR>1 {exit}' "${BASH_SOURCE[0]}"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --download) DOWNLOAD=1 ;;
     --check) CHECK=1 ;;
     --build-only) SERVE=0 ;;
     --rebuild) REBUILD=1 ;;
+    --update) UPDATE=1; REBUILD=1; SERVE=0 ;;
+    --stop) STOP=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -42,6 +47,109 @@ done
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 not found. $2"; }
+
+# Stop the instance this launcher starts. The server is identified by its working directory AND its command line
+# (this repo's terminal/, this config), never by the port alone: a bare PID is never signalled, and another
+# checkout's server is left alone. Engine children are captured before the signal, so a leftover is still verified
+# against its own start time and executable rather than assumed.
+stop_instance() {
+  python3 - "$ROOT" "$(basename "$CONFIG")" "$ENGINE" <<'PY'
+import os, signal, sys, time
+from pathlib import Path
+root, config, engine = sys.argv[1], sys.argv[2], str(Path(sys.argv[3]).resolve())
+want_cwd = str(Path(root) / "terminal")
+
+def text(pid, name):
+    try:
+        return Path("/proc/%d/%s" % (pid, name)).read_text()
+    except OSError:
+        return None
+
+def argv(pid):
+    t = text(pid, "cmdline")
+    return [p for p in t.split("\0") if p] if t else []
+
+def link(pid, name):
+    try:
+        return os.readlink("/proc/%d/%s" % (pid, name))
+    except OSError:
+        return None
+
+def fields(pid):
+    t = text(pid, "stat")
+    return t.rsplit(")", 1)[1].split() if t and ")" in t else None
+
+def token(pid):
+    f = fields(pid)
+    return f[19] if f and len(f) > 19 else None
+
+def same(pid, tok):
+    f = fields(pid)
+    # a zombie is already gone; its parent has not reaped it yet
+    return tok is not None and f is not None and len(f) > 19 and f[19] == tok and f[0] != "Z"
+
+def pids():
+    return [int(p) for p in os.listdir("/proc") if p.isdigit()]
+
+servers = []
+for pid in pids():
+    a = argv(pid)
+    if "serve.server" not in a or "--config" not in a:
+        continue
+    i = a.index("--config")
+    if i + 1 < len(a) and a[i + 1] == config and link(pid, "cwd") == want_cwd:
+        servers.append(pid)
+
+if not servers:
+    print("no running instance of %s in %s" % (config, want_cwd))
+    sys.exit(0)
+
+def end(pid, tok, grace):
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(grace * 10):
+        if not same(pid, tok):
+            return True
+        time.sleep(0.1)
+    if same(pid, tok):
+        os.kill(pid, signal.SIGKILL)
+        for _ in range(50):
+            if not same(pid, tok):
+                return True
+            time.sleep(0.1)
+    return not same(pid, tok)
+
+failed = []
+for pid in servers:
+    tok = token(pid)
+    if tok is None:
+        print("pid %d: identity unreadable, left alone" % pid)
+        failed.append(pid)
+        continue
+    kids = []
+    for c in pids():
+        f = fields(c)
+        if f and f[1] == str(pid) and link(c, "exe") == engine:
+            kids.append((c, token(c)))
+    print("stopping server pid %d (%s)" % (pid, config))
+    if not end(pid, tok, 20):
+        print("pid %d did not exit" % pid)
+        failed.append(pid)
+        continue
+    for c, ct in kids:
+        if same(c, ct):
+            print("stopping leftover engine pid %d" % c)
+            if not end(c, ct, 10):
+                failed.append(c)
+print("stopped" if not failed else "could not stop: %s" % failed)
+sys.exit(1 if failed else 0)
+PY
+}
+
+if [ "$STOP" -eq 1 ]; then
+  need python3 "Install Python 3.10 or newer."
+  stop_instance
+  exit $?
+fi
 
 say "Preflight"
 need python3 "Install Python 3.10 or newer."
@@ -55,7 +163,12 @@ command -v nvcc >/dev/null 2>&1 || die "nvcc not found. Install the CUDA toolkit
 # RTX 3080 Ti; what matters is the FREE memory, because other workloads may already hold some.
 GPU_CSV="$(nvidia-smi -i 0 --query-gpu=memory.total,memory.free,compute_cap --format=csv,noheader,nounits)"
 IFS=', ' read -r VRAM_MIB VRAM_FREE_MIB COMPUTE_CAP <<< "$GPU_CSV"
-[ "${VRAM_FREE_MIB:-0}" -ge 11264 ] || die "GPU 0 has only ${VRAM_FREE_MIB:-0} MiB free; this model needs about 11264 MiB free (tested on a 12 GB / 12288 MiB card). Free the GPU or use a bigger card."
+if [ "$SERVE" -eq 1 ]; then
+  [ "${VRAM_FREE_MIB:-0}" -ge 11264 ] || die "GPU 0 has only ${VRAM_FREE_MIB:-0} MiB free; this model needs about 11264 MiB free (tested on a 12 GB / 12288 MiB card). Free the GPU or use a bigger card."
+else
+  # Building needs no VRAM, and a running service holds most of it: --build-only and --update must still work.
+  echo "note: GPU 0 has ${VRAM_FREE_MIB:-0} MiB free; serving needs about 11264 MiB (re-checked before a start)."
+fi
 CUDA_ARCH="${QWEN4_CUDA_ARCH:-${COMPUTE_CAP//./}}"
 CUDA_ARCH="${CUDA_ARCH}-real;${CUDA_ARCH}-virtual"
 RAM_GIB=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / 1048576 ))
@@ -150,6 +263,23 @@ fi
   "$VENV/bin/python" -m pip install -q -r "$ROOT/terminal/requirements.txt"
 PY="$VENV/bin/python"
 
+if [ "$UPDATE" -eq 1 ]; then
+  say "Updating this checkout (fast-forward only)"
+  git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || die "--update needs a git checkout; $ROOT is not one."
+  BRANCH="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || true)"
+  [ -n "$BRANCH" ] || die "--update needs a branch, but HEAD is detached. Check out the branch you follow, then re-run."
+  UPSTREAM="$(git -C "$ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+  [ -n "$UPSTREAM" ] || die "branch '$BRANCH' has no upstream. Set it once: git branch --set-upstream-to=<remote>/<branch> $BRANCH"
+  if ! git -C "$ROOT" diff --quiet || ! git -C "$ROOT" diff --cached --quiet; then
+    die "tracked files have local changes; --update will not pull over them. Commit or stash them first (git status --short)."
+  fi
+  git -C "$ROOT" fetch --quiet "${UPSTREAM%%/*}" || die "git fetch failed; nothing was changed."
+  BEFORE="$(git -C "$ROOT" rev-parse --short HEAD)"
+  git -C "$ROOT" merge --ff-only --quiet "$UPSTREAM" || die "'$BRANCH' cannot fast-forward to '$UPSTREAM' (rebased, force-pushed, or local commits). Nothing was merged; reconcile it yourself, then re-run."
+  AFTER="$(git -C "$ROOT" rev-parse --short HEAD)"
+  if [ "$BEFORE" = "$AFTER" ]; then echo "already up to date ($AFTER)"; else echo "$BEFORE -> $AFTER"; fi
+fi
+
 if [ "$REBUILD" -eq 1 ] || [ ! -x "$ENGINE" ]; then
   say "Building the engine (geometry q4_lite)"
   cmake -G Ninja -S "$ROOT/engine" -B "$ROOT/build-q4lite" -DCMAKE_BUILD_TYPE=Release \
@@ -224,6 +354,21 @@ publish(shared_path, shared)
 print("wrote", cfg_path)
 print("wrote", shared_path)
 PY
+
+if [ "$UPDATE" -eq 1 ]; then
+  say "Updated and rebuilt"
+  printf 'Start or restart the service now? [y/N] '
+  read -r ANSWER || ANSWER=""
+  case "$ANSWER" in
+    y|Y|yes|YES) ;;
+    *) say "Not started. Start later with: $0"; exit 0 ;;
+  esac
+  # The old instance holds the port and the VRAM: stop it (identity-checked) before starting the new one.
+  stop_instance
+  VRAM_FREE_MIB="$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)"
+  [ "${VRAM_FREE_MIB:-0}" -ge 11264 ] || die "GPU 0 has only ${VRAM_FREE_MIB:-0} MiB free after stopping; serving needs about 11264 MiB."
+  SERVE=1
+fi
 
 if [ "$SERVE" -eq 0 ]; then
   say "Ready (--build-only). Start with: cd terminal && .venv/bin/python -m serve.server --engine strata --config $(basename "$CONFIG") --host $HOST --port $PORT"

@@ -22,6 +22,7 @@ SHARD2 = "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
 MTP = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
 TRUNK = "trunk40/Qwen4-35B-A3B-UD-IQ4_XS-trunk40.gguf"
 ARTIFACTS = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
+CONFIG_NAME = "strata-qwen4-35b-ud-iq4_xs.json"
 
 
 def put(path: Path, data: bytes = b"x") -> None:
@@ -99,9 +100,9 @@ class LauncherTests(unittest.TestCase):
         env.update({k: str(v) for k, v in extra.items()})
         return env
 
-    def run_script(self, *args, **extra):
-        return subprocess.run([str(self.script), *args], env=self.env(**extra), text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    def run_script(self, *args, stdin="", **extra):
+        return subprocess.run([str(self.script), *args], env=self.env(**extra), text=True, input=stdin,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
 
     def make_venv(self):
         executable(self.root / "terminal/.venv/bin/python", """\
@@ -227,6 +228,143 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         logged = self.tool_log.read_text() if self.tool_log.exists() else ""
         self.assertNotIn("mtp_qwen4_rt.py", logged)
+
+    # ---- --stop and --update ---------------------------------------------------------------------------------
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", "-C", str(cwd or self.root), "-c", "user.email=t@example.invalid",
+                               "-c", "user.name=Test", *args], capture_output=True, text=True)
+
+    def make_checkout(self, upstream=True, diverge=False):
+        """A real git checkout of the launcher with a local bare remote: no network is used."""
+        self.git("init", "-q")
+        self.git("symbolic-ref", "HEAD", "refs/heads/test")
+        self.git("add", "qwen4-run.sh")
+        self.git("commit", "-qm", "launcher")
+        if not upstream:
+            return
+        remote = Path(self.td.name) / "remote.git"
+        self.git("init", "-q", "--bare", str(remote), cwd=Path(self.td.name))
+        # the bare HEAD must name the branch we push, or a clone of it checks out nothing and a later push fails
+        self.git("symbolic-ref", "HEAD", "refs/heads/test", cwd=remote)
+        self.git("remote", "add", "origin", str(remote))
+        pushed = self.git("push", "-q", "-u", "origin", "test")
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
+        if diverge:
+            put(self.root / "local.txt", b"local\n")
+            self.git("add", "local.txt")
+            self.git("commit", "-qm", "local work")
+            self.advance_remote()
+
+    def advance_remote(self):
+        """Put a commit on the remote that this checkout does not have; return its sha."""
+        other = Path(self.td.name) / "other"
+        if not other.exists():
+            cloned = self.git("clone", "-q", str(Path(self.td.name) / "remote.git"), str(other), cwd=Path(self.td.name))
+            self.assertEqual(cloned.returncode, 0, cloned.stderr)
+        put(other / "new.txt", b"new\n")
+        self.git("add", "new.txt", cwd=other)
+        self.git("commit", "-qm", "remote work", cwd=other)
+        pushed = self.git("push", "-q", "origin", "test", cwd=other)
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
+        return self.git("rev-parse", "HEAD", cwd=other).stdout.strip()
+
+    def reap(self, proc):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    def spawn_fake_server(self, cwd, config_name=CONFIG_NAME):
+        """A process whose command line and working directory look like this launcher's server."""
+        sleeper = Path(self.td.name) / "sleeper.py"
+        put(sleeper, b"import time\ntime.sleep(120)\n")
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen([sys.executable, str(sleeper), "-m", "serve.server", "--config", config_name],
+                                cwd=str(cwd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.reap, proc)
+        return proc
+
+    def test_help_prints_only_the_comment_header(self):
+        result = self.run_script("--help")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("set -euo pipefail", result.stdout)
+        self.assertNotIn("ROOT=", result.stdout)
+
+    def test_stop_ends_the_server_for_this_config(self):
+        self.make_venv()
+        proc = self.spawn_fake_server(self.root / "terminal")
+        result = self.run_script("--stop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        proc.wait(timeout=15)
+        self.assertIsNotNone(proc.poll())
+
+    def test_stop_leaves_a_different_checkout_alone(self):
+        self.make_venv()
+        proc = self.spawn_fake_server(Path(self.td.name) / "other-clone" / "terminal")
+        result = self.run_script("--stop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIsNone(proc.poll())
+
+    def test_stop_leaves_a_different_config_alone(self):
+        self.make_venv()
+        proc = self.spawn_fake_server(self.root / "terminal", "someone-elses.json")
+        result = self.run_script("--stop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIsNone(proc.poll())
+
+    def test_update_refuses_to_pull_over_local_changes(self):
+        self.prepare_all()
+        self.make_checkout()
+        with (self.root / "qwen4-run.sh").open("a", encoding="utf-8") as f:
+            f.write("# local edit\n")
+        result = self.run_script("--update", stdin="n\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("local changes", result.stdout)
+
+    def test_update_refuses_a_non_fast_forward(self):
+        self.prepare_all()
+        self.make_checkout(diverge=True)
+        result = self.run_script("--update", stdin="n\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("fast-forward", result.stdout)
+
+    def test_update_refuses_without_an_upstream(self):
+        self.prepare_all()
+        self.make_checkout(upstream=False)
+        result = self.run_script("--update", stdin="n\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("upstream", result.stdout)
+
+    def test_update_fast_forwards_to_the_remote_commit(self):
+        self.prepare_all()
+        self.make_checkout()
+        sha = self.advance_remote()
+        result = self.run_script("--update", stdin="n\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout.strip(), sha)
+
+    def test_update_rebuilds_and_does_not_serve_without_a_yes(self):
+        self.prepare_all()
+        self.make_checkout()
+        # a running service holds the GPU: an update must still be able to build
+        result = self.run_script("--update", stdin="n\n", FAKE_GPU_FREE=1000)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("--build", self.cmake_log.read_text())
+        self.assertTrue((self.root / "terminal" / CONFIG_NAME).exists())
+
+    def test_update_starts_the_service_on_a_yes(self):
+        self.prepare_all()
+        self.make_checkout()
+        serve = self.root / "terminal/serve"
+        put(serve / "__init__.py", b"")
+        put(serve / "server.py", b"from pathlib import Path\nPath('serve-ran').write_text('yes')\n")
+        result = self.run_script("--update", stdin="y\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue((self.root / "terminal/serve-ran").exists())
 
 
 if __name__ == "__main__":
