@@ -1173,9 +1173,12 @@ struct Options {
     int lookup_max_t = -1;
     /// --lookup-sizes A,B,.. : the lookup window sizes above the MTP's (default with --lookup-max-t N: MTP+1, MTP+2, N)
     std::string lookup_sizes;
-    /// --mtp-hnorm stream (opt-in): the draft layer's pre_fc_norm_hidden normalizes each hyper-connection stream on
-    /// its own (llama.cpp's qwen4exp MTP graph) instead of one RMS over all four (the default, tools/mtp_probe.py).
-    bool mtp_hnorm_stream = false;
+    /// --mtp-hnorm pooled|stream: the draft layer's pre_fc_norm_hidden normalizes each hyper-connection stream on
+    /// its own (the default: llama.cpp's qwen4exp MTP graph, upstream's q4_mtp_eh_concat_kernel, and what
+    /// tools/mtp_qwen4_rt.py documents - "applied per hc stream to hnorm(h)"). pooled is one RMS over all four
+    /// (tools/mtp_probe.py's reading), kept as an opt-out: it does not match the reference and measured lower
+    /// acceptance on two cards.
+    bool mtp_hnorm_stream = true;
     /// --mtp-q4 (opt-in): the draft layer's projections and draft head from 4-bit copies (fewer bytes per draft
     /// step); head/all need the draft head's subset (--mtp-draft-vocab FILE or rt/draft_vocab.bin) and say so without one
     std::string mtp_q4;   ///< "" (off), all, proj (the projections only) or head (the draft head only)
@@ -1353,8 +1356,8 @@ void usage() {
                  "  --lookup-chain K     opt-in: after the MTP's drafts, add up to K prompt-lookup drafts that continue\n"
                  "                       them (the window grows to at most 8; default 0 = off)\n"
                  "  --lookup-chain-min M  the shortest context match --lookup-chain extends on (default 3)\n"
-                 "  --mtp-hnorm pooled|stream  the draft layer's hidden-input norm: one RMS over all four streams\n"
-                 "                       (default) or one per stream (llama.cpp's MTP graph)\n"
+                 "  --mtp-hnorm pooled|stream  the draft layer's hidden-input norm: one RMS per stream (default,\n"
+                 "                       llama.cpp's MTP graph) or one over all four streams (pooled, opt-out)\n"
                  "  --mtp-q4 all|proj|head  opt-in: the draft layer's projections and/or draft head as 4-bit copies\n"
                  "                       (head/all need the draft head's subset: --mtp-draft-vocab / rt/draft_vocab.bin)\n"
                  "  --mtp-draft-vocab FILE  opt-in: the draft head's token subset (default <mtp>/draft_vocab.bin)\n"
@@ -8182,7 +8185,7 @@ int main(int argc, char** argv) {
         }
         if (!o.mtp.empty()) mtp.set_prompt_len((int64_t) o.tokens.size());
         if (!o.mtp.empty()) {
-        mtp.set_hnorm_per_stream(o.mtp_hnorm_stream);   // --mtp-hnorm stream (opt-in), before any capture
+        mtp.set_hnorm_per_stream(o.mtp_hnorm_stream);   // --mtp-hnorm (default stream), before any capture
         mtp.set_q4(o.mtp_q4 == "all" || o.mtp_q4 == "proj", o.mtp_q4 == "all" || o.mtp_q4 == "head");   // before load
         if (!o.mtp_draft_vocab.empty()) mtp.set_draft_vocab(o.mtp_draft_vocab);
         }

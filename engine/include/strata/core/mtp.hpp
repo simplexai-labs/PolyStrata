@@ -65,13 +65,17 @@ public:
     }
     /// At most this many drafts per round (below max_t - 1): a window longer than the MTP's comes from elsewhere.
     void set_max_drafts(int k) { max_drafts_ = k; }
-    /// --mtp-hnorm stream (opt-in; before the first draft or prefill): pre_fc_norm_hidden normalizes each
-    /// hyper-connection stream on its own, as llama.cpp's qwen4exp MTP graph does, instead of one RMS over all four.
+    /// --mtp-hnorm (default stream; before the first draft or prefill): pre_fc_norm_hidden normalizes each
+    /// hyper-connection stream on its own, as llama.cpp's qwen4exp MTP graph and upstream's q4_mtp_eh_concat_kernel
+    /// do (each stream's own 2048-wide RMS, scaled by its slice of the 8192-wide weight). pooled is one RMS over
+    /// all four and does not match the reference; it stays available as the opt-out.
     void set_hnorm_per_stream(bool on) { hnorm_stream_ = on; }
     bool hnorm_per_stream() const { return hnorm_stream_; }
     /// --mtp-q4 (opt-in; before load): the draft layer's Q8_0 projections and its draft head run from 4-bit (Q4_0)
     /// copies made at load/bind - fewer bytes per draft step; drafts only, the verify window decides every token.
-    /// (The prompt path's batched K/V pass keeps the Q8_0 originals.)  head/all need the draft head's subset;
+    /// (The prompt path's batched K/V pass keeps the Q8_0 originals.)  The copies are ADDITIVE: the Q8_0 originals
+    /// stay for that pass, so on a 12 GB card this costs VRAM (measured +566 MiB for 11 projections) and displaces
+    /// resident experts rather than saving room.  head/all need the draft head's subset;
     /// bind() says so when there is none, instead of silently drafting over the full head.
     void set_q4(bool proj, bool head) { q4_ = proj; q4_head_ = head; }
     /// --mtp-draft-vocab FILE (opt-in; before bind): the draft head's token subset from FILE instead of
