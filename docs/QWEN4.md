@@ -110,7 +110,10 @@ the engine build targets the detected compute capability (`QWEN4_CUDA_ARCH` over
 
 Artifacts are reused only when they are **complete**: the pack needs `native_experts.txt`, its completion marker,
 which `iq_pack.py` publishes last, after every selected expert artifact; the MTP runtime needs `complete.json`, a
-size-checked record of all four files. A half-written pack or drafter from an interrupted run is rebuilt, not served.
+size-checked record of all four files that also states whether the runtime carries the drafter's indexer. A record
+without that field predates the indexer and is reconverted: its sizes are self-consistent, so they alone cannot reveal
+the missing tensors, and serving it would silently keep the dense-attention approximation. A half-written pack or
+drafter from an interrupted run is rebuilt, not served.
 The run config is written atomically (temporary file, then rename), and an existing `*.shared-settings.json` is merged:
 your keys are kept, only missing defaults are filled in.
 
@@ -494,7 +497,7 @@ cd terminal
     tools.test_mtp_qwen4_rt tools.test_qwen4_run
 ```
 
-113 tests, 4 skipped (the skips need a tokenizer fixture that is not present).
+115 tests, 4 skipped (the skips need a tokenizer fixture that is not present).
 
 | Test | Checks |
 | --- | --- |
@@ -503,8 +506,8 @@ cd terminal
 | `test_make_profile.py` | `--n-layer` and the unchanged 48-layer default; the full 40-layer CLI path with its re-read verification. |
 | `test_qwen4_intake.py` | A `pre="qwen4"` set builds and probes (case A); the drafter report points at `tools/mtp_qwen4_rt.py` for Qwen4 and keeps `tools/mtp_pack.py` for Flash-Next. |
 | `test_iq_pack.py` | `native_experts.txt` is published last: an interrupted run leaves no completion marker, a resume does not depend on it, and a complete old pack survives a later interrupted index write. |
-| `test_mtp_qwen4_rt.py` | The four drafter artifacts are published only after a successful conversion, with a size-checked `complete.json`; a failed run keeps the previous set. The indexer tensors convert with their real kinds, rows and byte-exact payloads; `--plus-one-norms` reaches the indexer norms; an older sidecar without an indexer still converts and carries none of those tensors. |
-| `test_qwen4_run.py` | The launcher, offline with fake hardware and tools: `--check` changes nothing, free VRAM and a busy port are refused before preparation, the build uses the detected architecture and the full requirements, incomplete packs/drafters are rebuilt, and shared settings are merged without losing user keys. |
+| `test_mtp_qwen4_rt.py` | The four drafter artifacts are published only after a successful conversion, with a size-checked `complete.json`; a failed run keeps the previous set. The indexer tensors convert with their real kinds, rows and byte-exact payloads; `--plus-one-norms` reaches the indexer norms; an older sidecar without an indexer still converts and carries none of those tensors; the completion record reports the indexer's presence in both directions. |
+| `test_qwen4_run.py` | The launcher, offline with fake hardware and tools: `--check` changes nothing, free VRAM and a busy port are refused before preparation, the build uses the detected architecture and the full requirements, incomplete packs/drafters are rebuilt, a drafter record predating the indexer is reconverted while a current one is reused, and shared settings are merged without losing user keys. |
 
 The serving changes have their own regressions — `serve.test_effort_paths` and `serve.test_model_card_sampling`
 (34 tests: the Qwen4 effort dialect on all three API paths, config/shared/settings, and the Qwen4+MTP model-card

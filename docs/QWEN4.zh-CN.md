@@ -96,8 +96,9 @@ Python 环境安装完整的 `terminal/requirements.txt`（转换工具需要 `r
 引擎构建以检测到的计算能力为目标（`QWEN4_CUDA_ARCH` 可覆盖）。
 
 产物只有**完整**才会被复用：pack 需要 `native_experts.txt`——它的完成标记，由 `iq_pack.py` 在所有选定专家产物之后
-最后发布；MTP 运行时需要 `complete.json`——一份对全部四个文件做过尺寸校验的记录。中断运行留下的半成品 pack
-或草稿模型会被重建，而不是被拿去服务。运行配置原子写入（先临时文件，再改名），已有的 `*.shared-settings.json`
+最后发布；MTP 运行时需要 `complete.json`——一份对全部四个文件做过尺寸校验的记录，并写明该运行时是否携带草稿层的
+indexer。缺这个字段的记录早于 indexer，会被重转：它的尺寸自洽，单看尺寸发现不了张量缺失，直接拿去服务就会静默
+退回稠密注意力近似。中断运行留下的半成品 pack 或草稿模型会被重建，而不是被拿去服务。运行配置原子写入（先临时文件，再改名），已有的 `*.shared-settings.json`
 会被合并：保留你的键，只填补缺失的默认值。
 
 四个步骤，然后运行。`M` 是模型目录，`P` 是 pack 目录。
@@ -462,7 +463,7 @@ cd terminal
     tools.test_mtp_qwen4_rt tools.test_qwen4_run
 ```
 
-113 个测试，4 个跳过（跳过项需要不在场的分词器 fixture）。
+115 个测试，4 个跳过（跳过项需要不在场的分词器 fixture）。
 
 | 测试 | 检查内容 |
 | --- | --- |
@@ -471,8 +472,8 @@ cd terminal
 | `test_make_profile.py` | `--n-layer` 与不变的 48 层默认；完整 40 层 CLI 路径及其重读校验。 |
 | `test_qwen4_intake.py` | `pre="qwen4"` 集合能构建并探测（用例 A）；草稿模型报告对 Qwen4 指向 `tools/mtp_qwen4_rt.py`，对 Flash-Next 保留 `tools/mtp_pack.py`。 |
 | `test_iq_pack.py` | `native_experts.txt` 最后发布：中断的运行不留完成标记，续跑不依赖它，完整的旧 pack 能在之后中断的索引写入中幸存。 |
-| `test_mtp_qwen4_rt.py` | 四个草稿产物只在转换成功后发布，附带尺寸校验过的 `complete.json`；失败的运行保留先前产物集。indexer 张量按其真实 kind、行数与逐字节精确的载荷转换；`--plus-one-norms` 覆盖 indexer norm；没有 indexer 的旧 sidecar 仍能转换，且不携带任何此类张量。 |
-| `test_qwen4_run.py` | 启动器，用假硬件与工具离线运行：`--check` 什么都不改，空闲显存不足与端口被占在准备之前被拒绝，构建使用检测到的架构与完整 requirements，不完整的 pack/草稿模型被重建，shared settings 合并不丢用户键。 |
+| `test_mtp_qwen4_rt.py` | 四个草稿产物只在转换成功后发布，附带尺寸校验过的 `complete.json`；失败的运行保留先前产物集。indexer 张量按其真实 kind、行数与逐字节精确的载荷转换；`--plus-one-norms` 覆盖 indexer norm；没有 indexer 的旧 sidecar 仍能转换，且不携带任何此类张量；完成记录在两种情形下都如实写明 indexer 是否存在。 |
+| `test_qwen4_run.py` | 启动器，用假硬件与工具离线运行：`--check` 什么都不改，空闲显存不足与端口被占在准备之前被拒绝，构建使用检测到的架构与完整 requirements，不完整的 pack/草稿模型被重建，早于 indexer 的草稿记录被重转而当前记录被复用，shared settings 合并不丢用户键。 |
 
 服务侧改动有自己的回归测试——`serve.test_effort_paths` 与 `serve.test_model_card_sampling`
 （34 个测试：三条 API 路径上的 Qwen4 effort 方言，config/shared/settings，以及带显式覆盖的 Qwen4+MTP
