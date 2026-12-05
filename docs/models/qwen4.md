@@ -44,7 +44,9 @@ Useful options:
   top-scoring cold blocks from pinned RAM, passing 100% of NIAH checks through 256K on RTX 4090 D (`UD-IQ2_XS`). See
   [docs/BASINKV.md](../BASINKV.md) for flags and full 8K–256K measurements.
 - **Bring your own GGUF:** pass `--custom-gguf <path>` or inspect headers without downloading via
-  `START-HERE.bat --inspect <file-or-folder>`.
+  `START-HERE.bat --inspect <file-or-folder>`. A single-file GGUF without the MTP block (converted with llama.cpp's
+  `--no-mtp`) drafts from its MTP file: put `mtp-<name>-<quant>.gguf` in the same folder and setup passes it via
+  `--draft-model`. Without that file the model runs without drafting, and setup says so.
 
 ## Quantization choices
 
