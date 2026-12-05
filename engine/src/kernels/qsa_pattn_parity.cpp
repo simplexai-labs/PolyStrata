@@ -16,7 +16,9 @@
 // decode layout (so qsa_pattn_batch runs several batches).  The pattn scratch and the output are filled with
 // junk before each call, so a read of a block that was not written shows up as a difference.
 //
-//   qsa_pattn_parity [--device N]     exit 0: every case is bit-identical; 77: no GPU or a build without the kernels
+//   qsa_pattn_parity [--device N]     exit 0: every case is bit-identical; 1: a case differs, or the candidate declined
+//                                     a shape it is written for; 77: no GPU, a build without the kernels, or a query:KV
+//                                     ratio outside the kernels' {8, 12}
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
 #include "strata/kernels/qsa_pattn.hpp"
@@ -33,6 +35,17 @@
 #include <vector>
 
 namespace k = strata::kernels;
+
+// qsa_pattn.cu compiles its kernels only in the CUDA build with STRATA_EXPERIMENTAL_SM60; every other build links stubs
+// that answer false.  The same condition here, so a decline can be told apart from a build that has no kernels.
+#if !defined(__HIPCC__) && defined(STRATA_EXPERIMENTAL_SM60)
+constexpr bool kPattnBuilt = true;
+#else
+constexpr bool kPattnBuilt = false;
+#endif
+// The query:KV ratios the score / value kernels are written for (qsa_pattn.cu's G).  Declining one of them is a defect,
+// not a skip: reporting every decline as "no sm_6x kernels" hid that a 16:2 build (q4_lite, G = 8) ran no case at all.
+constexpr int kPattnRatios[] = {8, 12};
 
 namespace {
 void ck(cudaError_t e, const char* what) {
@@ -83,6 +96,8 @@ struct Harness {
     float *q = nullptr, *scratch_ref = nullptr, *scratch_new = nullptr, *attn_ref = nullptr, *attn_new = nullptr;
     int32_t *ids = nullptr, *steps = nullptr;
     int64_t max_q = 0, max_cap = 0;
+    int64_t ratio = 0;   // n_head / n_head_kv: the kernels' G
+    bool ratio_supported = false;
     std::vector<void*> to_free;
 
     template <typename T> T* keep(T* p) { to_free.push_back(p); return p; }
@@ -90,6 +105,9 @@ struct Harness {
     void init(std::mt19937& rng, int64_t max_q_, int64_t max_cap_) {
         max_q = max_q_;
         max_cap = max_cap_;
+        ratio = s.n_head_kv > 0 && s.n_head % s.n_head_kv == 0 ? s.n_head / s.n_head_kv : 0;
+        for (int r : kPattnRatios)
+            if (r == ratio) ratio_supported = true;
         const int64_t PS = s.page_size, pages = kCells / PS, H = s.n_head_kv, D = s.head_dim;
         std::vector<int32_t> tab((size_t) pages);   // logical page -> physical page: a permutation, with holes
         for (int64_t i = 0; i < pages; ++i) tab[(size_t) i] = (int32_t) i;
@@ -123,7 +141,8 @@ struct Harness {
         for (void* p : to_free) cudaFree(p);
     }
 
-    // returns 0 identical, 1 differs, -1 the candidate declined (build without the kernels)
+    // returns 0 identical, 1 differs (or declined a supported shape), -1 no kernels in this build, -2 a ratio the
+    // kernels are not written for
     int run(int64_t cap, int n_q, int scr_q, const std::vector<int32_t>& widths, std::mt19937& rng, bool on_pascal,
             long long& nonzero) {
         const int64_t D = s.head_dim, NH = s.n_head;
@@ -162,7 +181,14 @@ struct Harness {
         const uint64_t scratch_floats = (uint64_t) scr_q * k::qsa_decode_attn_scratch_floats(cap, s);
         const bool took = k::qsa_pattn_batch_any_arch(q, pools, ids, steps, cap, s, scratch_new, scratch_floats, attn_new,
                                                       n_q, nullptr);
-        if (!took) return -1;
+        if (!took) {
+            if (!kPattnBuilt) return -1;
+            if (!ratio_supported) return -2;
+            std::printf("FAIL: qsa_pattn_batch_any_arch declined G %lld (cap %lld, n_q %d, scratch %d queries), a ratio "
+                        "the kernels are written for\n",
+                        (long long) ratio, (long long) cap, n_q, scr_q);
+            return 1;
+        }
         ck(cudaDeviceSynchronize(), "candidate");
         ck(cudaMemcpy(b.data(), attn_new, n * 4, cudaMemcpyDeviceToHost), "read candidate");
         bool same = std::memcmp(a.data(), b.data(), n * 4) == 0;
@@ -243,8 +269,13 @@ int main(int argc, char** argv) {
                         widths.push_back(std::min<int32_t>((int32_t) cap, wc < n_base ? base_widths[wc] : base_widths[rng() % (uint32_t) n_base]));
                     long long nz = 0;
                     const int r = hx.run(cap, n_q, scr_q, widths, rng, on_pascal, nz);
-                    if (r < 0) {
+                    if (r == -1) {
                         std::puts("SKIP: this build has no sm_6x kernels (CUDA with STRATA_EXPERIMENTAL_SM60)");
+                        return 77;
+                    }
+                    if (r == -2) {
+                        std::printf("SKIP: query:KV ratio %lld is outside the pattn kernels' {8, 12}\n",
+                                    (long long) hx.ratio);
                         return 77;
                     }
                     nonzero_total += nz;
