@@ -5,7 +5,7 @@
 This page compares the two implementations that now exist for Qwen4-35B-A3B (`qwen4exp`):
 
 - **This branch** ([PR #430](https://github.com/simplexai-labs/PolyStrata/pull/430), `qwen4-35b` @ `52c562ff0`):
-  the model adapted to the existing **Strata engine path** — the `strata` binary built with
+  the model adapted to the existing **strata engine path** — the `strata` binary built with
   `-DSTRATA_GEOMETRY=q4_lite`, a preprocessed trunk view and native pack, an external Q8_0 MTP drafter
   runtime, and a fixed `--spec 2` verify window. The adaptation itself is described in [QWEN4.md](QWEN4.md).
 - **Upstream main** (@ `df2c3ff30`): a native Qwen4 implementation on the **strata-poly engine**

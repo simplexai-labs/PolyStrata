@@ -5,7 +5,7 @@
 本页比较 Qwen4-35B-A3B（`qwen4exp`）目前存在的两套实现：
 
 - **本分支**（[PR #430](https://github.com/simplexai-labs/PolyStrata/pull/430)，`qwen4-35b` @ `52c562ff0`）：
-  将模型适配到既有的 **Strata 引擎路径**——以 `-DSTRATA_GEOMETRY=q4_lite` 构建的 `strata` 二进制、
+  将模型适配到既有的 **strata 引擎路径**——以 `-DSTRATA_GEOMETRY=q4_lite` 构建的 `strata` 二进制、
   预处理的 trunk 视图与 native pack、外部 Q8_0 MTP 草稿运行时，以及固定的 `--spec 2` 验证窗口。
   适配本身见 [QWEN4.md](QWEN4.md)。
 - **上游 main**（@ `df2c3ff30`）：**strata-poly 引擎**上的原生 Qwen4 实现

@@ -1,7 +1,7 @@
 """terminal/tools/qwen4_split_gguf.py - a trunk-view GGUF for Qwen4-35B-A3B, from the published Unsloth file.
 
 The published file is llama.cpp's layout: `block_count` 41 (40 trunk layers + the in-file MTP block `blk.40`) and
-merged tensors (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`).  Strata's qwen4exp layout wants the trunk
+merged tensors (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`).  PolyStrata's qwen4exp layout wants the trunk
 alone, with those tensors apart.  This tool writes one GGUF that is exactly that:
 
   * `qwen4exp.block_count` = trunk (block_count - nextn_predict_layers), and `nextn_predict_layers` is dropped;

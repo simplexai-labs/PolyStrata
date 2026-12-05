@@ -5,7 +5,7 @@ This page is for people who run [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen
 `qwen4exp`: 40 trunk layers, 30 of them recurrent (GDN) and 10 full attention with a compressed KV selection (QSA),
 plus hyper-connections on every block. For sizes and memory see [MODELS.md](MODELS.md).
 
-For how this Strata-engine adaptation relates to upstream main's native `strata-poly` Qwen4 implementation —
+For how this strata-engine adaptation relates to upstream main's native `strata-poly` Qwen4 implementation —
 route differences, default behaviour and a same-box measurement snapshot — see
 [QWEN4_ENGINE_PATHS.md](QWEN4_ENGINE_PATHS.md) ([中文版](QWEN4_ENGINE_PATHS.zh-CN.md)).
 
@@ -164,7 +164,7 @@ cmake --build build-q4lite --target strata -j"$(nproc)"
 ## Serving it
 
 The run config is `terminal/strata-qwen4-35b-ud-iq4_xs.json`; `terminal/models.json` supplies the registry facts the
-engine path cannot derive from a `--model` argument (this config names its file with `--native`, which the Strata
+engine path cannot derive from a `--model` argument (this config names its file with `--native`, which the PolyStrata
 engine's main argument loop reads — `--model` is only recognised by the qwen35moe family pre-scan).
 
 The config is **not in the repository**: `.gitignore` excludes `/terminal/strata-*.json`, because it names paths on one
