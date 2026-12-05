@@ -195,7 +195,8 @@ class EffortPaths(unittest.TestCase):
 
 
 class Qwen4EffortPaths(unittest.TestCase):
-    """Qwen4's own template dialect: high stays high, medium is not a level, and MTP is irrelevant here.
+    """Qwen4's own template dialect: high stays high, client medium maps to high (the template itself has no
+    medium and would raise), and MTP is irrelevant here.
 
     A minimal template is deliberate.  The generic Qwen template maps high to xhigh itself, which would hide
     a frontend that made the same mistake before the model's template ever saw the value.
@@ -254,12 +255,13 @@ class Qwen4EffortPaths(unittest.TestCase):
         self.assertIsNone(self.svc.family)
         self.assertEqual(frontend.effort_kwargs("high"), {"reasoning_effort": "high"})
         self.assertEqual(frontend.effort_kwargs("xhigh"), {"reasoning_effort": "xhigh"})
+        self.assertEqual(frontend.effort_kwargs("medium"), {"reasoning_effort": "high"})
         with self.assertRaises(ValueError):
-            frontend.effort_kwargs("medium")
+            frontend.effort_kwargs("huge")
 
     def test_openai_effort_levels(self):
         cases = ((None, "high"), ("none", "off"), ("off", "off"), ("minimal", "off"),
-                 ("low", "low"), ("high", "high"), ("xhigh", "xhigh"), ("max", "xhigh"),
+                 ("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "xhigh"), ("max", "xhigh"),
                  ("HIGH", "high"), (False, "off"))
         for given, want in cases:
             body = {"messages": MSG, **({} if given is None else {"reasoning_effort": given})}
@@ -271,10 +273,11 @@ class Qwen4EffortPaths(unittest.TestCase):
             want = "off" if (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False else \
                 (body.get("reasoning") or body.get("chat_template_kwargs"))["effort" if "reasoning" in body else "reasoning_effort"]
             self.assertEqual(self.level("/v1/chat/completions", body), want)
-        self.assertEqual(self.post("/v1/chat/completions", {"messages": MSG, "reasoning_effort": "medium"}), 400)
+        self.assertEqual(self.level("/v1/chat/completions", {"messages": MSG, "reasoning_effort": "medium"}), "high")
+        self.assertEqual(self.post("/v1/chat/completions", {"messages": MSG, "reasoning_effort": "huge"}), 400)
 
     def test_anthropic_effort_and_budget(self):
-        for given, want in (("low", "low"), ("high", "high"), ("xhigh", "xhigh")):
+        for given, want in (("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "xhigh")):
             with self.subTest(effort=given):
                 self.assertEqual(self.level("/v1/messages", {"messages": MSG, "max_tokens": 50,
                                                              "output_config": {"effort": given}}), want)
@@ -286,20 +289,23 @@ class Qwen4EffortPaths(unittest.TestCase):
         self.assertEqual(self.level("/v1/messages", {"messages": MSG, "max_tokens": 50,
                                                      "thinking": {"type": "disabled"}}), "off")
         self.assertEqual(self.level("/v1/messages", {"messages": MSG, "max_tokens": 50}), "high")
+        self.assertEqual(self.level("/v1/messages", {"messages": MSG, "max_tokens": 50,
+                                                     "output_config": {"effort": "medium"}}), "high")
         self.assertEqual(self.post("/v1/messages", {"messages": MSG, "max_tokens": 50,
-                                                    "output_config": {"effort": "medium"}}), 400)
+                                                    "output_config": {"effort": "huge"}}), 400)
 
     def test_responses_effort_levels(self):
-        for given, want in (("low", "low"), ("high", "high"), ("xhigh", "xhigh"),
+        for given, want in (("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "xhigh"),
                             ("none", "off"), ("minimal", "off")):
             with self.subTest(given=given):
                 self.assertEqual(self.level("/v1/responses", {"input": "hello", "reasoning": {"effort": given}}), want)
         self.assertEqual(self.level("/v1/responses", {"input": "hello"}), "high")
-        self.assertEqual(self.post("/v1/responses", {"input": "hello", "reasoning": {"effort": "medium"}}), 400)
+        self.assertEqual(self.level("/v1/responses", {"input": "hello", "reasoning": {"effort": "medium"}}), "high")
+        self.assertEqual(self.post("/v1/responses", {"input": "hello", "reasoning": {"effort": "huge"}}), 400)
 
     def test_config_and_shared_levels_reach_every_api(self):
         for source in ("config", "shared"):
-            for given, want in (("low", "low"), ("high", "high"), ("xhigh", "xhigh"), ("off", "off")):
+            for given, want in (("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "xhigh"), ("off", "off")):
                 self.svc.config_effort = given if source == "config" else None
                 self.svc.shared = {"reasoning_effort": given} if source == "shared" else {}
                 for path, body in (("/v1/chat/completions", {"messages": MSG}),
@@ -309,19 +315,20 @@ class Qwen4EffortPaths(unittest.TestCase):
                         self.assertEqual(self.level(path, body), want)
 
     def test_shared_settings_and_config_validate_qwen4_levels(self):
-        for given in ("none", "off", "low", "high", "xhigh"):
+        for given in ("none", "off", "low", "medium", "high", "xhigh"):
             with self.subTest(given=given):
                 self.assertEqual(clean_shared_defaults({"reasoning_effort": given}, qwen4=True),
                                  {"reasoning_effort": given})
                 self.assertEqual(model_settings({"reasoning_effort": given}, qwen4=True)["config_effort"], given)
-        for given in ("medium", "huge"):
+        for given in ("huge",):
             with self.subTest(invalid=given):
                 with self.assertRaises(ValueError):
                     clean_shared_defaults({"reasoning_effort": given}, qwen4=True)
                 with self.assertRaises(ValueError):
                     model_settings({"reasoning_effort": given}, qwen4=True)
         self.assertEqual(self.post("/settings", {"defaults": {"reasoning_effort": "xhigh"}}), 200)
-        self.assertEqual(self.post("/settings", {"defaults": {"reasoning_effort": "medium"}}), 400)
+        self.assertEqual(self.post("/settings", {"defaults": {"reasoning_effort": "medium"}}), 200)
+        self.assertEqual(self.post("/settings", {"defaults": {"reasoning_effort": "huge"}}), 400)
         path = Path(self.tmp.name) / "shared.json"
         path.write_text(json.dumps({"reasoning_effort": "xhigh", "max_tokens": 32}), encoding="utf-8")
         self.assertEqual(load_shared_settings(path, qwen4=True), {"reasoning_effort": "xhigh", "max_tokens": 32})

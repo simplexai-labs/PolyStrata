@@ -181,10 +181,12 @@ EFFORT = {"none": None, "off": None, "minimal": None, "disabled": None, "false":
 
 
 _EFFORT_QWEN = dict(EFFORT)
-# Qwen4's own template has xhigh/high/low/off, defaults to high, and has no medium.  It shares the GGUF
-# architecture qwen4exp with Qwen3.8, so Service selects this table only from the tokenizer's pre="qwen4".
+# Qwen4's own template has xhigh/high/low/off, defaults to high, and has no medium: the template raises on
+# 'medium', so client 'medium' maps to the default 'high' instead of erroring; 'high' stays 'high' (not 'xhigh'
+# as on Qwen3.8).  It shares the GGUF architecture qwen4exp with Qwen3.8, so Service selects this table only
+# from the tokenizer's pre="qwen4".
 _EFFORT_QWEN4 = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
-                 "low": "low", "high": "high", "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
+                 "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
 _EFFORT_INKLING = {"none": None, "off": None, "disabled": None, "false": None,
                    "minimal": "minimal", "low": "low", "medium": 0.4, "high": "high",
                    "xhigh": "xhigh", "max": "max", "maximum": "max"}
@@ -239,7 +241,7 @@ def effort_kwargs(value) -> dict:
         raise ValueError(f"unknown reasoning effort {value!r}: use none, minimal, low, medium, high, xhigh, max or 0..0.99")
     key = str(value).strip().lower()
     if key not in EFFORT:
-        choices = "none, off, low, high or xhigh" if _FAMILY == "qwen4" else "none, low, medium or high"
+        choices = "none, off, low, medium, high or xhigh" if _FAMILY == "qwen4" else "none, low, medium or high"
         raise ValueError(f"unknown reasoning effort {value!r}: use {choices}")
     level = EFFORT[key]
     return {"enable_thinking": False} if level is None else {"reasoning_effort": level}
