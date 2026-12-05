@@ -144,8 +144,8 @@ Measured: asked in Chinese "What is the capital of France? Answer with one word"
 
 ## Reasoning effort and sampling
 
-**Reasoning effort uses Qwen4's own words:** `xhigh`, `high`, `low`, `off`, default `high` — **there is no
-`medium`**. Sending `medium` is an error that lists the valid words; `max`/`maximum` mean `xhigh`, and
+**Reasoning effort uses Qwen4's own words:** `xhigh`, `high`, `low`, `off`, default `high` — the template itself
+has no `medium`, so a client's `medium` maps to `high` instead of erroring; `max`/`maximum` mean `xhigh`, and
 `none`/`minimal`/`disabled`/`false` mean `off`. Anthropic's `thinking.budget_tokens` maps to the official levels:
 below 2048 → `low`, 2048-8191 → `high`, 8192 and above → `xhigh`. The dialect is selected from the tokenizer's
 `pre="qwen4"`, not from the GGUF architecture name — Qwen3.8-Flash-Next shares `qwen4exp` and keeps the generic

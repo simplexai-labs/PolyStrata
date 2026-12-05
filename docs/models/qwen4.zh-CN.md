@@ -119,8 +119,8 @@ MTP `--spec 2`，测到约 180 tokens/s（[#7780](https://github.com/Niko1221/St
 
 ## 思考力度与采样
 
-**思考力度（reasoning effort）用 Qwen4 自己的词：**`xhigh`、`high`、`low`、`off`，默认 `high`，**没有 `medium`**。
-传 `medium` 会报错并列出可用的词；`max`/`maximum` 等价于 `xhigh`，`none`/`minimal` 等等价于 `off`。
+**思考力度（reasoning effort）用 Qwen4 自己的词：**`xhigh`、`high`、`low`、`off`，默认 `high`；模板本身**没有 `medium`**，
+客户端传 `medium` 会映射为 `high` 而不是报错；`max`/`maximum` 等价于 `xhigh`，`none`/`minimal` 等等价于 `off`。
 Anthropic 接口的 `thinking.budget_tokens` 按官方档位映射：小于 2048 → `low`，2048–8191 → `high`，8192 及以上 → `xhigh`。
 这套词由分词器的 `pre="qwen4"` 识别，不看 GGUF 架构名——Qwen3.8-Flash-Next 与本模型共用 `qwen4exp`，仍用原来的通用词表。
 

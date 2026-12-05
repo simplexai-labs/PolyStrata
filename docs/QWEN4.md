@@ -266,8 +266,9 @@ config value, and Anthropic's `thinking.budget_tokens` maps to it; `0` or absent
 that genuinely need long deliberation.
 
 **Reasoning effort: Qwen4's own words.** The official levels are `xhigh`, `high`, `low` and `off`, default `high`;
-there is no `medium`. The server accepts those words (plus the usual off-aliases `none`/`minimal`/`disabled`/`false`,
-and `max`/`maximum` for `xhigh`) and rejects `medium` with an error that lists the valid choices. Anthropic's
+the template itself has no `medium`. The server accepts those words (plus the usual off-aliases
+`none`/`minimal`/`disabled`/`false`, and `max`/`maximum` for `xhigh`) and maps a client's `medium` to the default
+`high` instead of erroring, so clients that only know the generic words keep working. Anthropic's
 `thinking.budget_tokens` maps to `low` below 2048, `high` from 2048 to 8191, and `xhigh` from 8192. The dialect is
 selected from the tokenizer's `pre="qwen4"`, **not** from the GGUF architecture: Qwen3.8-Flash-Next shares `qwen4exp`
 and keeps the generic Qwen words. The same dialect applies to the run config, the shared settings and `POST /settings`,
@@ -513,6 +514,9 @@ The serving changes have their own regressions — `serve.test_effort_paths` and
 (34 tests: the Qwen4 effort dialect on all three API paths, config/shared/settings, and the Qwen4+MTP model-card
 defaults with explicit overrides) — and were re-run together with the wider serving suite around them (19 modules
 covering the frontend, models, settings, security, reasoning and thinking paths): 826 tests, 3 skipped, all passing.
+The effort dialect maps a client's `medium` to `high` (the template itself has no `medium` and would raise): the
+updated `Qwen4EffortPaths` regressions failed on the old code first — 19 tests, 13 failures and 2 errors, all on the
+`medium` paths — and pass after the mapping was added to the frontend table and the shared-settings validator.
 
 The engine-side work has its own regressions, run against a GPU build (`build-q4lite-tests`, sm_86):
 

@@ -245,9 +245,10 @@ cd terminal
 `reasoning_budget_tokens` 覆盖配置值，Anthropic 的 `thinking.budget_tokens` 映射到它；`0` 或缺省表示不限。
 确实需要长时间思考的任务可以调大。
 
-**思考力度：Qwen4 自己的词。**官方档位是 `xhigh`、`high`、`low` 与 `off`，默认 `high`；没有 `medium`。
+**思考力度：Qwen4 自己的词。**官方档位是 `xhigh`、`high`、`low` 与 `off`，默认 `high`；模板本身没有 `medium`。
 服务端接受这些词（外加常见的 off 别名 `none`/`minimal`/`disabled`/`false`，以及 `xhigh` 的 `max`/`maximum`），
-并以列出有效选项的错误拒绝 `medium`。Anthropic 的 `thinking.budget_tokens` 映射为：低于 2048 → `low`，
+客户端传 `medium` 时映射为默认的 `high` 而不是报错，只认通用档位的客户端因此不会中断。
+Anthropic 的 `thinking.budget_tokens` 映射为：低于 2048 → `low`，
 2048 到 8191 → `high`，8192 起 → `xhigh`。方言由分词器的 `pre="qwen4"` 选定，**不是**由 GGUF 架构选定：
 Qwen3.8-Flash-Next 同样使用 `qwen4exp`，仍保留通用 Qwen 词表。同一套方言适用于运行配置、shared settings 与
 `POST /settings`，并且分词器在配置的 effort 值被校验之前读取，所以带 `xhigh` 的 Qwen4 配置能加载。
@@ -479,6 +480,9 @@ cd terminal
 （34 个测试：三条 API 路径上的 Qwen4 effort 方言，config/shared/settings，以及带显式覆盖的 Qwen4+MTP
 模型卡默认值）——并与周围更大的服务套件一起重跑（19 个模块，覆盖前端、models、settings、安全、reasoning
 与 thinking 路径）：826 个测试，3 个跳过，全部通过。
+effort 方言把客户端的 `medium` 映射为 `high`（模板本身没有 `medium`，直接传会抛错）：更新后的 `Qwen4EffortPaths`
+回归先在旧代码上失败——19 个测试，13 个失败、2 个错误，全部落在 `medium` 路径——在前端词表与 shared settings
+校验器加入映射后通过。
 
 引擎侧工作有自己的回归测试，在 GPU 构建（`build-q4lite-tests`，sm_86）上运行：
 
