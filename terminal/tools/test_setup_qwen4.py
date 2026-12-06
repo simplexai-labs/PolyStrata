@@ -336,6 +336,24 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
             rc, out = quiet(setup.install_qwen4, a, "qwen4", gpu, hip, 13, [], 64.0, t / "data", [], 8080, None)
         return rc, out, eng, ran_cmds, downloaded
 
+    def test_gguf_dir_finds_vision_projector_in_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            fam = setup.QWEN4_FAMILIES["qwen4"]
+            folder = t / "UD-IQ2_XS"
+            folder.mkdir()
+            for i in range(1, fam["shards"] + 1):
+                (folder / fam["file"].format(q=folder.name, i=i)).touch()
+            projector = t / fam["mmproj"]
+            projector.write_bytes(b"stub")
+            a = self._base_args(t, model=folder.name, gguf_dir=str(folder), mtp="off")
+            with mock.patch.dict(fam["sha256"], {projector.name: (4, "unused")}):
+                rc, _, _, _, downloads = self._run_install(t, a)
+            self.assertEqual(rc, 0)
+            cfg = json.loads((t / "strata-qwen4-ud-iq2_xs.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["vision"]["mmproj"], str(projector))
+            self.assertFalse(any(dst.name == projector.name for _, dst in downloads))
+
     def test_install_qwen4_uses_strata_poly_tokenizer_and_no_iq_pack(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)

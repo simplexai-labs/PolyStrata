@@ -13013,6 +13013,9 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
             cands = list(folder.glob("*mmproj*.gguf"))
             if len(cands) == 1:
                 mmproj = cands[0]
+        if a.gguf_dir and not mmproj.is_file():
+            size = fam["sha256"][fam["mmproj"]][0]
+            mmproj = mmproj_beside(folder, fam["mmproj"], size) or mmproj
         if not _sg and not a.gguf_dir and not (mmproj.exists() and done(mmproj)):
             if share_sibling_file(mmproj, Path(a.models_dir), mmproj.name, fam["sha256"][mmproj.name][0]):
                 say(f"  {mmproj.name}: reused from another Qwen4 size (no download)")
