@@ -1092,6 +1092,9 @@ app from [Connecting apps](#connecting-apps)) or in the terminal (`python polyst
 
 - **Monitor:** what the model is doing (reading the prompt, with progress, or writing, at how many tokens/s); GPU load,
   VRAM, temperature, power and PCIe traffic; CPU and disk; the conversation cache and the MCP servers.
+  `STRATA_MONITOR_NET=1` (set where the server starts) adds a **Network in** card: MB/s received over the machine's network
+  cards, with Mbit/s and MB/s sent under it. It counts the cards that are up and leaves out loopback, containers, bridges
+  and VPN tunnels. Unset, the server reads no network counters and `/metrics` is as before. Needs `psutil`.
 - **Requests:** always there. With the [API request monitor](#api-request-monitor) on, it has a button that opens
   `/api-monitor` in a browser tab of its own (the page's security policy allows no frames); with the monitor off, it says
   how to turn it on.

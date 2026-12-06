@@ -184,9 +184,12 @@ const METRICS = [
   {key: "pcie", label: "PCIe", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
   {key: "cpu", label: "CPU", icon: "cpu", unit: "%", series: "cpu", max: 100},
   {key: "disk", label: "Disk read", icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
+  // #447: shown only when the server runs with STRATA_MONITOR_NET=1 (its /metrics then has net_rx_mb)
+  {key: "net", label: "Network in", icon: "download", unit: "MB/s", series: "net_rx_mb", tone: "info", optIn: true,
+   hint: "Bytes received over the network cards (internet and LAN); loopback, containers, bridges and VPN tunnels left out."},
 ];
 $("metrics").innerHTML = METRICS.map((m) => `
-  <div class="st-card metric-card${m.key === "model" ? " model-card" : ""}"><div class="st-metric">
+  <div class="st-card metric-card${m.key === "model" ? " model-card" : ""}"${m.optIn ? ` id="mc-${m.key}" hidden` : ""}><div class="st-metric">
     <span class="st-metric__label" id="ml-${m.key}"${m.hint ? ` title="${esc(m.hint)}"` : ""}>${icon(m.icon, "st-icon st-icon--sm")}${esc(m.label)}</span>
     ${m.key === "speed" ? `<div class="speed-values">
       <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">Decode</span><span class="st-metric__sub speed-range" id="sr-speed"></span></div>
@@ -211,6 +214,16 @@ function spark(id, values, max) {
   svg.querySelector(".line").setAttribute("d", line);
   svg.querySelector(".area").setAttribute("d", `${line}L100,32L0,32Z`);
 }
+// The Network card (#447): MB/s received; under it the cards counted, the same in Mbit/s, and MB/s sent
+function netLine(hw) {
+  const num = (v) => fmt(v, v < 10 ? 1 : 0);
+  if (hw.net_rx_mb == null) return {value: null, sub: hw.net_nics && !hw.net_nics.length ? "no network card up" : ""};
+  const parts = hw.net_nics && hw.net_nics.length ? [hw.net_nics.join(" + ")] : [];
+  parts.push(`${num(hw.net_rx_mb * 8.388608)} Mbit/s`);
+  if (hw.net_tx_mb != null) parts.push(`out ${num(hw.net_tx_mb)} MB/s`);
+  return {value: num(hw.net_rx_mb), sub: parts.join(" · ")};
+}
+
 function setMetric(key, value, unit, sub, why) {
   $(`mv-${key}`).innerHTML = value == null ? "–" : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
   $(`ms-${key}`).textContent = sub || "";
@@ -721,6 +734,12 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
               hw.disk_write_mb == null ? "" : `write ${fmt(hw.disk_write_mb, 1)} MB/s`);
   }
   spark("sp-disk", h.disk_read_mb);
+  $("mc-net").hidden = !("net_rx_mb" in hw);
+  if ("net_rx_mb" in hw) {
+    const net = netLine(hw);
+    setMetric("net", net.value, "MB/s", st.psutil ? net.sub : "needs psutil (setup installs it)");
+    spark("sp-net", h.net_rx_mb);
+  }
   // power and temperature averages (#4968); after the cards block above so that block stays self-contained
   sampleHw(hw, !!live.state && live.state !== "idle" && live.state !== "unloaded", `${totals && totals.since}|${eng.model || ""}`);
 

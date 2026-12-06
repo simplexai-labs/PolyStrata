@@ -1749,7 +1749,38 @@ def pcie_bottleneck(reads) -> dict | None:
             "width_max": r.get("pcie_width_max")}
 
 
+# The Monitor's Network card (#447) is opt-in: STRATA_MONITOR_NET=1. Unset, the sampler reads no network counters and
+# /metrics has no net_* fields, as before.
+NET_ENV = "STRATA_MONITOR_NET"
+# interfaces the card leaves out: loopback, containers, bridges, VMs and tunnels (their bytes also cross a real card)
+NET_SKIP = ("docker", "veth", "br-", "virbr", "vmnet", "vboxnet", "tun", "tap", "wg", "tailscale", "zt")
+_NET_LOOPBACK = re.compile(r"lo\d*$|.*loopback", re.IGNORECASE)    # lo, lo0 (macOS), Windows' Loopback Pseudo-Interface
+
+
+def net_cards(counters, stats):
+    """The interfaces the Network card adds up: the names in `counters` (psutil's per-NIC counters) that are up in `stats`
+    (psutil's net_if_stats; None when it could not be read: every name counts) and are not loopback or virtual."""
+    up = set(counters) if stats is None else {n for n, st in stats.items() if st.isup}
+    return sorted(n for n in counters if n in up and not n.lower().startswith(NET_SKIP) and not _NET_LOOPBACK.match(n))
+
+
+def net_rate(prev, now):
+    """MB/s received and sent between two readings (time, bytes received, bytes sent, card names). None, None for the
+    first reading, a clock that did not move on, a counter that went back, or a different set of cards (a cable plugged
+    in or out would show its whole counter as one second's traffic)."""
+    if prev is None or now[0] <= prev[0] or now[1] < prev[1] or now[2] < prev[2] or now[3] != prev[3]:
+        return None, None
+    dt = now[0] - prev[0]
+    return (now[1] - prev[1]) / dt / 2**20, (now[2] - prev[2]) / dt / 2**20
+
+
 class Telemetry:
+    # the Network card's switch and state (#447): off unless __init__ finds STRATA_MONITOR_NET=1; class defaults so a Telemetry
+    # built without __init__ (the tests' stand-ins) samples as before
+    net = False
+    _net_prev = None
+    _net_hist = ()
+
     def __init__(self, extra=None, gpu_index=0, gpu_indices=None, amd=False):
         """`extra()` -> dict of more series to record each second (the server's tok/s).  `gpu_index`: the card the
         engine runs on, numbered as nvidia-smi and NVML number them (by PCI bus); `gpu_indices`: all of them when
@@ -1805,6 +1836,9 @@ class Telemetry:
             "psutil": self.ps is not None,
         }
         self._disk_prev = None
+        self.net = os.environ.get(NET_ENV) == "1"
+        self._net_prev = None
+        self._net_hist = ("net_rx_mb", "net_tx_mb") if self.net else ()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -1824,6 +1858,25 @@ class Telemetry:
             return None, None
         dt = t - prev[0]
         return (c.read_bytes - prev[1]) / dt / 2**20, (c.write_bytes - prev[2]) / dt / 2**20
+
+    def _net(self):
+        """The Network card's reading (STRATA_MONITOR_NET=1): MB/s received and sent over net_cards(), and their names."""
+        if not self.ps:
+            return None, None, None
+        try:
+            per = self.ps.net_io_counters(pernic=True) or {}
+        except (OSError, RuntimeError):
+            return None, None, None
+        try:
+            stats = self.ps.net_if_stats()
+        except (OSError, RuntimeError):
+            stats = None
+        names = net_cards(per, stats)
+        now = (time.time(), sum(per[n].bytes_recv for n in names), sum(per[n].bytes_sent for n in names), names)
+        prev, self._net_prev = self._net_prev, now
+        if not names:
+            return None, None, names
+        return (*net_rate(prev, now), names)
 
     def sample(self):
         s = {}
@@ -1870,6 +1923,8 @@ class Telemetry:
             if used is not None:
                 s["ram_used"], s["ram_total"] = used, cg.mem
         s["disk_read_mb"], s["disk_write_mb"] = self._disk()
+        if self.net:
+            s["net_rx_mb"], s["net_tx_mb"], s["net_nics"] = self._net()
         if self.extra:
             try:
                 s.update(self.extra())
@@ -1902,7 +1957,7 @@ class Telemetry:
             with self.lock:
                 self.now = s
                 for k in ("gpu_util", "gpu_mem_used", "gpu_temp", "gpu_power", "gpu_pcie_rx_mb", "cpu", "ram_used",
-                          "disk_read_mb", "tok_s", "prefill_tok_s_mean"):
+                          "disk_read_mb", "tok_s", "prefill_tok_s_mean") + self._net_hist:
                     v = s.get(k)
                     self.hist[k].append(round(v, 2) if isinstance(v, float) else v)
             self._stop.wait(1.0)
