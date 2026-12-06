@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -292,7 +293,7 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
         defaults.update(overrides)
         return argparse.Namespace(**defaults)
 
-    def _run_install(self, t: Path, a: argparse.Namespace, *, gpu=None, hip: bool = False):
+    def _run_install(self, t: Path, a: argparse.Namespace, *, gpu=None, hip: bool = False, verify=None):
         gpu = gpu or GPU_NV
         eng = t / setup.ENGINE_POLY_DIR
         eng.mkdir(parents=True, exist_ok=True)
@@ -330,7 +331,7 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
                 mock.patch.object(setup, "engine_lib_dirs", lambda e: []), \
                 mock.patch.object(setup, "download", fake_download), \
                 mock.patch.object(setup, "check_shards", lambda shards: None), \
-                mock.patch.object(setup, "verify_sha256", lambda *a, **k: None), \
+                mock.patch.object(setup, "verify_sha256", verify or (lambda *a, **k: None)), \
                 mock.patch.object(setup, "run", fake_run), \
                 mock.patch.object(setup, "write_run_script", lambda tag, cfg, port, *_: t / f"run-{tag}.bat"):
             rc, out = quiet(setup.install_qwen4, a, "qwen4", gpu, hip, 13, [], 64.0, t / "data", [], 8080, None)
@@ -347,8 +348,17 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
             projector = t / fam["mmproj"]
             projector.write_bytes(b"stub")
             a = self._base_args(t, model=folder.name, gguf_dir=str(folder), mtp="off")
-            with mock.patch.dict(fam["sha256"], {projector.name: (4, "unused")}):
-                rc, _, _, _, downloads = self._run_install(t, a)
+            real_verify = setup.verify_sha256
+
+            def verify(path, *args, **kwargs):
+                if path == projector:
+                    real_verify(path, *args, **kwargs)
+
+            digest = hashlib.sha256(b"stub").hexdigest()
+            with mock.patch.dict(fam["sha256"], {projector.name: (4, digest)}), mock.patch.object(setup, "ROOT", t):
+                rc, _, _, _, downloads = self._run_install(t, a, verify=verify)
+                self.assertFalse(projector.with_name(projector.name + ".done").exists())
+                self.assertEqual(setup._kept_mark(projector).read_text(), "sha256 " + digest)
             self.assertEqual(rc, 0)
             cfg = json.loads((t / "strata-qwen4-ud-iq2_xs.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["vision"]["mmproj"], str(projector))

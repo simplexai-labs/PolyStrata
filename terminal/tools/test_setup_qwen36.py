@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import re
@@ -106,6 +107,7 @@ class InstallOwnPath(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.real_verify = setup.verify_sha256
         self.calls = []
         self.families = {"qwen4exp", "qwen35moe"}
         self.hip_reader = True
@@ -187,11 +189,20 @@ class InstallOwnPath(unittest.TestCase):
         folder = self.root / "UD-Q4_K_XL"
         folder.mkdir()
         (folder / "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf").touch()
-        projector = self.root / "mmproj-F16.gguf"
+        projector = self.root / "models" / "mmproj-F16.gguf"
+        projector.parent.mkdir()
         projector.write_bytes(b"stub")
         fam = setup.OWN_PATH_FAMILIES["qwen36-strata"]
-        with mock.patch.dict(fam["sha256"], {projector.name: (4, "unused")}):
+        digest = hashlib.sha256(b"stub").hexdigest()
+
+        def verify(path, *args, **kwargs):
+            if path == projector:
+                self.real_verify(path, *args, **kwargs)
+
+        with mock.patch.dict(fam["sha256"], {projector.name: (4, digest)}), mock.patch.object(setup, "verify_sha256", verify):
             rc, out = self.install(model=folder.name, vision="cpu", gguf_dir=str(folder))
+        self.assertFalse(projector.with_name(projector.name + ".done").exists())
+        self.assertEqual(setup._kept_mark(projector).read_text(), "sha256 " + digest)
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.cfg["vision"]["mmproj"], str(projector))
         self.assertFalse(any(c[0] == "get" for c in self.calls))
@@ -208,6 +219,13 @@ class InstallOwnPath(unittest.TestCase):
                  calibrate=False, parallel=None, build=True, experimental_speed_projection=False, mtp="off")
         gpu = {"index": 0, "count": 1, "vram_gb": 16.0, "name": "Test GPU"}
         cached = Path(a.models_dir) / (fam["tag"] + folder.name) / projector.name
+        digest = hashlib.sha256(b"stub").hexdigest()
+
+        def verify_then_stop(path, *args, **kwargs):
+            if path == projector:
+                self.real_verify(path, *args, **kwargs)
+            raise StopIteration
+
         for case, expected, own, downloads in (("shared", projector, True, []),
                                                 ("cached", cached, False, []),
                                                 ("truncated", cached, False, [cached])):
@@ -219,15 +237,19 @@ class InstallOwnPath(unittest.TestCase):
                     cached.write_bytes(b"stub")
                 else:
                     cached.unlink(missing_ok=True)
-                with mock.patch.dict(fam["sha256"], {projector.name: (4, "unused")}), \
+                with mock.patch.dict(fam["sha256"], {projector.name: (4, digest)}), \
                         mock.patch.object(setup, "get_llama_cpp", return_value=None), \
                         mock.patch.object(setup, "engine_lib_dirs", return_value=[]), \
                         mock.patch.object(setup, "build_engine_poly", return_value=self.root), \
                         mock.patch.object(setup, "check_shards"), mock.patch.object(setup, "verify_poly_own"), \
-                        mock.patch.object(setup, "verify_sha256", side_effect=StopIteration) as verify:
+                        mock.patch.object(setup, "verify_sha256", side_effect=verify_then_stop) as verify:
                     with self.assertRaises(StopIteration):
                         run(setup.poly_setup, a, "qwen36", gpu, False, 13, [], 64.0, self.root, [], 8080, None)
-                verify.assert_called_once_with(expected, 4, "unused", own=own)
+                verify.assert_called_once_with(expected, 4, digest, own=own)
+                self.assertFalse(setup._is_own_file(projector))
+                if case == "shared":
+                    self.assertFalse(projector.with_name(projector.name + ".done").exists())
+                    self.assertEqual(setup._kept_mark(projector).read_text(), "sha256 " + digest)
                 self.assertEqual([c[2] for c in self.calls if c[0] == "get"], downloads)
 
     def test_gguf_dir_without_the_file_still_says_it_is_missing(self):
