@@ -1971,11 +1971,14 @@ void launch_wide(const void* weights, const void* x_q8_1, float* y, int n_in, in
         bool eligible = false;
         if constexpr (std::is_same_v<F, WideQ4K>)
             eligible = (n_in == 2560 && (n_out == 6144 || n_out == 10240 || n_out == 12288)) ||
-                       (n_in == 6144 && n_out == 2560);
+                       (n_in == 6144 && n_out == 2560) ||
+                       (n_in == 2048 && (n_out == 12288 || n_out == 8192 || n_out == 4096 || n_out == 2048 || n_out == 1024)) ||
+                       (n_in == 4096 && n_out == 2048);
         if constexpr (std::is_same_v<F, WideQ5K>)
             eligible = (n_in == 2560 && n_out == 12288) || (n_in == 6144 && n_out == 2560) ||
-                       (n_in == 2048 && (n_out == 8192 || n_out == 4096));
-        if (eligible && NCOLS <= 4) {
+                       (n_in == 2048 && (n_out == 12288 || n_out == 8192 || n_out == 4096 || n_out == 2048 || n_out == 1024)) ||
+                       (n_in == 4096 && n_out == 2048);
+        if (eligible && NCOLS <= 8) {
             rpw = 2;
             static const bool note = [] {
                 std::fprintf(stderr, "strata: shape-guarded Q4_K/Q5_K dense row reuse enabled\n");
@@ -3145,7 +3148,7 @@ void native_mmvq_q6k_planar_rpw_kernel(const uint8_t* __restrict__ qlp, const ui
         }
 }
 inline int q6_planar_rpw() {
-    static const int v = std::getenv("STRATA_Q6_PLANAR_RPW") ? std::atoi(std::getenv("STRATA_Q6_PLANAR_RPW")) : 1;
+    static const int v = std::getenv("STRATA_Q6_PLANAR_RPW") ? std::atoi(std::getenv("STRATA_Q6_PLANAR_RPW")) : 2;
     return v;
 }
 
@@ -3205,7 +3208,9 @@ bool q6_planar_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
     auto& registry = q6_planar_registry();
     if (registry.empty() || ncols < 1) return false;
     const auto found = registry.find(weights);
-    if (found == registry.end() || found->second.n_in != n_in || found->second.n_out != n_out) return false;
+    if (found == registry.end() || found->second.n_in != n_in || n_out <= 0 || n_out > found->second.n_out) return false;
+    Q6Planar sliced = found->second;
+    sliced.n_out = n_out;
     validate_shape(n_in, std::min(ncols, 8), 256);
     validate_pointer(x_q8_1);
     validate_pointer(y);
@@ -3217,14 +3222,14 @@ bool q6_planar_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
         const auto* x = static_cast<const Q81Block*>(x_q8_1) + std::size_t(c0) * x_col;
         float* yy = y + std::size_t(c0) * n_out;
         switch (nc) {
-            case 1: q6_planar_launch<1>(found->second, x, yy, s); break;
-            case 2: q6_planar_launch<2>(found->second, x, yy, s); break;
-            case 3: q6_planar_launch<3>(found->second, x, yy, s); break;
-            case 4: q6_planar_launch<4>(found->second, x, yy, s); break;
-            case 5: q6_planar_launch<5>(found->second, x, yy, s); break;
-            case 6: q6_planar_launch<6>(found->second, x, yy, s); break;
-            case 7: q6_planar_launch<7>(found->second, x, yy, s); break;
-            default: q6_planar_launch<8>(found->second, x, yy, s); break;
+            case 1: q6_planar_launch<1>(sliced, x, yy, s); break;
+            case 2: q6_planar_launch<2>(sliced, x, yy, s); break;
+            case 3: q6_planar_launch<3>(sliced, x, yy, s); break;
+            case 4: q6_planar_launch<4>(sliced, x, yy, s); break;
+            case 5: q6_planar_launch<5>(sliced, x, yy, s); break;
+            case 6: q6_planar_launch<6>(sliced, x, yy, s); break;
+            case 7: q6_planar_launch<7>(sliced, x, yy, s); break;
+            default: q6_planar_launch<8>(sliced, x, yy, s); break;
         }
     }
     launch_check();
@@ -3346,6 +3351,46 @@ void* native_q6_k_planar_adopt(void* weights, int n_in, int n_out, const char* w
 catch (sycl::exception const& exc) {
     std::fprintf(stderr, "strata: STRATA_Q6_PLANAR conversion failed: %s\n", exc.what());
     return weights;
+}
+
+bool native_q6_k_planar_inplace(void* weights, int n_in, int n_out, const char* what) try {
+    if (!weights || n_in <= 0 || n_in % 256 || n_out <= 0 || !native_q6_k_planar_enabled()) return false;
+    if (q6_planar_registry().count(weights)) return true;
+    const std::size_t nb = std::size_t(n_in / 256) * std::size_t(n_out);
+    const Q6PlanarLayout l = q6_planar_layout(nb);
+    if (l.total != nb * 210) return false;   // requires exact same byte size for in-place arena conversion
+    auto& q = dpct::get_in_order_queue();
+    void* tmp = nullptr;
+    try { tmp = strata::malloc_device_guarded(l.total, q, what); } catch (...) { tmp = nullptr; }
+    if (!tmp) return false;
+    const uint8_t* src = static_cast<const uint8_t*>(weights);
+    uint8_t* base = static_cast<uint8_t*>(tmp);
+    const std::size_t o_qh = l.o_qh, o_sc = l.o_sc, o_d = l.o_d;
+    q.parallel_for(sycl::range<1>(nb), [=](sycl::id<1> id) {
+        const std::size_t b = id[0];
+        const uint16_t* s16 = reinterpret_cast<const uint16_t*>(src + b * 210);
+        uint16_t* qlo = reinterpret_cast<uint16_t*>(base + b * 128);
+        for (int i = 0; i < 64; ++i) qlo[i] = s16[i];
+        uint16_t* qho = reinterpret_cast<uint16_t*>(base + o_qh + b * 64);
+        for (int i = 0; i < 32; ++i) qho[i] = s16[64 + i];
+        const int8_t* sc = reinterpret_cast<const int8_t*>(src + b * 210 + 192);
+        uint8_t* sco = base + o_sc + b * 16;
+        for (int g = 0; g < 8; ++g) {
+            const int so = 8 * (g >> 2) + (g & 3);
+            sco[2 * g] = (uint8_t) sc[so]; sco[2 * g + 1] = (uint8_t) sc[so + 4];
+        }
+        reinterpret_cast<uint16_t*>(base + o_d)[b] = s16[104];
+    });
+    q.memcpy(weights, tmp, l.total);
+    q.wait();
+    sycl::free(tmp, q);
+    q6_planar_registry()[weights] = q6_planar_make(weights, nb, n_in, n_out);
+    std::fprintf(stderr, "strata: STRATA_Q6_PLANAR: %s (%d x %d) converted in-place to 16-byte planes (0 extra VRAM)\n",
+                 what, n_out, n_in);
+    return true;
+}
+catch (...) {
+    return false;
 }
 
 // A planar matrix's rows `rows_dev[0 .. n_sel)` as a new planar matrix (the draft head's token subset of the LM head).
@@ -6362,15 +6407,116 @@ void launch_q6k_slots_sg16(const MmvqSlots& slots, int count, int n_in, int n_ou
             });
 }
 
+struct GroupedSlots {
+    const void* w[kMmvqSlotsMax];
+    const void* x[kMmvqSlotsMax];
+    float* y[kMmvqSlotsMax];
+    uint8_t off[kMmvqSlotsMax];
+    uint8_t cnt[kMmvqSlotsMax];
+};
+
+static inline int build_grouped_slots(const MmvqSlots& slots, int count, GroupedSlots& gs) {
+    int n_u = 0;
+    int group_of[kMmvqSlotsMax];
+    uint8_t counts[kMmvqSlotsMax] = {};
+    for (int i = 0; i < count; ++i) {
+        int found = -1;
+        for (int u = 0; u < n_u; ++u) {
+            if (gs.w[u] == slots.w[i] && counts[u] < 8) { found = u; break; }
+        }
+        if (found < 0) {
+            found = n_u++;
+            gs.w[found] = slots.w[i];
+            counts[found] = 0;
+        }
+        group_of[i] = found;
+        ++counts[found];
+    }
+    if (n_u == count) return count;
+    uint8_t cursor[kMmvqSlotsMax];
+    uint8_t pos = 0;
+    for (int u = 0; u < n_u; ++u) {
+        gs.off[u] = pos;
+        gs.cnt[u] = counts[u];
+        cursor[u] = pos;
+        pos = uint8_t(pos + counts[u]);
+    }
+    for (int i = 0; i < count; ++i) {
+        const int u = group_of[i];
+        const int p = cursor[u]++;
+        gs.x[p] = slots.x[i];
+        gs.y[p] = slots.y[i];
+    }
+    return n_u;
+}
+
+template <typename F, int RPW = 2, int SG = 16>
+void native_mmvq_wide_grouped_slots_kernel(GroupedSlots gs, int n_in, int n_out) {
+    constexpr int SGS = 128 / SG;
+    constexpr int BPS = SG / 8;
+    auto item = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+    const int u = int(item.get_group(1));
+    const int lane = int(item.get_local_id(2)), warp = int(item.get_local_id(1));
+    const int row0 = (int(item.get_group(2)) * SGS + warp) * RPW;
+    if (row0 >= n_out) return;
+    const auto* w = static_cast<const typename F::Block*>(gs.w[u]);
+    const int base = gs.off[u], ntok = gs.cnt[u];
+    const int blocks_per_row = n_in / QK;
+    const int g = lane & 7, sub = lane >> 3;
+    const typename F::Block* wr[RPW];
+#pragma unroll
+    for (int r = 0; r < RPW; ++r) wr[r] = w + std::size_t(row0 + (row0 + r < n_out ? r : 0)) * blocks_per_row;
+    float acc[RPW][8] = {};
+    for (int kbx = sub; kbx < blocks_per_row; kbx += BPS) {
+        typename F::W wv[RPW];
+#pragma unroll
+        for (int r = 0; r < RPW; ++r) wv[r] = F::load(wr[r] + kbx, g);
+        for (int t = 0; t < ntok; ++t) {
+            const auto* xt = static_cast<const Q81Block*>(gs.x[base + t]);
+            const typename F::A a = F::act(xt + kbx * (QK / Q8K), g);
+#pragma unroll
+            for (int r = 0; r < RPW; ++r) acc[r][t] += F::dot(wv[r], a);
+        }
+    }
+    auto sg = item.get_sub_group();
+    for (int t = 0; t < ntok; ++t) {
+        float* yt = gs.y[base + t];
+#pragma unroll
+        for (int r = 0; r < RPW; ++r) {
+            float v = acc[r][t];
+#pragma unroll
+            for (int o = SG / 2; o > 0; o >>= 1) v += sycl::permute_group_by_xor(sg, v, o);
+            if (lane == 0 && row0 + r < n_out) yt[row0 + r] = v;
+        }
+    }
+}
+
+template <typename F>
+void launch_wide_grouped_slots_sg16(const MmvqSlots& slots, int count, int n_in, int n_out, dpct::queue_ptr s) {
+    GroupedSlots gs{};
+    const int n_u = build_grouped_slots(slots, count, gs);
+    if (n_u == count) {
+        launch_wide_slots_sg16<F>(slots, count, n_in, n_out, s);
+        return;
+    }
+    const unsigned b = unsigned((std::size_t(n_out) + 15) / 16);
+    strata::kprof::kp(s, __FILE__, __func__, __LINE__)
+        ->template parallel_for<dpct_kernel_name<class native_mmvq_wide_grouped_slots_sg16_r2, F>>(
+            sycl::nd_range<3>(sycl::range<3>(1, (size_t) n_u, b) * sycl::range<3>(1, 8, 16), sycl::range<3>(1, 8, 16)),
+            [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
+                native_mmvq_wide_grouped_slots_kernel<F, 2, 16>(gs, n_in, n_out);
+            });
+}
+
 bool native_mmvq_slots_wide() { return true; }
 
 bool native_mmvq_slots(int ggml_type, const MmvqSlots& slots, int count, int n_in, int n_out, void* stream) {
     if (count <= 0 || count > kMmvqSlotsMax || n_out <= 0 || !native_mmvq_supported(ggml_type)) return false;
     auto* s = strata::q_of(stream);
     if (n_in % QK == 0) {
-        if (ggml_type == 23) { launch_wide_slots_sg16<WideIQ4XS>(slots, count, n_in, n_out, s); return true; }
-        if (ggml_type == 12) { launch_wide_slots_sg16<WideQ4K>(slots, count, n_in, n_out, s); return true; }
-        if (ggml_type == 13) { launch_wide_slots_sg16<WideQ5K>(slots, count, n_in, n_out, s); return true; }
+        if (ggml_type == 23) { launch_wide_grouped_slots_sg16<WideIQ4Lookup>(slots, count, n_in, n_out, s); return true; }
+        if (ggml_type == 12) { launch_wide_grouped_slots_sg16<WideQ4K>(slots, count, n_in, n_out, s); return true; }
+        if (ggml_type == 13) { launch_wide_grouped_slots_sg16<WideQ5K>(slots, count, n_in, n_out, s); return true; }
         if (ggml_type == 14) { launch_q6k_slots_sg16(slots, count, n_in, n_out, s); return true; }
     }
     if (n_in % 32 == 0) {
@@ -6380,6 +6526,109 @@ bool native_mmvq_slots(int ggml_type, const MmvqSlots& slots, int count, int n_i
     for (int i = 0; i < count; ++i)
         native_mmvq(ggml_type, slots.w[i], slots.x[i], slots.y[i], n_in, n_out, 1, stream);
     return true;
+}
+
+// ---- Pure Q8_0 1-launch SIMD16 RPW=2 fused dense projections (zero register bloat) ----
+struct Q8ManyDesc {
+    const Q80Block* w[8];
+    const Q81Block* x[8];
+    float* y[8];
+    int n_out[8];
+    int blk_end[8];
+    int count;
+};
+
+template <int NCOLS, int RPW = 2>
+void launch_q8_many_sg16(const Q8ManyDesc& desc, int total_blocks, int n_in, dpct::queue_ptr s) {
+    strata::kprof::kp(s, __FILE__, __func__, __LINE__)
+        ->template parallel_for<dpct_kernel_name<class native_mmvq_q8_many_sg16, dpct_kernel_scalar<NCOLS>, dpct_kernel_scalar<RPW>>>(
+            sycl::nd_range<3>(sycl::range<3>(1, 1, (size_t) total_blocks) * sycl::range<3>(1, 8, 16),
+                              sycl::range<3>(1, 8, 16)),
+            [=](sycl::nd_item<3> item) [[sycl::reqd_sub_group_size(16)]] {
+                const int gid = int(item.get_group(2));
+                int idx = 0;
+                while (idx + 1 < desc.count && gid >= desc.blk_end[idx]) ++idx;
+                const int local_gid = gid - (idx > 0 ? desc.blk_end[idx - 1] : 0);
+                const int row0 = (local_gid * 8 + int(item.get_local_id(1))) * RPW;
+                const int n_out = desc.n_out[idx];
+                if (row0 >= n_out) return;
+                const int lane = int(item.get_local_id(2));
+                const int blocks_per_row = n_in / 32;
+                const int l = lane & 1, sub = lane >> 1;
+                const Q80Block* w = desc.w[idx];
+                const Q81Block* x = desc.x[idx];
+                float* y = desc.y[idx];
+                const Q80Block* wr[RPW];
+#pragma unroll
+                for (int r = 0; r < RPW; ++r) wr[r] = w + std::size_t(row0 + (row0 + r < n_out ? r : 0)) * blocks_per_row;
+                float acc[RPW][NCOLS] = {};
+                for (int kb = sub; kb < blocks_per_row; kb += 8) {
+                    Wide32Q8::W wv[RPW];
+#pragma unroll
+                    for (int r = 0; r < RPW; ++r) wv[r] = Wide32Q8::load(wr[r] + kb, l);
+#pragma unroll
+                    for (int j = 0; j < NCOLS; ++j) {
+                        const Wide32Q8::A a = Wide32Q8::act(x + std::size_t(j) * blocks_per_row + kb, l);
+#pragma unroll
+                        for (int r = 0; r < RPW; ++r) acc[r][j] += Wide32Q8::dot(wv[r], a);
+                    }
+                }
+                auto sg = item.get_sub_group();
+#pragma unroll
+                for (int r = 0; r < RPW; ++r)
+#pragma unroll
+                    for (int j = 0; j < NCOLS; ++j) {
+                        float v = acc[r][j];
+#pragma unroll
+                        for (int o = 8; o > 0; o >>= 1) v += sycl::permute_group_by_xor(sg, v, o);
+                        if (lane == 0 && row0 + r < n_out) y[std::size_t(j) * n_out + row0 + r] = v;
+                    }
+            });
+}
+
+bool native_mmvq_mixed_rows_fits(const int* types, const NativeMmvqMany& m, int n_in, int ncols) {
+    if (!types || m.count < 2 || m.count > 8 || ncols < 1 || ncols > 4 || n_in <= 0 || (n_in % 32) != 0) return false;
+    for (int i = 0; i < m.count; ++i) {
+        if (types[i] != 8 || !m.w[i] || !m.x_q8_1[i] || !m.y[i] || m.n_out[i] <= 0) return false;
+    }
+    return true;
+}
+
+bool native_mmvq_mixed_rows(const int* types, const NativeMmvqMany& m, int n_in, int ncols, void* stream) {
+    if (!native_mmvq_mixed_rows_fits(types, m, n_in, ncols)) return false;
+    Q8ManyDesc desc{};
+    desc.count = m.count;
+    int total = 0;
+    for (int i = 0; i < m.count; ++i) {
+        desc.w[i] = static_cast<const Q80Block*>(m.w[i]);
+        desc.x[i] = static_cast<const Q81Block*>(m.x_q8_1[i]);
+        desc.y[i] = m.y[i];
+        desc.n_out[i] = m.n_out[i];
+        total += (m.n_out[i] + 15) / 16;
+        desc.blk_end[i] = total;
+    }
+    auto* s = strata::q_of(stream);
+    switch (ncols) {
+        case 1: launch_q8_many_sg16<1, 2>(desc, total, n_in, s); return true;
+        case 2: launch_q8_many_sg16<2, 2>(desc, total, n_in, s); return true;
+        case 3: launch_q8_many_sg16<3, 2>(desc, total, n_in, s); return true;
+        case 4: launch_q8_many_sg16<4, 2>(desc, total, n_in, s); return true;
+        default: return false;
+    }
+}
+
+bool native_mmvq_many_fits(int ggml_type, const NativeMmvqMany& m, int n_in) {
+    if (ggml_type != 8) return false;
+    int types[8] = {8, 8, 8, 8, 8, 8, 8, 8};
+    return native_mmvq_mixed_rows_fits(types, m, n_in, 1);
+}
+
+void native_mmvq_many(int ggml_type, const NativeMmvqMany& m, int n_in, void* stream) {
+    int types[8] = {ggml_type, ggml_type, ggml_type, ggml_type, ggml_type, ggml_type, ggml_type, ggml_type};
+    if (!native_mmvq_mixed_rows(types, m, n_in, 1, stream)) {
+        for (int i = 0; i < m.count; ++i)
+            native_mmvq(ggml_type, m.w[i], m.x_q8_1[i], m.y[i], n_in, m.n_out[i], 1, stream);
+    }
 }
 
 } // namespace strata::kernels

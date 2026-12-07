@@ -124,6 +124,7 @@ void native_q6_k_unpack(const void* weights);
 bool native_q6_k_planar_enabled();
 bool native_q6_k_is_planar(const void* weights);
 void* native_q6_k_planar_adopt(void* weights, int n_in, int n_out, const char* what);
+bool native_q6_k_planar_inplace(void* weights, int n_in, int n_out, const char* what);
 void* native_q6_k_planar_gather(const void* planar, int n_in, const int32_t* rows_dev, int64_t n_sel, const char* what);
 
 void native_q8_0_f32(const void* weights, const float* x, void* scratch_q8_1,
@@ -193,15 +194,12 @@ struct NativeMmvqMany {
     int n_out[8];
     int count;
 };
-inline bool native_mmvq_many_fits(int, const NativeMmvqMany&, int) { return false; }
-inline void native_mmvq_many(int ggml_type, const NativeMmvqMany& m, int n_in, void* stream) {
-    for (int i = 0; i < m.count; ++i)
-        native_mmvq(ggml_type, m.w[i], m.x_q8_1[i], m.y[i], n_in, m.n_out[i], 1, stream);
-}
+bool native_mmvq_many_fits(int ggml_type, const NativeMmvqMany& m, int n_in);
+void native_mmvq_many(int ggml_type, const NativeMmvqMany& m, int n_in, void* stream);
 inline bool native_mmvq_mixed_fits(const int*, const NativeMmvqMany&, int) { return false; }
 inline bool native_mmvq_mixed(const int*, const NativeMmvqMany&, int, void*) { return false; }
-inline bool native_mmvq_mixed_rows_fits(const int*, const NativeMmvqMany&, int, int) { return false; }
-inline bool native_mmvq_mixed_rows(const int*, const NativeMmvqMany&, int, int, void*) { return false; }
+bool native_mmvq_mixed_rows_fits(const int* types, const NativeMmvqMany& m, int n_in, int ncols);
+bool native_mmvq_mixed_rows(const int* types, const NativeMmvqMany& m, int n_in, int ncols, void* stream);
 inline void native_quantize_q8_1_many(const float* const* x, void* const* x_q8_1, int count, int n_in, void* stream) {
     for (int i = 0; i < count; ++i)
         native_quantize_q8_1(x[i], x_q8_1[i], n_in, 1, stream);

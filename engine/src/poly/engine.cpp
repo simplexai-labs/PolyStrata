@@ -4189,6 +4189,10 @@ void Engine::load(const Options& o) {
             const TensorInfo* head = gg_->find("output.weight");
             output_ = upload(head ? head : gg_->find("token_embd.weight"), "output.weight", n_embd_, n_vocab_,
                              kAnyMat);
+#if defined(SYCL_LANGUAGE_VERSION)
+            if (pass == 1 && output_.p && (int) output_.type == 14)
+                kernels::native_q6_k_planar_inplace(output_.p, output_.n_in, output_.n_out, "output.weight");
+#endif
         }
         if (draft_) load_drafter();
         if (pass == 0) {
