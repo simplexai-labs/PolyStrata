@@ -4882,7 +4882,7 @@ void Engine::alloc() {
         // the weights of step()'s rows and a window's, back from the card where a token alone routes there (doorbell)
         if (bells() && (opt_.batch > 0 || opt_.window > 1))
             h_wts_ = (float*) hmalloc(rr * sizeof(float), "pinned memory");
-#if defined(STRATA_GPU_METAL)
+#if defined(STRATA_GPU_METAL) || defined(SYCL_LANGUAGE_VERSION)
         d_slots_ = (void**) dmalloc(layers_.size() * (size_t) n_expert_ * sizeof(void*), "scratch");
 #else
         d_slots_ = (void**) dmalloc((size_t) n_layer_ * n_expert_ * sizeof(void*), "scratch");
@@ -4910,7 +4910,11 @@ void Engine::alloc() {
             std::memset((void*) h_bell_, 0, sizeof(ExpertBell));
             d_bell_seq_ = (uint32_t*) dmalloc(4 * sizeof(uint32_t), "scratch");
             zero_vram(d_bell_seq_, 4 * sizeof(uint32_t));
+#if defined(SYCL_LANGUAGE_VERSION)
+            d_zslots_ = (void**) dmalloc(layers_.size() * (size_t) n_expert_ * sizeof(void*), "scratch");
+#else
             d_zslots_ = (void**) dmalloc((size_t) n_layer_ * n_expert_ * sizeof(void*), "scratch");
+#endif
             most = (most + 4096 + kTail) / 256 * 256;   // past an expert's bytes, as far as a slot's padding goes
             zero_slot_ = (uint8_t*) dmalloc(most, "scratch");
             zero_vram(zero_slot_, most);
@@ -5782,7 +5786,7 @@ bool Engine::batched(const Layer& L, int n) const { return mmq_ && L.mmq && n >=
 // host and waited for the card at every layer.
 int Engine::card_rows() const {
     const int step_rows = (opt_.batch_mtp ? 2 : 1) * (opt_.batch + 1);
-    return std::max({kSumRows, (block_guess_ ? opt_.window : 1) * n_used_, step_rows * n_used_});
+    return std::max({kSumRows, ((block_guess_ || bells()) ? opt_.window : 1) * n_used_, step_rows * n_used_});
 }
 
 // The router's scores, and the copies of them and of the experts' input to the host.
@@ -7184,7 +7188,7 @@ bool Engine::card_moe(int n) {
         return layers_[(size_t) il].slot[(size_t) e] ? nullptr : (void*) mirror(il, e);
     };
     const bool include_draft =
-#if defined(STRATA_GPU_METAL)
+#if defined(STRATA_GPU_METAL) || defined(SYCL_LANGUAGE_VERSION)
         draft_ && !mirrored && (size_t) n_layer_ < layers_.size() && layers_[(size_t) n_layer_].moe;
 #else
         false;
@@ -7339,6 +7343,9 @@ bool Engine::bell_on(int n) const {
 #if defined(STRATA_GPU_METAL)
     (void) n;
     return false;
+#elif defined(SYCL_LANGUAGE_VERSION)
+    return n >= 1 && n <= kCpuRows && n * n_used_ <= kBellJobs && h_bell_ && !all_cached() && !card_far_ &&
+           !split_ && !block_pass_ && !opt_.dump;
 #else
     return (n == 1 || (ecard_ && n >= 1 && n <= kCpuRows)) && n * n_used_ <= kBellJobs && h_bell_ && !all_cached() &&
            !card_far_ && (!pool_ || ecard_) && !split_ && !block_pass_ && !opt_.dump;
@@ -7375,6 +7382,9 @@ void Engine::bell_serve() {
     // a look at host memory was not submitted within 2 s in 32 of 40 tries on an RX 9070 XT, and one hipStreamQuery
     // after it was enough.  This query is that call; the loop's queries go on making them.
     (void) cudaStreamQuery(cs(st_));
+#elif defined(SYCL_LANGUAGE_VERSION)
+    // Level Zero V2 batches in-order submissions until a runtime query; kick the queue to the GPU now.
+    (void) static_cast<cudaEvent_t>(ev_bell_)->ev.get_info<sycl::info::event::command_execution_status>();
 #endif
     // A minute with neither a ring nor the card's end (a ring this thread never sees, a launch never submitted): the
     // card's waits end as on a failed job, and the call throws, where the process hung before.
@@ -9361,7 +9371,7 @@ void Engine::run(const int32_t* tokens, int n) {
     // no family with the doorbell has.)
     const bool defer_call = opt_.defer_rank >= 0 && !all_cached() && !block_pass_ && !opt_.dump && !split_ &&
                             (windowed_ || (n == 1 && eval_wants_logits_));
-    const bool halves = !defer_call && n > 1 && windowed_ && !card_routes() && halves_;
+    const bool halves = !defer_call && n > 1 && windowed_ && !card_routes() && !bell_on(n) && halves_;
     const bool like_alone = n > 1 && windowed_ && !halves && picks_like_alone();
     bool card_picks = false;   // the layer up() took last is routed on the card for moe()
     const auto up = [&](int il, int m, size_t rec) {

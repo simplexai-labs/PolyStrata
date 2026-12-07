@@ -7,6 +7,9 @@
 #pragma once
 
 #include "strata/poly/kernels.hpp"
+#if defined(SYCL_LANGUAGE_VERSION)
+#include "strata/sycl_doorbell.hpp"
+#endif
 
 #include <cstdint>
 
@@ -16,6 +19,8 @@ namespace strata::poly {
 __device__ __forceinline__ uint32_t bell_peek(const volatile uint32_t* p) {
 #if defined(__HIP_DEVICE_COMPILE__)
     return __hip_atomic_load(const_cast<uint32_t*>(p), __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM);
+#elif defined(SYCL_LANGUAGE_VERSION)
+    return strata::sys_load(p);
 #else
     return *p;
 #endif
@@ -25,6 +30,8 @@ __device__ __forceinline__ uint32_t bell_peek(const volatile uint32_t* p) {
 __device__ __forceinline__ void bell_poke(volatile uint32_t* p, uint32_t v) {
 #if defined(__HIP_DEVICE_COMPILE__)
     __hip_atomic_store(const_cast<uint32_t*>(p), v, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM);
+#elif defined(SYCL_LANGUAGE_VERSION)
+    strata::sys_store(p, v);
 #else
     *p = v;
 #endif
@@ -44,7 +51,11 @@ __device__ __forceinline__ void bell_pause() {
 /// One thread: wait until the bell's ack is ring r or the host gave up (abort).  The caller's block then meets at a
 /// barrier and fences at system scope before it reads what the host wrote.
 __device__ __forceinline__ void bell_wait(const ExpertBell* bell, uint32_t r) {
+#if defined(SYCL_LANGUAGE_VERSION)
+    for (uint32_t sp = 0; sp < 4000000u && bell_peek(&bell->ack) != r && !bell_peek(&bell->abort); ++sp) bell_pause();
+#else
     while (bell_peek(&bell->ack) != r && !bell_peek(&bell->abort)) bell_pause();
+#endif
 #if defined(__HIP_DEVICE_COMPILE__)
     // the acquire that pairs with the host's release before its ack: the host's sum is this thread's to share
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
@@ -53,7 +64,12 @@ __device__ __forceinline__ void bell_wait(const ExpertBell* bell, uint32_t r) {
 
 /// One thread: wait until *ack_ptr has reached or passed ring r (wrap-safe) or the host gave up (abort).
 __device__ __forceinline__ void bell_wait_ge(const volatile uint32_t* ack_ptr, const ExpertBell* bell, uint32_t r) {
+#if defined(SYCL_LANGUAGE_VERSION)
+    for (uint32_t sp = 0; sp < 4000000u && (int32_t) (bell_peek(ack_ptr) - r) < 0 && !bell_peek(&bell->abort); ++sp)
+        bell_pause();
+#else
     while ((int32_t) (bell_peek(ack_ptr) - r) < 0 && !bell_peek(&bell->abort)) bell_pause();
+#endif
 #if defined(__HIP_DEVICE_COMPILE__)
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
 #endif

@@ -2533,8 +2533,9 @@ void Qwen4::route(int, const float* logits, int32_t, int* ids, float* w, float* 
     for (int k = 0; k < n_used_; ++k) w[k] /= denom;
 }
 
-bool Qwen4::route_card(int, int n, int32_t* ids, float* w) {
-    route_rows(rl_, n_expert_, n_used_, n, 0, 1.f, nullptr, nullptr, true, 0.f, ids, w, st_);
+bool Qwen4::route_card(int il, int n, int32_t* ids, float* w) {
+    const void* const* slots = (opt_.cache_bias != 0.f && d_slots_) ? (d_slots_ + (size_t) il * n_expert_) : nullptr;
+    route_rows(rl_, n_expert_, n_used_, n, 0, 1.f, nullptr, nullptr, true, 0.f, ids, w, st_, slots, opt_.cache_bias);
     return true;
 }
 
@@ -2685,14 +2686,34 @@ void Qwen4::draft_step(int32_t token, int i) {
                             kernels::native_mmvq_ids_supported((int) L.gu_type) &&
                             kernels::native_mmvq_ids_supported((int) L.u_type) &&
                             kernels::native_mmvq_ids_supported((int) L.d_type);
+#elif defined(SYCL_LANGUAGE_VERSION)
+    const bool draft_card = bell_on(1) && card_moe(1) && L.card != 0 &&
+                            kernels::native_mmvq_ids_supported((int) L.gu_type) &&
+                            kernels::native_mmvq_ids_supported((int) L.u_type) &&
+                            kernels::native_mmvq_ids_supported((int) L.d_type);
 #else
     const bool draft_card = false;
 #endif
     if (!draft_card) ck(cudaEventRecord((cudaEvent_t) ev_, cs(st_)), "router");
     moe_shared(L, n_layer_, 1);
     tok_ = nullptr;
-    if (!(draft_card && moe_card(L, n_layer_, 1))) {
-        if (draft_card) ck(cudaEventRecord((cudaEvent_t) ev_, cs(st_)), "router");
+    bool draft_bell = false;
+    if (draft_card) {
+#if defined(SYCL_LANGUAGE_VERSION)
+        bell_ = true;
+#endif
+        if (moe_card(L, n_layer_, 1)) {
+#if defined(SYCL_LANGUAGE_VERSION)
+            draft_bell = true;
+#endif
+        } else {
+#if defined(SYCL_LANGUAGE_VERSION)
+            bell_ = false;
+#endif
+            ck(cudaEventRecord((cudaEvent_t) ev_, cs(st_)), "router");
+            if (moe(L, n_layer_, 1)) moe_add(1);
+        }
+    } else {
         if (moe(L, n_layer_, 1)) moe_add(1);
     }
     q4_gr_write(r_, fo_, gr_inj_ffn_, n_embd_, hc_, 1, st_);
@@ -2703,6 +2724,12 @@ void Qwen4::draft_step(int32_t token, int i) {
     Dev head = output_;
     head.n_out = Engine::draft_rows();
     lin(head, xn_, logits_, 1, xq_);
+#if defined(SYCL_LANGUAGE_VERSION)
+    if (draft_bell) {
+        bell_serve();
+        bell_ = false;
+    }
+#endif
     finish_logits(logits_, 1);
 }
 

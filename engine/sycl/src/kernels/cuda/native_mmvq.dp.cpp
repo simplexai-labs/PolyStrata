@@ -6528,6 +6528,176 @@ bool native_mmvq_slots(int ggml_type, const MmvqSlots& slots, int count, int n_i
     return true;
 }
 
+// ---- Device-side routed expert execution (native_mmvq_ids + native_mmvq_ids_group) ----
+struct IdsGroupBuf {
+    int32_t n_unique;
+    int32_t unique_id[64];
+    uint8_t off[64];
+    uint8_t cnt[64];
+    uint8_t slot_idx[64];
+};
+static_assert(sizeof(IdsGroupBuf) <= kMmvqIdsGroupBytes, "IdsGroupBuf must fit in kMmvqIdsGroupBytes");
+
+void native_mmvq_ids_group(const int32_t* ids, int count, void* group_buf, void* stream) {
+    if (!group_buf || count < 2 || count > 64) return;
+    auto* s = strata::q_of(stream);
+    auto* gb = static_cast<IdsGroupBuf*>(group_buf);
+    strata::kprof::kp(s, __FILE__, __func__, __LINE__)
+        ->template parallel_for<dpct_kernel_name<class native_mmvq_ids_group_kernel>>(sycl::range<1>(1), [=](sycl::id<1>) {
+            int n_u = 0;
+            int32_t u_id[64];
+            uint8_t group_of[64];
+            uint8_t counts[64];
+            for (int i = 0; i < count; ++i) {
+                const int32_t id = ids[i];
+                int found = -1;
+                for (int u = 0; u < n_u; ++u) {
+                    if (u_id[u] == id && counts[u] < 8) { found = u; break; }
+                }
+                if (found < 0) {
+                    found = n_u++;
+                    u_id[found] = id;
+                    counts[found] = 0;
+                }
+                group_of[i] = uint8_t(found);
+                ++counts[found];
+            }
+            gb->n_unique = n_u;
+            uint8_t cursor[64];
+            uint8_t pos = 0;
+            for (int u = 0; u < n_u; ++u) {
+                gb->unique_id[u] = u_id[u];
+                gb->off[u] = pos;
+                gb->cnt[u] = counts[u];
+                cursor[u] = pos;
+                pos = uint8_t(pos + counts[u]);
+            }
+            for (int i = 0; i < count; ++i) {
+                const int u = group_of[i];
+                gb->slot_idx[cursor[u]++] = uint8_t(i);
+            }
+        });
+}
+
+template <typename F, int RPW = 2, int SG = 16>
+void native_mmvq_wide_ids_kernel(MmvqIds ids, int n_in, int n_out) {
+    constexpr int SGS = 128 / SG;
+    constexpr int BPS = SG / 8;
+    auto item = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+    const int k = int(item.get_group(1));
+    const int lane = int(item.get_local_id(2)), warp = int(item.get_local_id(1));
+    const int row0 = (int(item.get_group(2)) * SGS + warp) * RPW;
+    if (row0 >= n_out) return;
+    const uint8_t* wbase = static_cast<const uint8_t*>(ids.table[ids.ids[k]]);
+    const auto* w = reinterpret_cast<const typename F::Block*>(wbase + ids.offset);
+    const auto* x = reinterpret_cast<const Q81Block*>(
+        static_cast<const uint8_t*>(ids.x) + std::size_t(k / ids.x_every) * ids.x_stride);
+    float* y = ids.y + std::size_t(k) * ids.y_stride;
+    const int blocks_per_row = n_in / QK;
+    const int g = lane & 7, sub = lane >> 3;
+    const typename F::Block* wr[RPW];
+#pragma unroll
+    for (int r = 0; r < RPW; ++r) wr[r] = w + std::size_t(row0 + (row0 + r < n_out ? r : 0)) * blocks_per_row;
+    float acc[RPW] = {};
+    for (int kbx = sub; kbx < blocks_per_row; kbx += BPS) {
+        const typename F::A a = F::act(x + kbx * (QK / Q8K), g);
+#pragma unroll
+        for (int r = 0; r < RPW; ++r) acc[r] += F::dot(F::load(wr[r] + kbx, g), a);
+    }
+    auto sg = item.get_sub_group();
+#pragma unroll
+    for (int r = 0; r < RPW; ++r) {
+        float v = acc[r];
+#pragma unroll
+        for (int o = SG / 2; o > 0; o >>= 1) v += sycl::permute_group_by_xor(sg, v, o);
+        if (lane == 0 && row0 + r < n_out) y[row0 + r] = v;
+    }
+}
+
+template <typename F, int RPW = 2, int SG = 16>
+void native_mmvq_wide_ids_grouped_kernel(MmvqIds ids, int n_in, int n_out) {
+    constexpr int SGS = 128 / SG;
+    constexpr int BPS = SG / 8;
+    auto item = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+    const int u = int(item.get_group(1));
+    const auto* gb = static_cast<const IdsGroupBuf*>(ids.group_buf);
+    if (u >= gb->n_unique) return;
+    const int lane = int(item.get_local_id(2)), warp = int(item.get_local_id(1));
+    const int row0 = (int(item.get_group(2)) * SGS + warp) * RPW;
+    if (row0 >= n_out) return;
+    const uint8_t* wbase = static_cast<const uint8_t*>(ids.table[gb->unique_id[u]]);
+    const auto* w = reinterpret_cast<const typename F::Block*>(wbase + ids.offset);
+    const int base = gb->off[u], ntok = gb->cnt[u];
+    const int blocks_per_row = n_in / QK;
+    const int g = lane & 7, sub = lane >> 3;
+    const typename F::Block* wr[RPW];
+#pragma unroll
+    for (int r = 0; r < RPW; ++r) wr[r] = w + std::size_t(row0 + (row0 + r < n_out ? r : 0)) * blocks_per_row;
+    const uint8_t* xbase = static_cast<const uint8_t*>(ids.x);
+    const Q81Block* x_ptrs[8];
+    float* y_ptrs[8];
+    for (int t = 0; t < ntok; ++t) {
+        const int k = gb->slot_idx[base + t];
+        x_ptrs[t] = reinterpret_cast<const Q81Block*>(xbase + std::size_t(k / ids.x_every) * ids.x_stride);
+        y_ptrs[t] = ids.y + std::size_t(k) * ids.y_stride;
+    }
+    float acc[RPW][8] = {};
+    for (int kbx = sub; kbx < blocks_per_row; kbx += BPS) {
+        typename F::W wv[RPW];
+#pragma unroll
+        for (int r = 0; r < RPW; ++r) wv[r] = F::load(wr[r] + kbx, g);
+        for (int t = 0; t < ntok; ++t) {
+            const typename F::A a = F::act(x_ptrs[t] + kbx * (QK / Q8K), g);
+#pragma unroll
+            for (int r = 0; r < RPW; ++r) acc[r][t] += F::dot(wv[r], a);
+        }
+    }
+    auto sg = item.get_sub_group();
+    for (int t = 0; t < ntok; ++t) {
+        float* yt = y_ptrs[t];
+#pragma unroll
+        for (int r = 0; r < RPW; ++r) {
+            float v = acc[r][t];
+#pragma unroll
+            for (int o = SG / 2; o > 0; o >>= 1) v += sycl::permute_group_by_xor(sg, v, o);
+            if (lane == 0 && row0 + r < n_out) yt[row0 + r] = v;
+        }
+    }
+}
+
+template <typename F>
+void launch_wide_ids_sg16(const MmvqIds& ids, int count, int n_in, int n_out, dpct::queue_ptr s) {
+    const unsigned b = unsigned((std::size_t(n_out) + 15) / 16);
+    if (ids.group_ready && ids.group_buf && count >= 2 && count <= 64) {
+        strata::kprof::kp(s, __FILE__, __func__, __LINE__)
+            ->template parallel_for<dpct_kernel_name<class native_mmvq_wide_ids_grouped_sg16_r2, F>>(
+                sycl::nd_range<3>(sycl::range<3>(1, (size_t) count, b) * sycl::range<3>(1, 8, 16), sycl::range<3>(1, 8, 16)),
+                [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
+                    native_mmvq_wide_ids_grouped_kernel<F, 2, 16>(ids, n_in, n_out);
+                });
+        return;
+    }
+    strata::kprof::kp(s, __FILE__, __func__, __LINE__)
+        ->template parallel_for<dpct_kernel_name<class native_mmvq_wide_ids_sg16_r2, F>>(
+            sycl::nd_range<3>(sycl::range<3>(1, (size_t) count, b) * sycl::range<3>(1, 8, 16), sycl::range<3>(1, 8, 16)),
+            [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
+                native_mmvq_wide_ids_kernel<F, 2, 16>(ids, n_in, n_out);
+            });
+}
+
+bool native_mmvq_ids_supported(int ggml_type) {
+    return ggml_type == 23 || ggml_type == 12 || ggml_type == 13;
+}
+
+bool native_mmvq_ids(int ggml_type, const MmvqIds& ids, int count, int n_in, int n_out, void* stream) {
+    if (count <= 0 || n_out <= 0 || ids.x_every < 1 || (n_in % QK) != 0) return false;
+    auto* s = strata::q_of(stream);
+    if (ggml_type == 23) { launch_wide_ids_sg16<WideIQ4Lookup>(ids, count, n_in, n_out, s); return true; }
+    if (ggml_type == 12) { launch_wide_ids_sg16<WideQ4K>(ids, count, n_in, n_out, s); return true; }
+    if (ggml_type == 13) { launch_wide_ids_sg16<WideQ5K>(ids, count, n_in, n_out, s); return true; }
+    return false;
+}
+
 // ---- Pure Q8_0 1-launch SIMD16 RPW=2 fused dense projections (zero register bloat) ----
 struct Q8ManyDesc {
     const Q80Block* w[8];

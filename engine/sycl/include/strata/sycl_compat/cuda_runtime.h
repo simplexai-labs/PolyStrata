@@ -634,6 +634,11 @@ inline cudaError_t cudaEventSynchronize(cudaEvent_t ev) {
 inline cudaError_t cudaEventQuery(cudaEvent_t ev) {
     if (!ev) return cudaSuccess;
     try {
+        if (!ev->captured && ev->flag && ev->seq > 0 && strata_doorbell_ev_on()) {
+            return std::atomic_ref<uint32_t>(*ev->flag).load(std::memory_order_acquire) >= ev->seq
+                       ? cudaSuccess
+                       : cudaErrorNotReady;
+        }
         auto st = ev->ev.get_info<sycl::info::event::command_execution_status>();
         return st == sycl::info::event_command_status::complete ? cudaSuccess : cudaErrorNotReady;
     } catch (...) {

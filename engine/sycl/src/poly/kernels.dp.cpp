@@ -1381,7 +1381,8 @@ template<int PER>
 
 __global__ void route_kernel(const float* __restrict__ logits, int n_expert, int n_used, int rows, int gate,
                              float in_scale, const float* __restrict__ bias, const float* __restrict__ escale,
-                             bool norm, float w_scale, int32_t* __restrict__ ids, float* __restrict__ w) {
+                             bool norm, float w_scale, int32_t* __restrict__ ids, float* __restrict__ w,
+                             const void* const* __restrict__ slots, float cache_bias) {
     const int row = (blockIdx.x * blockDim.x + threadIdx.x) / WARP, lane = threadIdx.x % WARP;
     if (row >= rows) return;
     const float* lg = logits + size_t(row) * n_expert;
@@ -1424,7 +1425,14 @@ __global__ void route_kernel(const float* __restrict__ logits, int n_expert, int
 #pragma unroll
         for (int k = 0; k < PER; ++k) {
             const int e = lane + k * WARP;
-            pick[k] = e < n_expert ? p[k] + (bias ? bias[e] : 0.0f) : -INFINITY;
+            const float cb = (slots && cache_bias != 0.0f && e < n_expert && slots[e] != nullptr) ? cache_bias : 0.0f;
+            pick[k] = e < n_expert ? p[k] + (bias ? bias[e] : 0.0f) + cb : -INFINITY;
+        }
+    } else if (slots && cache_bias != 0.0f) {
+#pragma unroll
+        for (int k = 0; k < PER; ++k) {
+            const int e = lane + k * WARP;
+            if (e < n_expert && slots[e] != nullptr) pick[k] += cache_bias;
         }
     }
     float sum = 0.0f, mine = 0.0f;
@@ -4008,9 +4016,9 @@ __global__ void bell_ring_kernel(const void* const* __restrict__ slots, const in
             for (int u = 0; u < n_used && j < kBellJobs; ++u) {
                 const int k = t * n_used + u;
                 if (!slots[ids[k]] && u < skip_from) {
-                    bell->e[j] = ids[k];
-                    bell->row[j] = t;
-                    bell->w[j] = w[k];
+                    strata::sys_store_mapped(&bell->e[j], ids[k]);
+                    strata::sys_store_mapped(&bell->row[j], t);
+                    strata::sys_store_mapped(&bell->w[j], w[k]);
                     ++j;
                 }
             }
@@ -4023,13 +4031,13 @@ __global__ void bell_ring_kernel(const void* const* __restrict__ slots, const in
         return;
     }
     const int total = rows * n;
-    for (int i = threadIdx.x; i < total; i += blockDim.x) hx[i] = x[i];
+    for (int i = threadIdx.x; i < total; i += blockDim.x) strata::sys_store_mapped(hx + i, x[i]);
     __threadfence_system();   // the input and the jobs are the host's before the ring (bell_poke())
     __syncthreads();
     if (threadIdx.x == 0) {
-        bell->layer = layer;
-        bell->n = jobs;
-        bell->rows = rows;
+        strata::sys_store_mapped(&bell->layer, layer);
+        strata::sys_store_mapped(&bell->n, jobs);
+        strata::sys_store_mapped(&bell->rows, rows);
         __threadfence_system();
         const uint32_t s = ++seq[0];
         bell_poke(&bell->ring, s);
@@ -4046,7 +4054,7 @@ __global__ void bell_add_kernel(const ExpertBell* bell, const uint32_t* __restri
     if (threadIdx.x == 0) bell_wait(bell, s);
     __syncthreads();
     __threadfence_system();
-    for (int i = threadIdx.x; i < n; i += blockDim.x) acc[i] += *(volatile const float*) (hy + i);
+    for (int i = threadIdx.x; i < n; i += blockDim.x) acc[i] += strata::sys_load_mapped(hy + i);
 }
 
 void bell_ring(const void* const* slots, const int32_t* ids, const float* w, int n_used, int skip_from, int layer,
@@ -4231,11 +4239,12 @@ void geglu_rows(const float* gate_up, float* out, int n, int rows, void* stream,
 }
 
 void route_rows(const float* logits, int n_expert, int n_used, int rows, int gate, float in_scale, const float* bias,
-                const float* escale, bool norm, float w_scale, int32_t* ids, float* w, void* stream) {
+                const float* escale, bool norm, float w_scale, int32_t* ids, float* w, void* stream,
+                const void* const* slots, float cache_bias) {
     if (rows <= 0) return;
     if (n_expert > ROUTE_PER * WARP || n_used > WARP)
         throw std::invalid_argument("route_rows: more than 512 experts, or more than 32 a token");
-    #define RT_L(K) STRATA_SYCL_LAUNCH(cs(stream), (grid(rows * WARP, 256)), (256), (0), K(logits, n_expert, n_used, rows, gate, in_scale, bias, escale, norm, w_scale, ids, w))
+    #define RT_L(K) STRATA_SYCL_LAUNCH(cs(stream), (grid(rows * WARP, 256)), (256), (0), K(logits, n_expert, n_used, rows, gate, in_scale, bias, escale, norm, w_scale, ids, w, slots, cache_bias))
     if (n_expert <= 2 * WARP) RT_L(route_kernel<2>);
     else if (n_expert <= 4 * WARP) RT_L(route_kernel<4>);
     else if (n_expert <= 8 * WARP) RT_L(route_kernel<8>);

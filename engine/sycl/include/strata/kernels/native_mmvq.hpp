@@ -180,9 +180,9 @@ struct MmvqIds {
     void* group_buf = nullptr;
     bool group_ready = false;
 };
-inline bool native_mmvq_ids_supported(int) { return false; }
-inline void native_mmvq_ids_group(const int32_t*, int, void*, void*) {}
-inline bool native_mmvq_ids(int, const MmvqIds&, int, int, int, void*) { return false; }
+bool native_mmvq_ids_supported(int ggml_type);
+void native_mmvq_ids_group(const int32_t* ids, int count, void* group_buf, void* stream);
+bool native_mmvq_ids(int ggml_type, const MmvqIds& ids, int count, int n_in, int n_out, void* stream);
 
 void native_add_rms_norm_q8_1(float* x, const float* add, const float* w, float* y, void* y_q8_1, int n, int rows,
                               float eps, int threads, void* stream);
