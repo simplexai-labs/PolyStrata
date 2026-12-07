@@ -118,14 +118,15 @@ inline bool doorbell_plain_payload() {
 // verifier's checks catch. ~2 M host-memory reads is a few seconds at PCIe latency.
 // The bound is per device, chosen at run time (spin_max below): 20,000 reads on a card under the xe driver (the B-series
 // on Linux), whose device-plan windows only spin in a failure and where a longer spin is what makes the driver reset the
-// GT; 2,000,000 (a few seconds) elsewhere. A B-series card with no sysfs driver (Windows / OpenCL) gets 20,000 too (#1473,
+// GT; 2,000,000 (a few seconds) elsewhere. A non-Windows B-series card with no sysfs driver gets 20,000 too (#1473,
 // measured +46-67% with --mtp), found from the device's architecture or name. On an Arc A-series (i915) the CPU computes the experts the card does not hold and the GPU waits for it at
 // every layer: 20,000 reads is a few tens of milliseconds, the first request after a start (cold pages, slow CPU
 // layers) is slower than that, the GPU gave up, went on with the experts' outputs missing, and the answer was token 0
 // ("!!!!!") or the engine crashed in the CPU pool on the garbage routing it read next.
 // STRATA_SPIN_MAX=<reads> overrides both; a build's -DSTRATA_SYCL_SPIN_MAX=<reads> (CMake) fixes one bound for every
 // device. The device functions take the bound as an argument: the launchers pass spin_max(queue).
-// Without a sysfs driver name (Windows, OpenCL) a B-series card is recognised from the device itself (intel_gpu_gen):
+// Windows Arc uses 2,000,000 reads, including on B-series: the first device-plan window can outlast 20,000 reads.
+// On other platforms without a sysfs driver name, a B-series card is recognised from the device itself (intel_gpu_gen):
 // its window waits are the xe kind (expected to expire, so 20,000 reads), EXCEPT in a run that drafts without the MTP
 // layer (--spec N, no --mtp): the suffix drafter's own waits have to complete there, and 20,000 reads left it empty-handed
 // (0 drafts, 21.8 vs 68.8 tok/s, #1473). generate calls spin_drafts_need_long_bound(true) for such a run, before any
@@ -157,7 +158,12 @@ inline uint32_t spin_bound_for(long env_override, const std::string& driver, boo
     return STRATA_SYCL_SPIN_MAX;
 #else
     if (driver == "xe") return host_waits ? 1000000u : 20000u;
+#ifndef _WIN32
     if (driver.empty() && battlemage) return long_drafts ? 2000000u : 20000u;
+#else
+    (void) battlemage;
+    (void) long_drafts;
+#endif
     return 2000000u;
 #endif
 }

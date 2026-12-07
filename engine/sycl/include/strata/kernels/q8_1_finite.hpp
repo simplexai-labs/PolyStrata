@@ -17,6 +17,8 @@ namespace strata::kernels {
 
 constexpr float kHalfMax = 65504.0f;
 
+__dpct_inline__ float q81_div(const float a, const float b) { return a / b; }
+
 __dpct_inline__ float q8_1_finite(const float v) {
     return sycl::fabs(v) > kHalfMax ? sycl::copysign((float)kHalfMax, (float)v)
                                     : v;

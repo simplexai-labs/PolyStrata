@@ -21,6 +21,14 @@ endif()
 project(strata_sycl VERSION ${STRATA_SYCL_VERSION} LANGUAGES C CXX)
 set(STRATA_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 include(${STRATA_ROOT}/cmake/strata_geometry.cmake)   # -DSTRATA_GEOMETRY=<name> (default flash_next, no flag added)
+option(STRATA_PORTABLE "Build a redistributable Windows engine" OFF)
+set(_fp_precise -fp-model=precise)
+set(_mkl_sequential -qmkl=sequential)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set(_fp_precise /fp:precise)
+  set(_mkl_sequential /Qmkl=sequential)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -133,7 +141,7 @@ list(APPEND _sycl_flags -fsycl-default-sub-group-size=32)
 # split the first launch in the prompt path (the embedding gather) paid 245 ms for the image it shared (2026-09-30).
 list(APPEND _sycl_link -fsycl-device-code-split=per_kernel)
 list(APPEND _sycl_flags -fsycl-device-code-split=per_kernel)
-add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${_sycl_flags}>" -fp-model=precise -Wno-unused-parameter
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${_sycl_flags}>" ${_fp_precise} -Wno-unused-parameter
                     -Wno-unused-variable -Wno-deprecated-declarations)
 add_link_options(${_sycl_link})
 
@@ -306,8 +314,8 @@ add_library(strata_prefill STATIC ${_prefill}
             ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/moe_fused_stub.cpp   # upstream's fused int8 kernels: not built here
             ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/xmx_moe.dp.cpp         # A770 port: grouped XMX expert GEMM
             ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/esimd_moe.dp.cpp)       # 151-b70: fused int8 DPAS expert products (ESIMD, Battlemage)
-target_compile_options(strata_prefill PUBLIC -qmkl=sequential)
-target_link_options(strata_prefill PUBLIC -qmkl=sequential)
+target_compile_options(strata_prefill PUBLIC ${_mkl_sequential})
+target_link_options(strata_prefill PUBLIC ${_mkl_sequential})
 target_link_libraries(strata_prefill PUBLIC strata_engine)
 
 # Optional TLA data movement for exact FP32 sparse prompt attention on B70.
@@ -374,7 +382,92 @@ message(STATUS "Strata SYCL: Battlemage TLA routed experts: ${_expert_tla_enable
 
 strata_resolve(_main src/program/generate.cpp)
 add_executable(strata ${_main})
+if(MSVC AND EXISTS ${STRATA_ROOT}/cmake/strata-utf8.manifest)
+  target_sources(strata PRIVATE ${STRATA_ROOT}/cmake/strata-utf8.manifest)
+endif()
 target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec)
+if(WIN32)
+  target_link_libraries(strata PRIVATE dxgi)
+  find_library(STRATA_OPENCL_LIB OpenCL
+    PATHS "$ENV{ONEAPI_ROOT}/compiler/latest/lib" "$ENV{ONEAPI_ROOT}/latest/lib")
+  if(STRATA_OPENCL_LIB)
+    target_link_libraries(strata PRIVATE ${STRATA_OPENCL_LIB})
+  else()
+    message(WARNING "Strata SYCL: OpenCL.lib not found; mkl_sycl's JIT bridge will fail to link")
+  endif()
+endif()
+
+# --- strata-poly on SYCL (multi-architecture GGUF engine: Qwen4, Qwen3.6, Gemma 4, GLM 5.3, ...) ---
+option(STRATA_BUILD_POLY "Build strata-poly SYCL engine" ON)
+if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS)
+  add_library(strata_poly_mmq STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/poly/mmq_own.dp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/poly/fattn.dp.cpp)
+  target_include_directories(strata_poly_mmq PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/sycl_compat
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${STRATA_ROOT}/include
+    ${STRATA_ROOT}/src/poly)
+  target_compile_definitions(strata_poly_mmq PUBLIC STRATA_POLY_OWN=1 STRATA_ENABLE_SYCL=1)
+  target_compile_options(strata_poly_mmq PUBLIC ${_mkl_sequential})
+  target_link_options(strata_poly_mmq PUBLIC ${_mkl_sequential})
+  target_link_libraries(strata_poly_mmq PUBLIC strata_kernels)
+
+  add_library(strata_poly_host STATIC
+    ${STRATA_ROOT}/src/poly/main.cpp
+    ${STRATA_ROOT}/src/poly/engine.cpp
+    ${STRATA_ROOT}/src/poly/basinkv.cpp
+    ${STRATA_ROOT}/src/poly/expert_card.cpp
+    ${STRATA_ROOT}/src/poly/glm5next.cpp
+    ${STRATA_ROOT}/src/poly/qwen35.cpp
+    ${STRATA_ROOT}/src/poly/gemma4.cpp
+    ${STRATA_ROOT}/src/poly/deepseek4.cpp
+    ${STRATA_ROOT}/src/poly/lfm2moe.cpp
+    ${STRATA_ROOT}/src/poly/flint.cpp
+    ${STRATA_ROOT}/src/poly/kolibri1.cpp
+    ${STRATA_ROOT}/src/poly/laguna.cpp
+    ${STRATA_ROOT}/src/poly/qwen4.cpp
+    ${STRATA_ROOT}/src/poly/inkling2.cpp
+    ${STRATA_ROOT}/src/poly/inkling2_pictures.cpp
+    ${STRATA_ROOT}/src/poly/cpu_experts.cpp
+    ${STRATA_ROOT}/src/poly/spill.cpp
+    ${STRATA_ROOT}/src/core/conversation_memory.cpp
+    ${STRATA_ROOT}/src/core/conversation_file.cpp)
+  target_include_directories(strata_poly_host PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/sycl_compat
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${STRATA_ROOT}/include
+    ${STRATA_ROOT}/src/poly)
+  target_compile_definitions(strata_poly_host PUBLIC STRATA_POLY_OWN=1 STRATA_ENABLE_SYCL=1 STRATA_NATIVE_EXPERTS=1)
+  target_compile_options(strata_poly_host PUBLIC ${_mkl_sequential})
+  target_link_libraries(strata_poly_host PUBLIC strata_poly_mmq strata_kernels strata_spec strata_quant Threads::Threads)
+
+  add_executable(strata-poly
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/poly/qwen4.dp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/poly/kernels.dp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/poly/dflash2_poly.dp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/poly/basinkv.dp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/poly/kernels_dsv4.dp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/poly/inkling2.dp.cpp)
+  if(MSVC AND EXISTS ${STRATA_ROOT}/cmake/strata-utf8.manifest)
+    target_sources(strata-poly PRIVATE ${STRATA_ROOT}/cmake/strata-utf8.manifest)
+  endif()
+  target_include_directories(strata-poly PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/sycl_compat
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${STRATA_ROOT}/include
+    ${STRATA_ROOT}/src/poly)
+  target_compile_definitions(strata-poly PRIVATE STRATA_POLY_OWN=1 STRATA_ENABLE_SYCL=1 STRATA_NATIVE_EXPERTS=1)
+  target_compile_options(strata-poly PRIVATE ${_mkl_sequential})
+  target_link_options(strata-poly PRIVATE ${_mkl_sequential} -fsycl-device-code-split=per_source)
+  target_link_libraries(strata-poly PRIVATE strata_poly_host strata_poly_mmq strata_kernels strata_spec strata_quant Threads::Threads)
+  if(WIN32)
+    target_link_libraries(strata-poly PRIVATE dxgi)
+    if(STRATA_OPENCL_LIB)
+      target_link_libraries(strata-poly PRIVATE ${STRATA_OPENCL_LIB})
+    endif()
+  endif()
+endif()
 
 # --- the kernel parity self-tests (each runs on the card and compares against a CPU reference) ---------------------
 if(STRATA_SYCL_PARITY)   # (the option is declared above, next to STRATA_OWN_CPU_QUANT: it decides whether ggml is configured)

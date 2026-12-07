@@ -77,7 +77,11 @@ void qsa_prompt_attn_percell(const float* q, const QsaAttnPools& pools, const in
 #include <cmath>
 #include <chrono>
 #include <stdexcept>
+#ifdef _WIN32
+#include <direct.h>
+#else
 #include <sys/stat.h>
+#endif
 #include <tuple>
 #include "strata/prefill/f16_expert_pair.hpp"
 #include <chrono>
@@ -993,7 +997,11 @@ void i8_cache_write(const std::string& key, const I8Cross& c) {
     }
     std::FILE* f = std::fopen(path.c_str(), "w");
     if (!f) {
+#ifdef _WIN32
+        ::_mkdir(dir.c_str());
+#else
         ::mkdir(dir.c_str(), 0755);
+#endif
         f = std::fopen(path.c_str(), "w");
         if (!f) return;
     }

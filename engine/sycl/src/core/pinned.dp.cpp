@@ -317,39 +317,6 @@ int arena_pin_cap_gib() {
 }
 
 namespace {
-#ifdef _WIN32
-// #243: how much of the arena the sliced registration may pin on Windows when the whole arena was refused.
-// Page-locked memory the GPU maps is charged to its shared (non-local) WDDM segment; pinned slice by slice until
-// the driver refused one (28 GiB of a 63 GB PC), that segment was left full and every later cudaMalloc failed
-// "out of memory".  4 GiB of the budget stay free for what the engine allocates after the arena; without the DXGI
-// numbers, RAM/2 - 8 GiB (the budget is about half the RAM).  False: no limit could be worked out.
-bool sliced_pin_limit(uint64_t& limit, std::string& why) {
-    constexpr uint64_t GiB = 1ull << 30;
-    char buf[256];
-    int dev = 0;
-    cudaDeviceProp p{};
-    uint64_t budget = 0, usage = 0;
-    std::string err = "no CUDA device properties";
-    if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
-        strata::platform::gpu_shared_memory_budget(p.luid, budget, usage, err)) {
-        limit = budget > usage + 4 * GiB ? budget - usage - 4 * GiB : 0;
-        std::snprintf(buf, sizeof buf, "the GPU's shared-memory budget %.1f GiB - %.1f GiB in use - 4 GiB",
-                      (double) budget / GiB, (double) usage / GiB);
-        why = buf;
-        return true;
-    }
-    (void) cudaGetLastError();
-    const uint64_t ram = strata::platform::total_physical_memory();
-    if (ram == 0) return false;
-    limit = ram / 2 > 8 * GiB ? ram / 2 - 8 * GiB : 0;
-    std::snprintf(buf, sizeof buf, "%s: RAM/2 - 8 GiB of %.1f GiB", err.c_str(), (double) ram / GiB);
-    why = buf;
-    return true;
-}
-#endif
-}  // namespace
-
-namespace {
 std::vector<uint64_t> uniform_bounds(uint64_t bytes, uint64_t slice) {
     std::vector<uint64_t> b;
     if (slice == 0) return b;
@@ -375,138 +342,13 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t> &bounds,
         mapping_bytes = bytes;
     }
 
-    // Register with CUDA BEFORE any page is touched: cudaHostRegister pins what is resident now, and a region
-    // that has already been faulted in page by page is far more expensive to register and may fail outright.
     if (base) {
-        // #243: STRATA_ARENA_PIN_GIB=N caps the registration from the start where the caller set no cap
-        const int env_gib = arena_pin_cap_gib();
-        uint64_t cap = max_pinned_bytes;
-        std::string cap_why = "by the engine (multi-GPU under WDDM, or remote experts)";
-        if (cap == 0 && env_gib > 0) {
-            cap = (uint64_t) env_gib << 30;
-            cap_why = "by STRATA_ARENA_PIN_GIB";
-        }
-        const bool capped = cap > 0 && cap < bytes && bounds.size() >= 2;
-        const dpct::err0 e =
-            capped ? 0 :
-                   /*
-                   DPCT1027: The call to cudaHostRegister was replaced with
-                   0 because SYCL currently does not support registering of
-                   existing host memory for use by device. Use USM to allocate
-                   memory for use by host and device.
-                   */
-                0;
-        if (!capped && e == 0) {
-            note = "cudaHostRegister PORTABLE ok; " + note;
-            registered_bytes = bytes;
-        } else if (bounds.size() >= 2 && (capped || clear_error())) {
-            // Plan v0.3 P5: the whole range is refused, so pin it slice by slice from the start.  The rest stays
-            // resident through the working-set lock below.  (P6: slices may differ in size, one per layer.)
-            slice_bytes = 1;   // sliced; the uniform constructor records the size
-            bool limited = capped;
-            uint64_t limit = cap;
-            std::string limit_why;
-#ifdef _WIN32
-            // #243 (opt-in, STRATA_ARENA_PIN_GIB=auto): not up to the driver's refusal but below the shared-memory
-            // budget, for a PC where the full sliced pin leaves WDDM refusing later allocations.  Not the default: a
-            // 64 GB PC pins 30 GiB past that budget without trouble, and capping it at 26 cost ~20% prompt speed.
-            if (!capped && env_gib == -2) limited = sliced_pin_limit(limit, limit_why);
-#endif
-            for (size_t i = 0; i + 1 < bounds.size(); ++i) {
-                const uint64_t off = bounds[i], n = bounds[i + 1] - bounds[i];
-                if (limited && (off > limit || n > limit - off)) break;
-                /*
-                DPCT1027: The call to cudaHostRegister was replaced with 0
-                because SYCL currently does not support registering of existing
-                host memory for use by device. Use USM to allocate memory for
-                use by host and device.
-                */
-                if (0 != 0) {
-                    /*
-                    DPCT1010: SYCL uses exceptions to report errors and
-                    does not use the error codes. The cudaGetLastError function
-                    call was replaced with 0. You need to rewrite this code.
-                    */
-                    (void)0;
-                    break;
-                }
-                slice_starts.push_back(off);
-                registered_bytes = off + n;
-                ++registered_slices;
-            }
-            char gib[32];
-            std::snprintf(gib, sizeof gib, "%.1f", (double) limit / (double) (1ull << 30));
-            note =
-                (capped
-                     ? "cudaHostRegister limited to " +
-                           std::to_string(cap >> 30) + " GiB " + cap_why + "; "
-                     :
-                     /*
-                     DPCT1009: SYCL reports errors using exceptions and
-                     does not use error codes. Please replace the
-                     "get_error_string_dummy(...)" with a real error-handling
-                     function.
-                     */
-                     "cudaHostRegister of the whole arena FAILED (" +
-                         std::string(dpct::get_error_string_dummy(e)) + "); " +
-                         (limited ? "slices capped at " + std::string(gib) +
-                                        " GiB (" + limit_why +
-                                        "; STRATA_ARENA_PIN_GIB=auto; N sets a "
-                                        "cap; #243); "
-                                  : std::string())) +
-                std::to_string(registered_slices) + " slices pinned (" +
-                std::to_string(registered_bytes >> 30) + " GiB); " + note;
-            if (registered_bytes < bytes) {
-                const char* env = std::getenv("STRATA_ARENA_LOCK");
-                if (backing == PageBacking::LargePages) {   // #779: large pages cannot be paged out: nothing to lock
-                    note = "large pages are resident without a lock; " + note;
-                } else if (env == nullptr || std::string(env) != "0") {
-                    const strata::platform::LockResult lr =
-                        strata::platform::lock_resident((uint8_t*) base + registered_bytes, bytes - registered_bytes);
-                    locked_bytes = lr.locked_bytes;
-                    note = lr.note + "; " + note;
-                }
-            }
-        } else {
-            /*
-            DPCT1009: SYCL reports errors using exceptions and does not use
-            error codes. Please replace the "get_error_string_dummy(...)" with a
-            real error-handling function.
-            */
-            note = std::string("cudaHostRegister FAILED (") +
-                   dpct::get_error_string_dummy(e) +
-                   ") - the arena is NOT pinned, so copies will be slow; " +
-                   note;
-            // **CONSUME THE ERROR, OR IT LIES ABOUT SOMETHING ELSE LATER.**
-            //
-            // `cudaGetLastError()` returns the last error and CLEARS it; until something reads it, the error
-            // state is sticky.  This failure is caught and handled right here - the arena is simply not pinned -
-            // but leaving it set meant the next `cudaGetLastError()` in the engine, which is `gr_read`'s launch
-            // check, reported "out of memory" for kernels that allocate nothing.  That cost a round: the arena
-            // was written off as not fitting the machine when in fact the only thing wrong was a stale error
-            // from this line.
-            //
-            // It is the same trap `gr.cu` warns about for ASYNC faults, in the other direction: a synchronous
-            // failure is sticky too, and it lies about where it happened just as convincingly.
-            /*
-            DPCT1010: SYCL uses exceptions to report errors and does not
-            use the error codes. The cudaGetLastError function call was replaced
-            with 0. You need to rewrite this code.
-            */
-            (void)0;
-            // Plan v0.3 P0.1: keep it RESIDENT instead. Unpinned, Windows trims the arena under memory pressure
-            // and the CPU pool's rate then depends on the OS; locking it through the working set needs no
-            // special privilege. STRATA_ARENA_LOCK=0 is the A/B arm.
-            const char* env = std::getenv("STRATA_ARENA_LOCK");
-            if (backing == PageBacking::LargePages) {       // #779: large pages cannot be paged out: nothing to lock
-                note = "large pages are resident without a lock; " + note;
-            } else if (env == nullptr || std::string(env) != "0") {
-                const strata::platform::LockResult lr = strata::platform::lock_resident(base, bytes);
-                locked_bytes = lr.locked_bytes;
-                note = lr.note + "; " + note;
-            } else {
-                note = "arena lock disabled (STRATA_ARENA_LOCK=0); " + note;
-            }
+        note = "ordinary host arena (CPU only; no GPU registration); " + note;
+        const char* lock = std::getenv("STRATA_ARENA_LOCK");
+        if (backing != PageBacking::LargePages && !(lock && lock[0] == '0')) {
+            const auto lr = strata::platform::lock_resident(base, bytes);
+            locked_bytes = lr.locked_bytes;
+            note = lr.note + "; " + note;
         }
     }
 }
@@ -527,49 +369,9 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds, De
     slice_bytes = 1;   // sliced: one registration per layer
 }
 
-void PinnedArena::register_slices(std::atomic<int> &ready) try {
-    const int n = (int) bounds_.size() - 1;
-    int i = 0;
-    for (; base != nullptr && i < n; ++i) {
-        const uint64_t off = bounds_[(size_t) i], len = bounds_[(size_t) i + 1] - off;
-        /*
-        DPCT1027: The call to cudaHostRegister was replaced with 0 because
-        SYCL currently does not support registering of existing host memory for
-        use by device. Use USM to allocate memory for use by host and device.
-        */
-        if (0 != 0) {
-            /*
-            DPCT1010: SYCL uses exceptions to report errors and does not use
-            the error codes. The cudaGetLastError function call was replaced
-            with 0. You need to rewrite this code.
-            */
-            (void)0;
-            break;
-        }
-        slice_starts.push_back(off);
-        registered_bytes = off + len;
-        ++registered_slices;
-        ready.store(i + 1, std::memory_order_release);
-    }
-    note = "cudaHostRegister per layer, pipelined with the load: " + std::to_string(registered_slices) + " of " +
-           std::to_string(n) + " slices pinned; " + note;
-    if (i < n && base != nullptr) {   // the rest stays resident through the working-set lock, as the sliced fallback does
-        const char* env = std::getenv("STRATA_ARENA_LOCK");
-        if (backing == PageBacking::LargePages) {           // #779: large pages cannot be paged out: nothing to lock
-            note = "large pages are resident without a lock; " + note;
-        } else if (env == nullptr || std::string(env) != "0") {
-            const strata::platform::LockResult lr =
-                strata::platform::lock_resident((uint8_t*) base + registered_bytes, capacity - registered_bytes);
-            locked_bytes = lr.locked_bytes;
-            note = lr.note + "; " + note;
-        }
-    }
-    ready.store(INT_MAX, std::memory_order_release);   // every slice done (or given up on)
-}
-catch (sycl::exception const &exc) {
-  std::cerr << exc.what() << "Exception caught at file:" << __FILE__
-            << ", line:" << __LINE__ << std::endl;
-  std::exit(1);
+void PinnedArena::register_slices(std::atomic<int>& ready) {
+    // Existing host pages cannot be registered as SYCL USM. Readers may use them on the CPU.
+    ready.store(INT_MAX, std::memory_order_release);
 }
 
 PinnedArena::~PinnedArena() {

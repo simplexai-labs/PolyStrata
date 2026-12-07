@@ -148,5 +148,72 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
 /// bitwise the two calls. Returns false (nothing launched) where that is not the case (Q8_0, 2-8 columns only).
 bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
                       int n_in, int n_out, int ncols, void* stream);
+inline bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
+                             int n_in, int n_out1, int ncols, void* stream, int n_out2) {
+    if (n_out2 == 0 || n_out2 == n_out1)
+        return native_mmvq_pair(ggml_type, w1, w2, x_q8_1, y1, y2, n_in, n_out1, ncols, stream);
+    return false;
+}
+
+constexpr int kMmvqSlotsMax = 32;
+struct MmvqSlots {
+    const void* w[kMmvqSlotsMax];
+    const void* x[kMmvqSlotsMax];
+    float* y[kMmvqSlotsMax];
+    bool lanes = false;
+};
+bool native_mmvq_slots(int ggml_type, const MmvqSlots& slots, int count, int n_in, int n_out, void* stream);
+bool native_mmvq_slots_wide();
+
+constexpr std::size_t kMmvqIdsGroupBytes = 1024;
+struct MmvqIds {
+    const void* const* table;
+    const int32_t* ids;
+    std::size_t offset;
+    const void* x;
+    std::size_t x_stride;
+    int x_every;
+    float* y;
+    std::size_t y_stride;
+    bool lanes = false;
+    void* group_buf = nullptr;
+    bool group_ready = false;
+};
+inline bool native_mmvq_ids_supported(int) { return false; }
+inline void native_mmvq_ids_group(const int32_t*, int, void*, void*) {}
+inline bool native_mmvq_ids(int, const MmvqIds&, int, int, int, void*) { return false; }
+
+void native_add_rms_norm_q8_1(float* x, const float* add, const float* w, float* y, void* y_q8_1, int n, int rows,
+                              float eps, int threads, void* stream);
+
+struct NativeMmvqMany {
+    const void* w[8];
+    const void* x_q8_1[8];
+    float* y[8];
+    int n_out[8];
+    int count;
+};
+inline bool native_mmvq_many_fits(int, const NativeMmvqMany&, int) { return false; }
+inline void native_mmvq_many(int ggml_type, const NativeMmvqMany& m, int n_in, void* stream) {
+    for (int i = 0; i < m.count; ++i)
+        native_mmvq(ggml_type, m.w[i], m.x_q8_1[i], m.y[i], n_in, m.n_out[i], 1, stream);
+}
+inline bool native_mmvq_mixed_fits(const int*, const NativeMmvqMany&, int) { return false; }
+inline bool native_mmvq_mixed(const int*, const NativeMmvqMany&, int, void*) { return false; }
+inline bool native_mmvq_mixed_rows_fits(const int*, const NativeMmvqMany&, int, int) { return false; }
+inline bool native_mmvq_mixed_rows(const int*, const NativeMmvqMany&, int, int, void*) { return false; }
+inline void native_quantize_q8_1_many(const float* const* x, void* const* x_q8_1, int count, int n_in, void* stream) {
+    for (int i = 0; i < count; ++i)
+        native_quantize_q8_1(x[i], x_q8_1[i], n_in, 1, stream);
+}
+inline int native_mmvq_b6_rows() { return 0; }
+inline void native_mmvq_set_b6_rows(int) {}
+inline std::size_t native_q8_1_il_bytes(int, int) { return 0; }
+inline void native_q8_1_interleave(const void*, void*, int, int, void*) {}
+inline bool native_mmvq_il_supported(int, int, int) { return false; }
+inline void native_mmvq_il(int ggml_type, const void* weights, const void* x_q8_1, const void*, float* y, int n_in,
+                           int n_out, int ncols, void* stream) {
+    native_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream);
+}
 
 } // namespace strata::kernels
