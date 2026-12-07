@@ -7,6 +7,7 @@
 #include "math_constants.h"
 
 #include <sycl/sycl.hpp>
+#include "strata/kprof.hpp"
 #include <dpct/dpct.hpp>
 #include <cmath>
 #include <cstdint>
@@ -240,15 +241,24 @@ inline T atomicXor(T* addr, T val) {
     ::dim3 _sg(GRID_D); ::dim3 _sb(BLOCK_D); \
     const size_t _sm = (size_t)(SMEM_B); \
     auto& _sq = *::strata::q_of(STREAM); \
-    _sq.submit([&](sycl::handler& _sh) { \
-        sycl::local_accessor<uint8_t, 1> _slacc(sycl::range<1>(_sm ? _sm : 1), _sh); \
-        _sh.parallel_for( \
-            sycl::nd_range<3>(sycl::range<3>(_sg.z * _sb.z, _sg.y * _sb.y, _sg.x * _sb.x), \
-                              sycl::range<3>(_sb.z, _sb.y, _sb.x)), \
-            [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { \
-                uint8_t* dpct_local = _slacc.get_multi_ptr<sycl::access::decorated::no>().get(); \
+    const sycl::nd_range<3> _snr(sycl::range<3>(_sg.z * _sb.z, _sg.y * _sb.y, _sg.x * _sb.x), \
+                                 sycl::range<3>(_sb.z, _sb.y, _sb.x)); \
+    if (_sm == 0) { \
+        ::strata::kprof::kp(&_sq, __FILE__, __func__, __LINE__)->parallel_for( \
+            _snr, [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { \
+                uint8_t* dpct_local = nullptr; \
                 (void)dpct_local; \
                 __VA_ARGS__; \
             }); \
-    }); \
+    } else { \
+        ::strata::kprof::kp(&_sq, __FILE__, __func__, __LINE__)->submit([&](sycl::handler& _sh) { \
+            sycl::local_accessor<uint8_t, 1> _slacc(sycl::range<1>(_sm), _sh); \
+            _sh.parallel_for( \
+                _snr, [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { \
+                    uint8_t* dpct_local = _slacc.get_multi_ptr<sycl::access::decorated::no>().get(); \
+                    (void)dpct_local; \
+                    __VA_ARGS__; \
+                }); \
+        }); \
+    } \
 } while (0)

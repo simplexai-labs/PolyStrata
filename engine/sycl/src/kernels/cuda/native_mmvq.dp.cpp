@@ -1650,6 +1650,27 @@ void launch_q6k_wide(const void* weights, const void* x_q8_1, float* y, int n_in
     const auto* w = static_cast<const Q6KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const int rpw = q6k_wide_rpw();
+    static const bool sg16 = strata::bm_default_on("STRATA_Q6K_WIDE_SG16", s->get_device(), true);
+    if (sg16 && q6k_a2() && strata::intel_gpu_gen(s->get_device()) == strata::IntelGpuGen::Battlemage) {
+        if (rpw == 2 && n_out >= 16) {
+            const unsigned blocks = unsigned((std::size_t(n_out) + 15) / 16);
+            strata::kprof::kp(s, __FILE__, __func__, __LINE__)->template parallel_for<dpct_kernel_name<class native_mmvq_q6k_wide_a2_sg16, dpct_kernel_scalar<NCOLS>, dpct_kernel_scalar<2>>>(
+                sycl::nd_range<3>(sycl::range(1, 1, blocks) * sycl::range(1, 8, 16), sycl::range(1, 8, 16)),
+                [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
+                    native_mmvq_q6k_wide_kernel<NCOLS, 2, 16, (int) sizeof(Q6KBlock), true>(w, x, y, n_in, n_out);
+                });
+            return;
+        }
+        if (rpw == 1 && n_out >= 8) {
+            const unsigned blocks = unsigned((std::size_t(n_out) + 7) / 8);
+            strata::kprof::kp(s, __FILE__, __func__, __LINE__)->template parallel_for<dpct_kernel_name<class native_mmvq_q6k_wide_a2_sg16, dpct_kernel_scalar<NCOLS>, dpct_kernel_scalar<1>>>(
+                sycl::nd_range<3>(sycl::range(1, 1, blocks) * sycl::range(1, 8, 16), sycl::range(1, 8, 16)),
+                [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
+                    native_mmvq_q6k_wide_kernel<NCOLS, 1, 16, (int) sizeof(Q6KBlock), true>(w, x, y, n_in, n_out);
+                });
+            return;
+        }
+    }
     if (rpw == 1 && q6k_a2()) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         if constexpr (NCOLS > 1) {

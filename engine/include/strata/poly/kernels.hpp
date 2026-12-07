@@ -342,7 +342,8 @@ struct ExpertBell {
 /// under skip_from, go into the bell, x (rows*n floats) into hx, and the bell rings (seq[0] counts the rings;
 /// seq[1] is this one, or 0 when there is none).  One block.  CUDA and HIP.
 void bell_ring(const void* const* slots, const int32_t* ids, const float* w, int n_used, int skip_from, int layer,
-               const float* x, float* hx, int n, ExpertBell* bell, uint32_t* seq, void* stream, int rows = 1);
+               const float* x, float* hx, int n, ExpertBell* bell, uint32_t* seq, void* stream, int rows = 1,
+               int32_t* use_counts = nullptr, int n_expert = 0, void* group_buf = nullptr);
 /// Where seq[1] is a ring: wait until the bell's ack is that ring (or abort is set), then acc += hy (n floats).
 void bell_add(const ExpertBell* bell, const uint32_t* seq, const float* hy, float* acc, int n, void* stream);
 /// Doorbell ring with Expert Deferral: misses whose min rank across the call's rows is >= defer_from go into the

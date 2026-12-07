@@ -219,8 +219,81 @@ bool gemv_rows_fit(int n_in, int threads, int rows) {
     return rows >= 2 && rows <= GEMV_ROWS && n_in <= threads * GEMV_VALS && threads / WARP <= 32;
 }
 
+template <typename W, int ROWS>
+void gemv_rows_sg16_kernel(const W* __restrict__ w1, const W* __restrict__ w2, const float* __restrict__ x,
+                           float* __restrict__ y1, float* __restrict__ y2, int n_in, int n_out1, int n_out2) {
+    auto item = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+    const int lane = int(item.get_local_id(2));
+    const int sg_id = int(item.get_local_id(1));
+    const int o_all = int(item.get_group(2)) * 8 + sg_id;
+    if (o_all >= n_out1 + n_out2) return;
+    const bool second = o_all >= n_out1;
+    const int o = second ? o_all - n_out1 : o_all;
+    const int n_out = second ? n_out2 : n_out1;
+    const W* wr = (second ? w2 : w1) + size_t(o) * n_in;
+    float acc[ROWS] = {};
+    for (int k = lane * 8; k < n_in; k += 128) {
+        float w0, w1v, w2v, w3v, w4v, w5v, w6v, w7v;
+        if constexpr (std::is_same_v<W, uint16_t>) {
+            const sycl::uint4 wu = *reinterpret_cast<const sycl::uint4*>(wr + k);
+            w0  = sycl::bit_cast<float>(wu.x() << 16);
+            w1v = sycl::bit_cast<float>(wu.x() & 0xFFFF0000u);
+            w2v = sycl::bit_cast<float>(wu.y() << 16);
+            w3v = sycl::bit_cast<float>(wu.y() & 0xFFFF0000u);
+            w4v = sycl::bit_cast<float>(wu.z() << 16);
+            w5v = sycl::bit_cast<float>(wu.z() & 0xFFFF0000u);
+            w6v = sycl::bit_cast<float>(wu.w() << 16);
+            w7v = sycl::bit_cast<float>(wu.w() & 0xFFFF0000u);
+        } else {
+            const sycl::float4 fa = *reinterpret_cast<const sycl::float4*>(wr + k);
+            const sycl::float4 fb = *reinterpret_cast<const sycl::float4*>(wr + k + 4);
+            w0 = fa.x(); w1v = fa.y(); w2v = fa.z(); w3v = fa.w();
+            w4v = fb.x(); w5v = fb.y(); w6v = fb.z(); w7v = fb.w();
+        }
+#pragma unroll
+        for (int t = 0; t < ROWS; ++t) {
+            const float* xr = x + size_t(t) * n_in + k;
+            const sycl::float4 xa = *reinterpret_cast<const sycl::float4*>(xr);
+            const sycl::float4 xb = *reinterpret_cast<const sycl::float4*>(xr + 4);
+            acc[t] += w0 * xa.x() + w1v * xa.y() + w2v * xa.z() + w3v * xa.w()
+                    + w4v * xb.x() + w5v * xb.y() + w6v * xb.z() + w7v * xb.w();
+        }
+    }
+    auto sg = item.get_sub_group();
+    float* yt = second ? y2 : y1;
+#pragma unroll
+    for (int t = 0; t < ROWS; ++t) {
+        float v = acc[t];
+#pragma unroll
+        for (int off = 8; off > 0; off >>= 1) v += sycl::permute_group_by_xor(sg, v, off);
+        if (lane == 0) yt[size_t(t) * n_out + o] = v;
+    }
+}
+
+template <typename W>
+bool launch_gemv_rows_sg16(const W* w1, const W* w2, const float* x, float* y1, float* y2, int n_in, int n_out1,
+                           int n_out2, int rows, void* stream) {
+    const int n_all = n_out1 + n_out2;
+    if (rows < 1 || rows > 8 || n_all < 32 || (n_in & 7) != 0) return false;
+    auto* q = ::strata::q_of(stream);
+    const unsigned blocks = unsigned((n_all + 7) / 8);
+    const sycl::nd_range<3> nr(sycl::range<3>(1, 8, blocks * 16), sycl::range<3>(1, 8, 16));
+#define STRATA_GEMV_SG16_CASE(R) case R: \
+    ::strata::kprof::kp(q, __FILE__, __func__, __LINE__)->parallel_for(nr, \
+        [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] { \
+            gemv_rows_sg16_kernel<W, R>(w1, w2, x, y1, y2, n_in, n_out1, n_out2); \
+        }); return true;
+    switch (rows) {
+        STRATA_GEMV_SG16_CASE(1) STRATA_GEMV_SG16_CASE(2) STRATA_GEMV_SG16_CASE(3) STRATA_GEMV_SG16_CASE(4)
+        STRATA_GEMV_SG16_CASE(5) STRATA_GEMV_SG16_CASE(6) STRATA_GEMV_SG16_CASE(7) STRATA_GEMV_SG16_CASE(8)
+    }
+#undef STRATA_GEMV_SG16_CASE
+    return false;
+}
+
 template<typename W>
 void gemv(const W* w, const float* x, float* y, int n_in, int n_out, int rows_per_x, int rows, void* stream) {
+    if (rows_per_x == n_out && launch_gemv_rows_sg16<W>(w, w, x, y, y, n_in, n_out, 0, rows, stream)) return;
     const int threads = n_in >= 128 ? sum_threads(n_in) : 32;
     if (rows_per_x == n_out && gemv_rows_fit(n_in, threads, rows)) {
         do { auto _sa0 = (w); auto _sa1 = (w); auto _sa2 = (x); auto _sa3 = (y); auto _sa4 = (y); auto _sa5 = (n_in); auto _sa6 = (n_out); auto _sa7 = (0); auto _sa8 = (rows); STRATA_SYCL_LAUNCH((cudaStream_t) stream, (n_out), (threads), (0), gemv_rows_kernel<W>(_sa0, _sa1, _sa2, _sa3, _sa4, _sa5, _sa6, _sa7, _sa8)); } while (0);
@@ -3509,6 +3582,10 @@ void gemv_bf16(const uint16_t* w, const float* x, float* y, int n_in, int n_out,
 
 void gemv_pair(int type, const void* w1, const void* w2, const float* x, float* y1, float* y2, int n_in, int n_out1,
                int n_out2, int rows, void* stream) {
+    if (type == 1 ? launch_gemv_rows_sg16<uint16_t>((const uint16_t*) w1, (const uint16_t*) w2, x, y1, y2, n_in, n_out1, n_out2, rows, stream)
+                  : launch_gemv_rows_sg16<float>((const float*) w1, (const float*) w2, x, y1, y2, n_in, n_out1, n_out2, rows, stream)) {
+        return;
+    }
     const int threads = n_in >= 128 ? sum_threads(n_in) : 32;
     if (gemv_rows_fit(n_in, threads, rows)) {
         if (type == 1)
@@ -4005,22 +4082,68 @@ void far_pull(const FarFetch* fetch, const int* count, int most, size_t bytes, v
         throw std::runtime_error(std::string("far_pull: ") + cudaGetErrorString(e));
 }
 
+struct BellIdsGroupBuf {
+    int32_t n_unique;
+    int32_t unique_id[64];
+    uint8_t off[64];
+    uint8_t cnt[64];
+    uint8_t slot_idx[64];
+};
+
 __global__ void bell_ring_kernel(const void* const* __restrict__ slots, const int32_t* __restrict__ ids,
                                  const float* __restrict__ w, int n_used, int skip_from, int layer,
                                  const float* __restrict__ x, float* hx, int n, int rows, ExpertBell* bell,
-                                 uint32_t* seq) {
+                                 uint32_t* seq, int32_t* use_counts, int n_expert, void* group_buf) {
     STRATA_SMEM(int, jobs);
+    STRATA_SMEM(int32_t[64], u_id);
+    STRATA_SMEM(uint8_t[64], group_of);
+    STRATA_SMEM(uint8_t[64], counts);
+    STRATA_SMEM(uint8_t[64], cursor);
     if (threadIdx.x == 0) {
         int j = 0;
-        for (int t = 0; t < rows && j < kBellJobs; ++t) {
-            for (int u = 0; u < n_used && j < kBellJobs; ++u) {
+        const int rr = rows * n_used;
+        const bool do_grp = group_buf != nullptr && rr >= 2 && rr <= 64;
+        int n_u = 0;
+        for (int t = 0; t < rows; ++t) {
+            for (int u = 0; u < n_used; ++u) {
                 const int k = t * n_used + u;
-                if (!slots[ids[k]] && u < skip_from) {
-                    strata::sys_store_mapped(&bell->e[j], ids[k]);
+                const int32_t id = ids[k];
+                if (use_counts && (unsigned) id < (unsigned) n_expert) use_counts[id] += 1;
+                if (j < kBellJobs && !slots[id] && u < skip_from) {
+                    strata::sys_store_mapped(&bell->e[j], id);
                     strata::sys_store_mapped(&bell->row[j], t);
                     strata::sys_store_mapped(&bell->w[j], w[k]);
                     ++j;
                 }
+                if (do_grp) {
+                    int found = -1;
+                    for (int g = 0; g < n_u; ++g) {
+                        if (u_id[g] == id && counts[g] < 8) { found = g; break; }
+                    }
+                    if (found < 0) {
+                        found = n_u++;
+                        u_id[found] = id;
+                        counts[found] = 0;
+                    }
+                    group_of[k] = uint8_t(found);
+                    ++counts[found];
+                }
+            }
+        }
+        if (do_grp) {
+            auto* gb = static_cast<BellIdsGroupBuf*>(group_buf);
+            gb->n_unique = n_u;
+            uint8_t pos = 0;
+            for (int g = 0; g < n_u; ++g) {
+                gb->unique_id[g] = u_id[g];
+                gb->off[g] = pos;
+                gb->cnt[g] = counts[g];
+                cursor[g] = pos;
+                pos = uint8_t(pos + counts[g]);
+            }
+            for (int k = 0; k < rr; ++k) {
+                const int g = group_of[k];
+                gb->slot_idx[cursor[g]++] = uint8_t(k);
             }
         }
         jobs = j;
@@ -4058,8 +4181,9 @@ __global__ void bell_add_kernel(const ExpertBell* bell, const uint32_t* __restri
 }
 
 void bell_ring(const void* const* slots, const int32_t* ids, const float* w, int n_used, int skip_from, int layer,
-               const float* x, float* hx, int n, ExpertBell* bell, uint32_t* seq, void* stream, int rows) {
-    do { auto _sa0 = (slots); auto _sa1 = (ids); auto _sa2 = (w); auto _sa3 = (n_used); auto _sa4 = (skip_from); auto _sa5 = (layer); auto _sa6 = (x); auto _sa7 = (hx); auto _sa8 = (n); auto _sa9 = (rows); auto _sa10 = (bell); auto _sa11 = (seq); STRATA_SYCL_LAUNCH(cs(stream), (1), (256), (0), bell_ring_kernel(_sa0, _sa1, _sa2, _sa3, _sa4, _sa5, _sa6, _sa7, _sa8, _sa9, _sa10, _sa11)); } while (0);
+               const float* x, float* hx, int n, ExpertBell* bell, uint32_t* seq, void* stream, int rows,
+               int32_t* use_counts, int n_expert, void* group_buf) {
+    do { auto _sa0 = (slots); auto _sa1 = (ids); auto _sa2 = (w); auto _sa3 = (n_used); auto _sa4 = (skip_from); auto _sa5 = (layer); auto _sa6 = (x); auto _sa7 = (hx); auto _sa8 = (n); auto _sa9 = (rows); auto _sa10 = (bell); auto _sa11 = (seq); auto _sa12 = (use_counts); auto _sa13 = (n_expert); auto _sa14 = (group_buf); STRATA_SYCL_LAUNCH(cs(stream), (1), (256), (0), bell_ring_kernel(_sa0, _sa1, _sa2, _sa3, _sa4, _sa5, _sa6, _sa7, _sa8, _sa9, _sa10, _sa11, _sa12, _sa13, _sa14)); } while (0);
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
         throw std::runtime_error(std::string("bell_ring: ") + cudaGetErrorString(e));
 }

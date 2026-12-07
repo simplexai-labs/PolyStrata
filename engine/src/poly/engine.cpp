@@ -7259,16 +7259,26 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     const int rr = n * n_used_;
     const void* const* table = d_slots_ + (size_t) il * n_expert_;
     [[maybe_unused]] const bool rings = bell_ && n >= 1;
+#if defined(STRATA_GPU_METAL)
+    // On Metal with 256-expert MoE, n<=2 has <3% duplicate experts (not worth the extra group pass + barrier).
+    void* const grp = (n > 2 && rr <= 64 && d_grp_) ? d_grp_ : nullptr;
+#else
+    void* const grp = (n > 1 && rr <= 64 && d_grp_) ? d_grp_ : nullptr;
+#endif
+    bool grp_done = false;
 #if !defined(STRATA_GPU_METAL)
     if (rings) {   // the doorbell: the misses to the host / second card, a token's place under --tail-skip's
-        if (!block_pass_) count_picks(d_ids_, rr, n_expert_, d_use_ + (size_t) il * n_expert_, st_);
         const int skip_from = opt_.tail_skip > 0 ? opt_.tail_skip : n_used_;
         if (defer_active) {
+            if (!block_pass_) count_picks(d_ids_, rr, n_expert_, d_use_ + (size_t) il * n_expert_, st_);
             const int defer_from = defer_cur ? std::min(opt_.defer_rank, n_used_) : n_used_;
             bell_ring_defer(table, d_ids_, d_wts_, n_used_, skip_from, defer_from, il, xn_, h_x_def_[0], h_x_def_[1],
                             n_embd_, h_bell_, d_bell_seq_, st_, n);
         } else {
-            bell_ring(table, d_ids_, d_wts_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_, d_bell_seq_, st_, n);
+            int32_t* use_ptr = !block_pass_ ? (d_use_ + (size_t) il * n_expert_) : nullptr;
+            bell_ring(table, d_ids_, d_wts_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_, d_bell_seq_, st_, n,
+                      use_ptr, n_expert_, grp);
+            grp_done = (grp != nullptr);
         }
         table = d_zslots_ + (size_t) il * n_expert_;
     } else if (!all_cached()) {   // card_far_: the experts it lacks, from the mirror into the staging buffer first
@@ -7280,13 +7290,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     }
 #endif
     const size_t xq_row = kernels::native_q8_1_bytes(n_embd_), ff = (size_t) n_ff_exp_;
-#if defined(STRATA_GPU_METAL)
-    // On Metal with 256-expert MoE, n<=2 has <3% duplicate experts (not worth the extra group pass + barrier).
-    void* const grp = (n > 2 && rr <= 64 && d_grp_) ? d_grp_ : nullptr;
-#else
-    void* const grp = (n > 1 && rr <= 64 && d_grp_) ? d_grp_ : nullptr;
-#endif
-    if (grp) kernels::native_mmvq_ids_group(d_ids_, rr, grp, st_);
+    if (grp && !grp_done) kernels::native_mmvq_ids_group(d_ids_, rr, grp, st_);
     // a mixed layer's gate and up are each a matrix of n_ff rows of its own type, up's into the second half
     const kernels::MmvqIds gate_up{table, d_ids_, 0, xq_, xq_row, n_used_, g_, 2 * ff, lane_slots_, grp, grp != nullptr};
     kernels::native_mmvq_ids((int) L.gu_type, gate_up, rr, n_embd_, L.mixed() ? n_ff_exp_ : 2 * n_ff_exp_, st_);
