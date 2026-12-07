@@ -14,6 +14,7 @@
 #include "strata/sycl_queue.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -127,6 +128,9 @@ enum cudaFuncAttribute {
 struct strata_sycl_event {
     sycl::event ev;
     sycl::queue* q = nullptr;
+    uint32_t* flag = nullptr;
+    uint32_t seq = 0;
+    bool captured = false;
 };
 typedef sycl::queue* cudaStream_t;
 typedef strata_sycl_event* cudaEvent_t;
@@ -424,13 +428,17 @@ inline cudaError_t cudaMemcpy(void* dst, const void* src, size_t bytes, cudaMemc
         return strata::sycl_compat::set_err(cudaErrorUnknown);
     }
 }
+inline bool& strata_capturing_flag() {
+    thread_local bool cap = false;
+    return cap;
+}
 inline cudaError_t cudaMemcpyAsync(void* dst, const void* src, size_t bytes, cudaMemcpyKind kind, cudaStream_t s = nullptr) {
     if (bytes == 0) return cudaSuccess;
     try {
         auto& qu = strata::sycl_compat::q(s);
         // Level Zero V2 allocates internal staging buffers for async H2D from non-USM host memory (e.g. mmap'd GGUF);
         // draining large unpinned H2D copies avoids UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY during weight upload.
-        if (kind == cudaMemcpyHostToDevice && bytes >= 65536 &&
+        if (!strata_capturing_flag() && kind == cudaMemcpyHostToDevice && bytes >= 65536 &&
             sycl::get_pointer_type(src, qu.get_context()) == sycl::usm::alloc::unknown) {
             qu.memcpy(dst, src, bytes).wait();
         } else {
@@ -538,14 +546,42 @@ inline cudaError_t cudaEventCreate(cudaEvent_t* ev) {
     return cudaSuccess;
 }
 inline cudaError_t cudaEventCreateWithFlags(cudaEvent_t* ev, unsigned int) { return cudaEventCreate(ev); }
+inline bool strata_doorbell_ev_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_SYCL_DOORBELL_EV");
+        return !v || v[0] != '0';
+    }();
+    return on;
+}
 inline cudaError_t cudaEventDestroy(cudaEvent_t ev) {
-    delete ev;
+    if (ev) {
+        if (ev->flag && ev->q) {
+            try { sycl::free(ev->flag, *ev->q); } catch (...) {}
+        }
+        delete ev;
+    }
     return cudaSuccess;
 }
 inline cudaError_t cudaEventRecord(cudaEvent_t ev, cudaStream_t s = nullptr) {
     if (!ev) return cudaErrorInvalidValue;
     try {
         ev->q = strata::q_of(s);
+        if (strata_capturing_flag()) {
+            ev->captured = true;
+            return cudaSuccess;
+        }
+        ev->captured = false;
+        if (strata_doorbell_ev_on()) {
+            if (!ev->flag) {
+                ev->flag = sycl::malloc_host<uint32_t>(1, *ev->q);
+                if (ev->flag) *ev->flag = 0;
+            }
+            if (ev->flag) {
+                uint32_t next = ++ev->seq;
+                ev->ev = ev->q->fill(ev->flag, next, 1);
+                return cudaSuccess;
+            }
+        }
         ev->ev = ev->q->ext_oneapi_submit_barrier();
         return cudaSuccess;
     } catch (...) {
@@ -555,6 +591,39 @@ inline cudaError_t cudaEventRecord(cudaEvent_t ev, cudaStream_t s = nullptr) {
 inline cudaError_t cudaEventSynchronize(cudaEvent_t ev) {
     if (!ev) return cudaSuccess;
     try {
+        if (ev->captured) {
+            if (ev->q && strata_doorbell_ev_on()) {
+                if (!ev->flag) {
+                    ev->flag = sycl::malloc_host<uint32_t>(1, *ev->q);
+                    if (ev->flag) *ev->flag = 0;
+                }
+                if (ev->flag) {
+                    uint32_t target = ++ev->seq;
+                    ev->ev = ev->q->fill(ev->flag, target, 1);
+                    auto* p = ev->flag;
+                    for (uint32_t spins = 0; spins < 50000000u; ++spins) {
+                        if (std::atomic_ref<uint32_t>(*p).load(std::memory_order_acquire) >= target)
+                            return cudaSuccess;
+#if defined(_M_X64) || defined(__x86_64__)
+                        __builtin_ia32_pause();
+#endif
+                    }
+                }
+            }
+            if (ev->q) ev->q->wait();
+            return cudaSuccess;
+        }
+        if (ev->flag && ev->seq > 0 && strata_doorbell_ev_on()) {
+            auto* p = ev->flag;
+            const uint32_t target = ev->seq;
+            for (uint32_t spins = 0; spins < 50000000u; ++spins) {
+                if (std::atomic_ref<uint32_t>(*p).load(std::memory_order_acquire) >= target)
+                    return cudaSuccess;
+#if defined(_M_X64) || defined(__x86_64__)
+                __builtin_ia32_pause();
+#endif
+            }
+        }
         ev->ev.wait();
         if (ev->q) ev->q->wait();
         return cudaSuccess;
@@ -609,17 +678,93 @@ inline cudaError_t cudaLaunchHostFunc(cudaStream_t s, cudaHostFn_t fn, void* dat
     }
 }
 
-// Stream capture / CUDA Graphs: report unsupported so strata-poly cleanly runs eager SYCL submission.
-inline cudaError_t cudaStreamBeginCapture(cudaStream_t, cudaStreamCaptureMode) { return cudaErrorStreamCaptureUnsupported; }
-inline cudaError_t cudaStreamEndCapture(cudaStream_t, cudaGraph_t* g) { if (g) *g = nullptr; return cudaErrorStreamCaptureUnsupported; }
-inline cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus* st) { if (st) *st = cudaStreamCaptureStatusNone; return cudaSuccess; }
-inline cudaError_t cudaGraphInstantiateWithFlags(cudaGraphExec_t* e, cudaGraph_t, unsigned long long) { if (e) *e = nullptr; return cudaErrorStreamCaptureUnsupported; }
-inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t* e, cudaGraph_t, unsigned long long = 0) { if (e) *e = nullptr; return cudaErrorStreamCaptureUnsupported; }
+// Stream capture / SYCL Command-Graph via dpct::experimental::command_graph.
+inline cudaError_t cudaStreamBeginCapture(cudaStream_t s, cudaStreamCaptureMode) {
+    try {
+        dpct::experimental::begin_recording(strata::q_of(s));
+        strata_capturing_flag() = true;
+        return cudaSuccess;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "sycl_compat cudaStreamBeginCapture failed: %s\n", e.what());
+        return strata::sycl_compat::set_err(cudaErrorStreamCaptureUnsupported);
+    } catch (...) {
+        return strata::sycl_compat::set_err(cudaErrorStreamCaptureUnsupported);
+    }
+}
+inline cudaError_t cudaStreamEndCapture(cudaStream_t s, cudaGraph_t* g) {
+    strata_capturing_flag() = false;
+    try {
+        dpct::experimental::command_graph_ptr cg = nullptr;
+        dpct::experimental::end_recording(strata::q_of(s), &cg);
+        if (g) *g = static_cast<cudaGraph_t>(cg);
+        return cg ? cudaSuccess : cudaErrorUnknown;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "sycl_compat cudaStreamEndCapture failed: %s\n", e.what());
+        if (g) *g = nullptr;
+        return strata::sycl_compat::set_err(cudaErrorUnknown);
+    } catch (...) {
+        if (g) *g = nullptr;
+        return strata::sycl_compat::set_err(cudaErrorUnknown);
+    }
+}
+inline cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus* st) {
+    if (st) *st = strata_capturing_flag() ? cudaStreamCaptureStatusActive : cudaStreamCaptureStatusNone;
+    return cudaSuccess;
+}
+inline cudaError_t cudaGraphInstantiateWithFlags(cudaGraphExec_t* e, cudaGraph_t g, unsigned long long) {
+    if (!e || !g) return cudaErrorInvalidValue;
+    try {
+        auto* cg = static_cast<dpct::experimental::command_graph_ptr>(g);
+        *e = static_cast<cudaGraphExec_t>(
+            new sycl::ext::oneapi::experimental::command_graph<sycl::ext::oneapi::experimental::graph_state::executable>(
+                cg->finalize()));
+        return cudaSuccess;
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "sycl_compat cudaGraphInstantiate failed: %s\n", ex.what());
+        *e = nullptr;
+        return strata::sycl_compat::set_err(cudaErrorUnknown);
+    } catch (...) {
+        *e = nullptr;
+        return strata::sycl_compat::set_err(cudaErrorUnknown);
+    }
+}
+inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t* e, cudaGraph_t g, unsigned long long flags = 0) {
+    return cudaGraphInstantiateWithFlags(e, g, flags);
+}
 inline cudaError_t cudaGraphUpload(cudaGraphExec_t, cudaStream_t) { return cudaSuccess; }
-inline cudaError_t cudaGraphLaunch(cudaGraphExec_t, cudaStream_t) { return cudaErrorStreamCaptureUnsupported; }
-inline cudaError_t cudaGraphDestroy(cudaGraph_t) { return cudaSuccess; }
-inline cudaError_t cudaGraphExecDestroy(cudaGraphExec_t) { return cudaSuccess; }
-inline cudaError_t cudaGraphGetNodes(cudaGraph_t, cudaGraphNode_t*, size_t* n) { if (n) *n = 0; return cudaSuccess; }
+inline cudaError_t cudaGraphLaunch(cudaGraphExec_t e, cudaStream_t s) {
+    if (!e) return cudaErrorInvalidValue;
+    try {
+        auto* exec = static_cast<dpct::experimental::command_graph_exec_ptr>(e);
+        strata::sycl_compat::q(s).ext_oneapi_graph(*exec);
+        return cudaSuccess;
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "sycl_compat cudaGraphLaunch failed: %s\n", ex.what());
+        return strata::sycl_compat::set_err(cudaErrorUnknown);
+    } catch (...) {
+        return strata::sycl_compat::set_err(cudaErrorUnknown);
+    }
+}
+inline cudaError_t cudaGraphDestroy(cudaGraph_t g) {
+    if (g) delete static_cast<dpct::experimental::command_graph_ptr>(g);
+    return cudaSuccess;
+}
+inline cudaError_t cudaGraphExecDestroy(cudaGraphExec_t e) {
+    if (e) delete static_cast<dpct::experimental::command_graph_exec_ptr>(e);
+    return cudaSuccess;
+}
+inline cudaError_t cudaGraphGetNodes(cudaGraph_t g, cudaGraphNode_t* nodes, size_t* n) {
+    if (!g || !n) return cudaSuccess;
+    try {
+        auto* cg = static_cast<dpct::experimental::command_graph_ptr>(g);
+        auto v = cg->get_nodes();
+        *n = v.size();
+        (void) nodes;
+    } catch (...) {
+        *n = 0;
+    }
+    return cudaSuccess;
+}
 template <typename T>
 inline cudaError_t cudaFuncSetAttribute(T, cudaFuncAttribute, int) { return cudaSuccess; }
 template <typename T>

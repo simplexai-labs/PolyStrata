@@ -6221,10 +6221,54 @@ void b60_mtp_q8_multi_soa_probe(const void*w,const void*x,float*y,int K,int N,in
  else throw std::invalid_argument("MTP multi Q8 SoA columns");
 }
 
-template <typename F, int SG = 16>
+template <typename F, int RPW = 2, int SG = 16>
 void native_mmvq_wide_slots_kernel(MmvqSlots slots, int n_in, int n_out) {
     constexpr int SGS = 128 / SG;
     constexpr int BPS = SG / 8;
+    auto item = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+    const int slot = int(item.get_group(1));
+    const int lane = int(item.get_local_id(2)), warp = int(item.get_local_id(1));
+    const int row0 = (int(item.get_group(2)) * SGS + warp) * RPW;
+    if (row0 >= n_out) return;
+    const auto* w = static_cast<const typename F::Block*>(slots.w[slot]);
+    const auto* x = static_cast<const Q81Block*>(slots.x[slot]);
+    float* y = slots.y[slot];
+    const int blocks_per_row = n_in / QK;
+    const int g = lane & 7, sub = lane >> 3;
+    const typename F::Block* wr[RPW];
+#pragma unroll
+    for (int r = 0; r < RPW; ++r) wr[r] = w + std::size_t(row0 + (row0 + r < n_out ? r : 0)) * blocks_per_row;
+    float acc[RPW] = {};
+    for (int kbx = sub; kbx < blocks_per_row; kbx += BPS) {
+        const typename F::A a = F::act(x + kbx * (QK / Q8K), g);
+#pragma unroll
+        for (int r = 0; r < RPW; ++r) acc[r] += F::dot(F::load(wr[r] + kbx, g), a);
+    }
+    auto sg = item.get_sub_group();
+#pragma unroll
+    for (int r = 0; r < RPW; ++r) {
+        float v = acc[r];
+#pragma unroll
+        for (int o = SG / 2; o > 0; o >>= 1) v += sycl::permute_group_by_xor(sg, v, o);
+        if (lane == 0 && row0 + r < n_out) y[row0 + r] = v;
+    }
+}
+
+template <typename F>
+void launch_wide_slots_sg16(const MmvqSlots& slots, int count, int n_in, int n_out, dpct::queue_ptr s) {
+    const unsigned b = unsigned((std::size_t(n_out) + 15) / 16);
+    strata::kprof::kp(s, __FILE__, __func__, __LINE__)
+        ->template parallel_for<dpct_kernel_name<class native_mmvq_wide_slots_sg16_r2, F>>(
+            sycl::nd_range<3>(sycl::range<3>(1, (size_t) count, b) * sycl::range<3>(1, 8, 16), sycl::range<3>(1, 8, 16)),
+            [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
+                native_mmvq_wide_slots_kernel<F, 2, 16>(slots, n_in, n_out);
+            });
+}
+
+template <typename F, int SG = 16>
+void native_mmvq_wide32_slots_kernel(MmvqSlots slots, int n_in, int n_out) {
+    constexpr int SGS = 128 / SG;
+    constexpr int BPS = SG / F::LPB;
     auto item = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
     const int slot = int(item.get_group(1));
     const int lane = int(item.get_local_id(2)), warp = int(item.get_local_id(1));
@@ -6233,13 +6277,13 @@ void native_mmvq_wide_slots_kernel(MmvqSlots slots, int n_in, int n_out) {
     const auto* w = static_cast<const typename F::Block*>(slots.w[slot]);
     const auto* x = static_cast<const Q81Block*>(slots.x[slot]);
     float* y = slots.y[slot];
-    const int blocks_per_row = n_in / QK;
-    const int g = lane & 7, sub = lane >> 3;
+    const int blocks_per_row = n_in / 32;
+    const int l = lane % F::LPB, sub = lane / F::LPB;
     const typename F::Block* wr = w + std::size_t(row) * blocks_per_row;
     float acc = 0.0f;
-    for (int kbx = sub; kbx < blocks_per_row; kbx += BPS) {
-        const typename F::W wv = F::load(wr + kbx, g);
-        const typename F::A a = F::act(x + kbx * (QK / Q8K), g);
+    for (int kb = sub; kb < blocks_per_row; kb += BPS) {
+        const typename F::W wv = F::load(wr + kb, l);
+        const typename F::A a = F::act(x + kb, l);
         acc += F::dot(wv, a);
     }
     auto sg = item.get_sub_group();
@@ -6249,13 +6293,73 @@ void native_mmvq_wide_slots_kernel(MmvqSlots slots, int n_in, int n_out) {
 }
 
 template <typename F>
-void launch_wide_slots_sg16(const MmvqSlots& slots, int count, int n_in, int n_out, dpct::queue_ptr s) {
+void launch_wide32_slots_sg16(const MmvqSlots& slots, int count, int n_in, int n_out, dpct::queue_ptr s) {
     const unsigned b = unsigned((std::size_t(n_out) + 7) / 8);
-    s->template parallel_for<dpct_kernel_name<class native_mmvq_wide_slots_sg16, F>>(
-        sycl::nd_range<3>(sycl::range<3>(1, (size_t) count, b) * sycl::range<3>(1, 8, 16), sycl::range<3>(1, 8, 16)),
-        [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
-            native_mmvq_wide_slots_kernel<F, 16>(slots, n_in, n_out);
-        });
+    strata::kprof::kp(s, __FILE__, __func__, __LINE__)
+        ->template parallel_for<dpct_kernel_name<class native_mmvq_wide32_slots_sg16, F>>(
+            sycl::nd_range<3>(sycl::range<3>(1, (size_t) count, b) * sycl::range<3>(1, 8, 16), sycl::range<3>(1, 8, 16)),
+            [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
+                native_mmvq_wide32_slots_kernel<F, 16>(slots, n_in, n_out);
+            });
+}
+
+template <int SG = 16>
+void native_mmvq_q6k_slots_kernel(MmvqSlots slots, int n_in, int n_out) {
+    constexpr int SGS = 128 / SG;
+    auto item = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+    const int slot = int(item.get_group(1));
+    const int lane = int(item.get_local_id(2)), warp = int(item.get_local_id(1));
+    const int row = int(item.get_group(2)) * SGS + warp;
+    if (row >= n_out) return;
+    const auto* w = static_cast<const Q6KBlock*>(slots.w[slot]);
+    const auto* x = static_cast<const Q81Block*>(slots.x[slot]);
+    float* y = slots.y[slot];
+    const int blocks_per_row = n_in / QK;
+    const int g = lane & 7, sub = lane >> 3;
+    const int vh_shift = 2 * ((g & 3) >> 1);
+    const int qh4_idx = 2 * (g >> 2) + (g & 1);
+    const int scale_offset = 8 * (g >> 2) + (g & 3);
+    const int bq8_offset = 4 * (g >> 2) + ((g & 3) >> 1);
+    const int u_int4 = g & 1;
+    float acc = 0.0f;
+    for (int kbx = sub; kbx < blocks_per_row; kbx += SG / 8) {
+        const Q6KBlock* b = w + std::size_t(row) * blocks_per_row + kbx;
+        const sycl::int4 ql4 = load16_a2(b->ql + 16 * g);
+        const sycl::int4 qh4 = load16_a2(b->qh + 16 * qh4_idx);
+        const float d = b->d;
+        const float dsc0 = d * (float) b->scales[scale_offset];
+        const float dsc1 = d * (float) b->scales[scale_offset + 4];
+        const Q81Block* xb = x + kbx * (QK / Q8K) + bq8_offset;
+        const sycl::int4 u0 = ld_i4_a4(reinterpret_cast<const int*>(xb[0].qs) + 4 * u_int4);
+        const sycl::int4 u1 = ld_i4_a4(reinterpret_cast<const int*>(xb[2].qs) + 4 * u_int4);
+        const float ds0 = xb[0].ds[0], ds1 = xb[2].ds[0];
+        const int vl[4] = {ql4.x(), ql4.y(), ql4.z(), ql4.w()};
+        const int vh[4] = {qh4.x() >> vh_shift, qh4.y() >> vh_shift, qh4.z() >> vh_shift, qh4.w() >> vh_shift};
+        int s0 = 0, s1 = 0;
+        s0 = strata::dp4a(q6_sub32((vl[0] & 0x0f0f0f0f) | ((vh[0] << 4) & 0x30303030)), u0.x(), s0);
+        s0 = strata::dp4a(q6_sub32((vl[1] & 0x0f0f0f0f) | ((vh[1] << 4) & 0x30303030)), u0.y(), s0);
+        s0 = strata::dp4a(q6_sub32((vl[2] & 0x0f0f0f0f) | ((vh[2] << 4) & 0x30303030)), u0.z(), s0);
+        s0 = strata::dp4a(q6_sub32((vl[3] & 0x0f0f0f0f) | ((vh[3] << 4) & 0x30303030)), u0.w(), s0);
+        s1 = strata::dp4a(q6_sub32(((vl[0] >> 4) & 0x0f0f0f0f) | (((vh[0] >> 4) << 4) & 0x30303030)), u1.x(), s1);
+        s1 = strata::dp4a(q6_sub32(((vl[1] >> 4) & 0x0f0f0f0f) | (((vh[1] >> 4) << 4) & 0x30303030)), u1.y(), s1);
+        s1 = strata::dp4a(q6_sub32(((vl[2] >> 4) & 0x0f0f0f0f) | (((vh[2] >> 4) << 4) & 0x30303030)), u1.z(), s1);
+        s1 = strata::dp4a(q6_sub32(((vl[3] >> 4) & 0x0f0f0f0f) | (((vh[3] >> 4) << 4) & 0x30303030)), u1.w(), s1);
+        acc += ds0 * dsc0 * (float) s0 + ds1 * dsc1 * (float) s1;
+    }
+    auto sg = item.get_sub_group();
+#pragma unroll
+    for (int o = SG / 2; o > 0; o >>= 1) acc += sycl::permute_group_by_xor(sg, acc, o);
+    if (lane == 0) y[row] = acc;
+}
+
+void launch_q6k_slots_sg16(const MmvqSlots& slots, int count, int n_in, int n_out, dpct::queue_ptr s) {
+    const unsigned b = unsigned((std::size_t(n_out) + 7) / 8);
+    strata::kprof::kp(s, __FILE__, __func__, __LINE__)
+        ->template parallel_for<dpct_kernel_name<class native_mmvq_q6k_slots_sg16>>(
+            sycl::nd_range<3>(sycl::range<3>(1, (size_t) count, b) * sycl::range<3>(1, 8, 16), sycl::range<3>(1, 8, 16)),
+            [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] {
+                native_mmvq_q6k_slots_kernel<16>(slots, n_in, n_out);
+            });
 }
 
 bool native_mmvq_slots_wide() { return true; }
@@ -6267,6 +6371,11 @@ bool native_mmvq_slots(int ggml_type, const MmvqSlots& slots, int count, int n_i
         if (ggml_type == 23) { launch_wide_slots_sg16<WideIQ4XS>(slots, count, n_in, n_out, s); return true; }
         if (ggml_type == 12) { launch_wide_slots_sg16<WideQ4K>(slots, count, n_in, n_out, s); return true; }
         if (ggml_type == 13) { launch_wide_slots_sg16<WideQ5K>(slots, count, n_in, n_out, s); return true; }
+        if (ggml_type == 14) { launch_q6k_slots_sg16(slots, count, n_in, n_out, s); return true; }
+    }
+    if (n_in % 32 == 0) {
+        if (ggml_type == 8)  { launch_wide32_slots_sg16<Wide32Q8>(slots, count, n_in, n_out, s); return true; }
+        if (ggml_type == 20) { launch_wide32_slots_sg16<Wide32IQ4NL>(slots, count, n_in, n_out, s); return true; }
     }
     for (int i = 0; i < count; ++i)
         native_mmvq(ggml_type, slots.w[i], slots.x[i], slots.y[i], n_in, n_out, 1, stream);
