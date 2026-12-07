@@ -67,6 +67,8 @@ Useful options:
   `START-HERE.bat --inspect <file-or-folder>`. A single-file GGUF without the MTP block (converted with llama.cpp's
   `--no-mtp`) drafts from its MTP file: put `mtp-<name>-<quant>.gguf` in the same folder and setup passes it via
   `--draft-model`. Without that file the model runs without drafting, and setup says so.
+- **Output-head LoRA (`--lora <path>`):** opt-in local GGUF adapter targeting `output.weight` only (see
+  [Output-head LoRA](#output-head-lora) below). Setup never downloads LoRA files.
 
 ## Quantization choices
 
@@ -102,6 +104,31 @@ Optional helper files (all pinned and SHA-256 verified):
 - **DFlash2 drafter:** `model.safetensors` (790,326,352 bytes) + `config.json` (2,072 bytes) from
   [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) commit
   `cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7`.
+
+## Output-head LoRA
+
+Pass `--lora PATH` to load a local GGUF adapter for Qwen4's `output.weight`, such as the GGUF file in
+[LPFchan's multilingual fix](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA).
+Use the GGUF v3 file targeting `output.weight` for this example.
+The engine keeps the base weights and the adapter separate and scales the update by `alpha / rank`.
+
+Build the engine from this checkout the first time you set up the adapter.
+
+```powershell
+.\START-HERE.bat --family qwen4 --model UD-IQ4_XS --lora adapter.gguf --build --yes --no-start
+```
+
+```bash
+./setup.sh --family qwen4 --model UD-IQ4_XS --lora adapter.gguf --build --yes --no-start
+```
+
+To reuse the base model, add `--gguf-dir PATH` with the folder that holds both GGUF shards.
+Setup saves the absolute path in the run config. Re-run setup with a new `--lora` path to switch adapters
+or to use the run config on another computer.
+To remove an adapter, remove the flag and its path from both `args` and `user_args` and restart the server.
+When starting `strata-poly` directly, pass the same `--lora PATH` flag.
+
+Use the standard embedded MTP head, or turn drafting off with `--no-draft` (`--mtp off` in setup).
 
 ## Tokenizer, thinking and API behavior
 

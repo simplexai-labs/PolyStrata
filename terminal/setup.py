@@ -8613,6 +8613,9 @@ def carry_user_args(old: dict, cfg: dict, explicit: list[str] | None = None) -> 
         vis = isinstance(old.get("vision"), dict)
         if reserve is not None and reserve.isdigit() and not (vis and int(reserve) == VISION["gpu"]["reserve_mib"])                 and "ui_resource_baseline" not in old and "--vram-reserve-mib" not in mine:
             mine += ["--vram-reserve-mib", reserve]
+        saved_lora = flag_value(oargs, "--lora")
+        if saved_lora and "--lora" not in mine:
+            mine += ["--lora", saved_lora]
     for g in user_args.groups(explicit or []):
         mine = user_args.merge(mine, g)
     if not mine:
@@ -10484,8 +10487,8 @@ def poly_basinkv_args(family: str, a, *, is_mac: bool | None = None, gpu=None) -
     return out
 
 
-def poly_saved_kv(paths) -> str | None:
-    """--kv of an earlier run config of this model (the first of `paths` there is), or None."""
+def poly_saved_flag(paths, flag: str) -> str | None:
+    """`flag`'s value in an earlier run config of this model (the first of `paths` there is), or None."""
     for p in paths:
         if p is None or not p.is_file():
             continue
@@ -10493,8 +10496,13 @@ def poly_saved_kv(paths) -> str | None:
             args = json.loads(p.read_text(encoding="utf-8-sig")).get("args")
         except (OSError, ValueError, AttributeError):
             continue
-        return flag_value(args, "--kv") if isinstance(args, list) else None
+        return flag_value(args, flag) if isinstance(args, list) else None
     return None
+
+
+def poly_saved_kv(paths) -> str | None:
+    """--kv of an earlier run config of this model (the first of `paths` there is), or None."""
+    return poly_saved_flag(paths, "--kv")
 
 
 def poly_saved_conv(paths) -> int | str | None:
@@ -10578,6 +10586,34 @@ def poly_draft_on(a, paths) -> bool:
             return False
         return True
     return True
+
+
+def resolve_qwen4_lora(family: str, lora_arg: str | None) -> str | None:
+    """Validate opt-in --lora PATH for native Qwen4 (--family qwen4) and return its absolute local file path."""
+    if lora_arg is None:
+        return None
+    if family not in QWEN4_FAMILIES:
+        fail(f"--lora is only supported for Qwen4-35B-A3B (--family qwen4), not --family {family}",
+             "use --family qwen4 with a local output.weight GGUF LoRA file")
+    raw = str(lora_arg).strip()
+    if not raw:
+        fail("--lora needs a path to a local GGUF LoRA file",
+             "pass --lora <path-to-adapter.gguf>")
+    try:
+        p = Path(raw).expanduser()
+        if not p.exists():
+            fail(f"--lora file not found: {p}",
+                 "pass a local readable GGUF LoRA file (setup does not download LoRA files)")
+        if not p.is_file():
+            fail(f"--lora must be a file, not a directory: {p}",
+                 "pass the path to the GGUF LoRA file itself")
+        with p.open("rb") as f:
+            if f.read(4) != b"GGUF":
+                fail(f"--lora file has no GGUF header: {p}", "pass a GGUF LoRA adapter file")
+        return str(p.resolve())
+    except (OSError, ValueError) as e:
+        fail(f"--lora file is not readable: {raw} ({getattr(e, 'strerror', None) or e})",
+             "check the path and file permissions, and pass a local readable GGUF LoRA file")
 
 
 def poly_asset() -> str:
@@ -12854,6 +12890,7 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
     with no iq_pack.py repack), shard-2 PLE hardlink sharing, optional mmproj-BF16.gguf vision encoder, optional
     RadixArk DFlash2 drafter (--draft-model), and strata_tokenizer.py tokenizer extraction."""
     _sg = getattr(a, "_custom_gguf_shards", None)
+    lora_path = resolve_qwen4_lora(family, getattr(a, "lora", None))
     fam = QWEN4_FAMILIES[family]
     title = fam["title"]
     say()
@@ -12927,6 +12964,10 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
 
     cfg_path = ROOT / f"strata-{tag.lower()}.json"
     earlier = adopted if adopted is not None and adopted.name == cfg_path.name else None
+    saved_lora = poly_saved_flag([cfg_path, earlier], "--lora")
+    active_lora = lora_path or saved_lora
+    if lora_path is not None:
+        ok(f"output LoRA: {lora_path}")
     kv = a.kv or poly_saved_kv([cfg_path, earlier])
     if kv and kv not in ("fp16", "q8_0", "q4_0"):
         warn(f"--kv {kv} is not used with {title} on strata-poly: keeping fp16 attention caches")
@@ -12944,6 +12985,12 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
     draft_choice = poly_draft_on(a, [cfg_path, earlier])
     mtp_sidecar = None
     if drafter == "dflash2" and draft_choice:
+        if active_lora is not None:
+            why = (f"the saved run config keeps --lora {saved_lora}"
+                   if lora_path is None else "--lora cannot be combined with --drafter dflash2")
+            fail(f"--drafter dflash2 cannot be used with --lora ({why})",
+                 "use Qwen4's embedded MTP (drop --drafter dflash2), disable drafting (--no-draft / --mtp off), "
+                 "or remove --lora from the run config")
         ok("drafter: DFlash2 (RadixArk/Qwen4-35B-A3B-Dflash2)")
     elif not draft_choice:
         ok("drafting: off (--no-draft; kept in the run config until --mtp on)")
@@ -12951,7 +12998,11 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
         embedded = True
         if _sg:                                        # one's own file: it may keep its MTP head in a sidecar
             embedded, mtp_sidecar = qwen4_mtp_sidecar(list(_sg))
-        if mtp_sidecar is not None:
+        if mtp_sidecar is not None and active_lora is not None:
+            warn(f"--lora cannot be combined with external MTP sidecar {mtp_sidecar.name} (--draft-model): "
+                 "running without drafting")
+            mtp_sidecar = None
+        elif mtp_sidecar is not None:
             ok(f"drafter: MTP sidecar {mtp_sidecar.name} (--draft-model)")
         elif embedded:
             ok("drafter: embedded MTP layer (native strata-poly)")
@@ -13110,6 +13161,8 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
         args += ["--threads", str(threads)]
     elif rdna1:
         args += rdna1_poly_args()
+    if lora_path is not None:
+        args += ["--lora", lora_path]
     base = custom_gguf_tag(_sg, model) if _sg else None
     cfg = {"exe": str(eng / POLY_EXE), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": base.lower() if base else f"{fam['name']}-{model.lower()}",
@@ -13152,9 +13205,13 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
 
     def _after_carry(done: dict) -> None:
         if draft_choice:
+            if flag_value(done["args"], "--lora") and flag_value(done["args"], "--draft-model"):
+                fail("--lora cannot be combined with a saved --draft-model while drafting is enabled",
+                     "remove --draft-model from args and user_args, or turn drafting off with --no-draft")
             done.pop("mtp", None)
 
-    write_setup_config(cfg_path, cfg, earlier, after_carry=_after_carry)
+    explicit = ["--lora", lora_path] if lora_path is not None else None
+    write_setup_config(cfg_path, cfg, earlier, explicit=explicit, after_carry=_after_carry)
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is True)
     ok(f"start script: {script.name}")
     say()
@@ -13907,6 +13964,9 @@ def main() -> int:
                     help="BasinKV Quest shrunk-box radius weight in [0, 1] (< 0 = auto)")
     ap.add_argument("--basinkv-beta", type=float, default=None, metavar="F",
                     help="BasinKV SphereIndex subspace radius weight >= 0 (default 0.10)")
+    ap.add_argument("--lora", metavar="PATH",
+                    help="Qwen4-35B-A3B (--family qwen4, opt-in): local output.weight GGUF LoRA adapter file "
+                         "(passed to strata-poly as --lora; not downloaded by setup)")
     ap.add_argument("--inkling-small-card", choices=["on", "off"],
                     help="Inkling 2 Mini on a card that does not hold every expert of the size: on = the small-card "
                          "settings (--attn-requant q5_k --loop-bf16 --tail-skip 4: faster, the answers move a "
@@ -13966,6 +14026,8 @@ def main() -> int:
             avail = sorted(ok_models)
             fail(f"--custom-gguf matched --family {_fam} --model {_model}, but {a.family}'s engine path cannot install it",
                  f"available sizes for {a.family}: {', '.join(avail)}")
+    if a.lora is not None and a.family and a.family not in QWEN4_FAMILIES:
+        resolve_qwen4_lora(a.family, a.lora)
     if sys.platform == "darwin":
         if a.family in HY4_FAMILIES or (not a.family and a.model in HY4_FAMILIES["hy4-flash"]["models"]):
             return mac_hy4_setup(a)
@@ -14071,7 +14133,7 @@ def main() -> int:
         warn(f"--calibrate does nothing with {why}: it tunes a model that is already installed. Run setup first, "
              "then " + ("START-HERE.bat" if WIN else "./setup.sh") + " --calibrate [--model NAME]")
     if have and not (a.setup or a.check) and (a.calibrate or not (a.model or a.family or a.no_start)):
-        given = [f for f, v in (("--kv", a.kv), ("--context", a.context), ("--vision", a.vision)) if v is not None]
+        given = [f for f, v in (("--kv", a.kv), ("--context", a.context), ("--vision", a.vision), ("--lora", a.lora)) if v is not None]
         if given:                                      # said, not dropped (as --calibrate above, #2036)
             warn(f"{', '.join(given)} only apply when a model is set up: this start keeps its saved settings. To "
                  "change them: " + ("START-HERE.bat" if WIN else "./setup.sh") + " --setup --model NAME "
@@ -14375,6 +14437,8 @@ def main() -> int:
             say("  " + tier_note(ram, low_ram_vram(gpu)))
         family = allf[int(ask("Which model?", [str(i) for i in range(1, len(allf) + 1)],
                               str(allf.index(rec_fam) + 1), a.yes)) - 1]
+    if a.lora is not None and family not in QWEN4_FAMILIES:
+        resolve_qwen4_lora(family, a.lora)
     if family in OWN_PATH_FAMILIES:                    # Qwen3.6: its own engine path, its own steps 2-7
         return install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in HY4_FAMILIES:                         # Hy4-Flash: its own engine program (strata-hy4), its own files, its own steps 2-7
