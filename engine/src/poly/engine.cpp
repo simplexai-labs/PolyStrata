@@ -2804,8 +2804,11 @@ void Engine::fill_expert_cache() {
     reserve_mib_ = opt_.vram_reserve_mib >= 0 ? std::max(opt_.vram_reserve_mib, 256) :
 #if defined(STRATA_GPU_METAL)
                    opt_.metal_balanced ? 256 :
-#endif
+#elif defined(SYCL_LANGUAGE_VERSION) && defined(_WIN32)
+                   std::max(default_reserve_mib(total_b, ram_tight_), total_b >= (10ULL << 30) ? 2048 : 1024);
+#else
                    default_reserve_mib(total_b, ram_tight_);
+#endif
     size_t reserve = size_t(reserve_mib_) << 20;
     // The first time the pool claims what the card has but the margin (the reserve), for the whole run, and no more
     // than the model can use (below, where the experts' bytes are known): from then on the cache and the rows share it.

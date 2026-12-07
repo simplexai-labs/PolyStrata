@@ -4099,10 +4099,68 @@ __global__ void bell_ring_kernel(const void* const* __restrict__ slots, const in
     STRATA_SMEM(uint8_t[64], group_of);
     STRATA_SMEM(uint8_t[64], counts);
     STRATA_SMEM(uint8_t[64], cursor);
-    if (threadIdx.x == 0) {
+    const int rr = rows * n_used;
+    const bool do_grp = group_buf != nullptr && rr >= 2 && rr <= 64;
+    if (rr <= 32 && rows <= 8) {
+        if (threadIdx.x < 32) {
+            auto sg = sycl::ext::oneapi::this_work_item::get_nd_item<3>().get_sub_group();
+            const int k = int(threadIdx.x);
+            const int32_t my_id = k < rr ? ids[k] : -1;
+            u_id[k] = my_id;
+            if (k < rr && use_counts && (unsigned) my_id < (unsigned) n_expert)
+                atomicAdd(&use_counts[my_id], 1);
+            const bool is_miss = (k < rr) && !slots[my_id] && ((k % n_used) < skip_from);
+            uint32_t miss_mask = 0;
+            sycl::ext::oneapi::group_ballot(sg, is_miss).extract_bits(miss_mask);
+            if (is_miss) {
+                const int mpos = sycl::popcount(miss_mask & ((1u << k) - 1u));
+                if (mpos < kBellJobs) {
+                    strata::sys_store_mapped(&bell->e[mpos], my_id);
+                    strata::sys_store_mapped(&bell->row[mpos], k / n_used);
+                    strata::sys_store_mapped(&bell->w[mpos], w[k]);
+                }
+            }
+            if (k == 0) {
+                const int j = sycl::popcount(miss_mask);
+                jobs = j < kBellJobs ? j : kBellJobs;
+            }
+            if (do_grp) {
+                sycl::group_barrier(sg);
+                int first_k = k, occ_before = 0, total_occ = 0;
+                if (k < rr) {
+                    for (int i = 0; i < rr; ++i) {
+                        if (u_id[i] == my_id) {
+                            if (i < first_k) first_k = i;
+                            if (i < k) ++occ_before;
+                            ++total_occ;
+                        }
+                    }
+                }
+                const bool is_rep = (k < rr) && (first_k == k);
+                uint32_t rep_mask = 0;
+                sycl::ext::oneapi::group_ballot(sg, is_rep).extract_bits(rep_mask);
+                const int n_u = sycl::popcount(rep_mask);
+                const int my_u = (k < rr) ? sycl::popcount(rep_mask & ((1u << first_k) - 1u)) : 0;
+                auto* gb = static_cast<BellIdsGroupBuf*>(group_buf);
+                if (is_rep) {
+                    counts[my_u] = uint8_t(total_occ);
+                    gb->unique_id[my_u] = my_id;
+                }
+                sycl::group_barrier(sg);
+                const uint32_t cnt_k = (k < n_u) ? uint32_t(counts[k]) : 0u;
+                const uint32_t off_k = sycl::exclusive_scan_over_group(sg, cnt_k, sycl::plus<uint32_t>());
+                if (k < n_u) {
+                    cursor[k] = uint8_t(off_k);
+                    gb->off[k] = uint8_t(off_k);
+                    gb->cnt[k] = uint8_t(cnt_k);
+                }
+                if (k == 0) gb->n_unique = n_u;
+                sycl::group_barrier(sg);
+                if (k < rr) gb->slot_idx[cursor[my_u] + occ_before] = uint8_t(k);
+            }
+        }
+    } else if (threadIdx.x == 0) {
         int j = 0;
-        const int rr = rows * n_used;
-        const bool do_grp = group_buf != nullptr && rr >= 2 && rr <= 64;
         int n_u = 0;
         for (int t = 0; t < rows; ++t) {
             for (int u = 0; u < n_used; ++u) {
