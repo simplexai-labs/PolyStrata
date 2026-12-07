@@ -1276,14 +1276,25 @@ bool Engine::vpool_claim_to_budget(size_t margin, size_t limit, size_t& claimed)
     }
     uint64_t budget = 0, usage = 0;
     std::string why;
-    if (!strata::platform::gpu_local_memory_budget(luid_ptr, budget, usage, why)) return false;
+    if (over_budget_mib_ >= 0) {
+        // STRATA_VRAM_OVER_BUDGET_MIB: the raised budget is both the budget and the free figure (cudaMemGetInfo
+        // reads the budget less the usage under WDDM, so it would stop the claim at the budget)
+        size_t probe = 0;
+        if (!over_budget_free(probe)) return false;
+    } else if (!strata::platform::gpu_local_memory_budget(luid_ptr, budget, usage, why)) {
+        return false;
+    }
     const size_t step = size_t(256) << 20;
     for (;;) {
-        if (!strata::platform::gpu_local_memory_budget(luid_ptr, budget, usage, why)) break;
         size_t cuda_free_b = 0, cuda_total_b = 0;
-        if (cudaMemGetInfo(&cuda_free_b, &cuda_total_b) != cudaSuccess) {
-            (void) cudaGetLastError();
-            break;
+        if (over_budget_mib_ >= 0) {
+            if (!over_budget_free(cuda_free_b, &budget, &usage)) break;
+        } else {
+            if (!strata::platform::gpu_local_memory_budget(luid_ptr, budget, usage, why)) break;
+            if (cudaMemGetInfo(&cuda_free_b, &cuda_total_b) != cudaSuccess) {
+                (void) cudaGetLastError();
+                break;
+            }
         }
         const uint64_t keep = (uint64_t) margin + pg_;
         if (budget <= usage + keep || cuda_free_b <= keep || vpool_bytes() + pg_ > limit) break;
@@ -1296,6 +1307,19 @@ bool Engine::vpool_claim_to_budget(size_t margin, size_t limit, size_t& claimed)
         claimed += (vpool_.size() - before) * pg_;
         if (vpool_.size() - before < room / pg_) break;   // the card had no more
     }
+    return true;
+}
+
+bool Engine::over_budget_free(size_t& free_b, uint64_t* budget_out, uint64_t* usage_out) const {
+    if (over_budget_mib_ < 0 || !luid_valid_) return false;
+    uint64_t budget = 0, usage = 0;
+    std::string why;
+    if (!strata::platform::gpu_local_memory_budget(luid_, budget, usage, why)) return false;
+    const uint64_t raised = std::min<uint64_t>(vram_saturating_add(budget, (uint64_t) over_budget_mib_ << 20),
+                                               std::max(card_total_bytes_, budget));
+    free_b = (size_t) vram_saturating_sub(raised, usage);
+    if (budget_out) *budget_out = raised;
+    if (usage_out) *usage_out = usage;
     return true;
 }
 
@@ -1433,12 +1457,17 @@ VramBudgetSnapshot Engine::query_vram_snapshot(size_t extra_need_bytes, bool for
     VramBudgetSnapshot snap{};
     size_t free_b = 0, total_b = 0;
     ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-    snap.cuda_free_bytes = free_b;
+    snap.cuda_free_bytes = free_b;   // (STRATA_VRAM_OVER_BUDGET_MIB: replaced below)
     snap.vpool_bytes = vpool_bytes();
     snap.kv_step_bytes = cur_kv_step;
     snap.extra_need_bytes = extra_need_bytes;
 #ifdef _WIN32
-    if (luid_valid_) {
+    if (size_t over_free = 0;
+        over_budget_free(over_free, &snap.dxgi_budget_bytes, &snap.dxgi_usage_bytes)) {
+        // STRATA_VRAM_OVER_BUDGET_MIB: one figure, the raised budget less the usage, as at load (the budget is kept
+        // for the guard's log line only: dxgi_valid stays false, so it is not checked a second time)
+        snap.cuda_free_bytes = over_free;
+    } else if (luid_valid_) {
         std::string why;
         snap.dxgi_valid = strata::platform::gpu_local_memory_budget(
             luid_, snap.dxgi_budget_bytes, snap.dxgi_usage_bytes, why);
@@ -2956,6 +2985,9 @@ void Engine::fill_expert_cache() {
     // than the model can use (below, where the experts' bytes are known): from then on the cache and the rows share it.
     // A later call (resize_cache()) divides what the pool holds again.
     const bool claim_later = pool_on_ && !pool_claimed_;
+    // STRATA_VRAM_OVER_BUDGET_MIB: the pool's claim is bounded by the raised budget, not by cudaMemGetInfo (which
+    // under WDDM is the budget less the usage)
+    if (claim_later) (void) over_budget_free(free_b);
     // the staging buffer is mapped later in load(), from the pool: its narrow size stays out of the cache
     const size_t stage_slack = (size_t(opt_.stage_mib > 0 ? opt_.stage_mib : 128) + 8) << 20;
     if (pool_on_ && !claim_later) {
@@ -3041,7 +3073,10 @@ void Engine::fill_expert_cache() {
         std::fprintf(stderr, "strata-poly: VRAM pool: %zu MiB claimed for the run (the card had %zu MiB free; margin left "
                              "outside it %d MiB, %s; the most the model can use: %zu MiB)\n",
                      vpool_bytes() >> 20, free_b >> 20, reserve_mib_,
-                     budgeted ? "under the OS's budget for this process" : "of the card's free VRAM", limit >> 20);
+                     !budgeted ? "of the card's free VRAM"
+                     : over_budget_mib_ >= 0 ? "under the OS's budget raised by STRATA_VRAM_OVER_BUDGET_MIB"
+                                             : "under the OS's budget for this process",
+                     limit >> 20);
         free_b = vpool_bytes();
         reserve = stage_map_.base ? 0 : stage_slack;
         if (free_b <= reserve) return short_of(0, 0);
@@ -4377,6 +4412,34 @@ void Engine::load(const Options& o) {
             luid_valid_ = true;
         } else {
             (void) cudaGetLastError();
+        }
+        // STRATA_VRAM_OVER_BUDGET_MIB=N (with --vram-pool): the pool's claim at load, its later claims and the VRAM
+        // pressure guard count Windows' budget for this process N MiB higher, never past the card's VRAM.  One figure
+        // for all of them, so the guard does not give back at run time what the load was let to take (#509).  Under
+        // WDDM cudaMemGetInfo() is the budget less the usage, so it gives no more room than the budget does; what goes
+        // over the budget Windows may move to shared GPU memory (system RAM).  An experiment: measure it.
+        if (const char* v = std::getenv("STRATA_VRAM_OVER_BUDGET_MIB"); v && *v) {
+            const int64_t n = std::max<int64_t>(std::atoll(v), 0);
+            size_t free_b = 0, total_b = 0;
+            ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
+            uint64_t budget = 0, usage = 0;
+            std::string why;
+            if (!opt_.vram_pool) {
+                std::fprintf(stderr, "strata-poly: STRATA_VRAM_OVER_BUDGET_MIB needs --vram-pool: off\n");
+            } else if (!luid_valid_ || !strata::platform::gpu_local_memory_budget(luid_, budget, usage, why)) {
+                std::fprintf(stderr, "strata-poly: STRATA_VRAM_OVER_BUDGET_MIB: Windows' budget cannot be read (%s): off\n",
+                             luid_valid_ ? why.c_str() : "no adapter id");
+            } else {
+                over_budget_mib_ = n;
+                card_total_bytes_ = total_b;
+                const uint64_t raised = std::min<uint64_t>(budget + ((uint64_t) n << 20), std::max<uint64_t>(total_b, budget));
+                std::fprintf(stderr, "strata-poly: STRATA_VRAM_OVER_BUDGET_MIB=%lld: the VRAM pool and its pressure guard go "
+                                     "by a budget of %llu MiB instead of Windows' %llu MiB (card %zu MiB, this process "
+                                     "uses %llu MiB, cudaMemGetInfo %zu MiB free); over Windows' budget, VRAM may move "
+                                     "to shared GPU memory\n",
+                             (long long) n, (unsigned long long) (raised >> 20), (unsigned long long) (budget >> 20),
+                             total_b >> 20, (unsigned long long) (usage >> 20), free_b >> 20);
+            }
         }
     }
 #endif

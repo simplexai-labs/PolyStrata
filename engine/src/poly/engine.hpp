@@ -1307,6 +1307,11 @@ protected:
     int device_ = 0;
     bool luid_valid_ = false;
     uint8_t luid_[8] = {};
+    int64_t over_budget_mib_ = -1;   ///< STRATA_VRAM_OVER_BUDGET_MIB (Windows); -1: off
+    uint64_t card_total_bytes_ = 0;  ///< the card's VRAM, the most over_budget_free() counts the budget as
+    /// STRATA_VRAM_OVER_BUDGET_MIB: the VRAM free under Windows' budget for this process raised by that much (no more
+    /// than the card), the one figure the pool and its guard go by.  False when it is off or DXGI cannot be read.
+    bool over_budget_free(size_t& free_b, uint64_t* budget_out = nullptr, uint64_t* usage_out = nullptr) const;
     VramBudgetRateLimiter vram_limiter_;
     int64_t vram_last_mid_poll_ms_ = -1;
     size_t grain_ = 0;           ///< what the card maps VRAM in
