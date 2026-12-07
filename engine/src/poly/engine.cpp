@@ -4145,7 +4145,7 @@ void Engine::load(const Options& o) {
     if (requested_stream_stage)
         std::fprintf(stderr, "strata-poly: STRATA_POLY_STREAM_STAGE: %s\n",
                      stream_stage_ ? "streaming CPU stores for expert staging" : "unsupported CPU build; stock copies");
-    gg_ = std::make_unique<Shards>(opt_.model);
+    gg_ = std::make_unique<Shards>(opt_.model, opt_.shards);
     const auto is_external_draft = [](const std::string& p) {
         auto ends_ci = [&](const char* suf) {
             const size_t sl = std::strlen(suf);
