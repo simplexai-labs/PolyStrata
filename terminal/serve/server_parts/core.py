@@ -588,6 +588,14 @@ class ToolMarkupHold:
                 if ev.kind in ("tool_start", "tool_call"):
                     self.calls = True
                     (self.started if ev.kind == "tool_start" else self.finished).add(ev.call.id)
+                    # A real call has come out.  Held text that is nothing but a tool-call block is the same call
+                    # written as markup (Qwen4 does this on some turns: prose, then the block, then the structured
+                    # call), so drop it instead of releasing it into `content` and making the client render XML.
+                    # Only when the block ends the reply: held text that carries prose after it is left as it is.
+                    if self.held and dead_markup_tail(self.text) is not None:
+                        self.drop()
+                        out.append(ev)
+                        continue
                 out += self.release()
                 out.append(ev)
                 continue

@@ -194,6 +194,33 @@ class ReportShapes(unittest.TestCase):
         self.assertTrue(hold.calls)
         self.assertEqual([e.call.name for e in out if e.kind == "tool_call"], ["read"])
 
+    def test_a_markup_block_beside_a_real_call_is_not_sent_as_content(self):
+        # Qwen4 on some turns writes the call twice: prose, then the block as markup the parser cannot read
+        # (`<function>` without the `=`, so it stays text instead of becoming a call), then the structured
+        # call.  The held block used to be released into `content` when the call event arrived, so a client
+        # rendered the XML next to a call it had already made.  The block ends the reply: drop it, keep the prose.
+        prose = "Let me search for that."
+        block = ("<tool_call> <function> <web_search> <parameter=query> q </parameter> "
+                 "</function> </tool_call>")
+        hold = ToolMarkupHold(True)
+        out = hold.push([Event("content", prose + block)])
+        out += hold.push([Event("tool_call", call=mock.Mock(id="call_1"))])
+        text = "".join(e.text or "" for e in out if e.kind == "content")
+        self.assertTrue(hold.calls)
+        self.assertEqual(text, prose)
+        self.assertFalse(hold.held)
+
+    def test_prose_after_the_block_is_released_unchanged(self):
+        # the same shape, but the reply goes on past the block: unchanged behaviour, the text still goes out
+        prose = "Searching now."
+        block = ("<tool_call> <function> <web_search> <parameter=query> q </parameter> "
+                 "</function> </tool_call>")
+        hold = ToolMarkupHold(True)
+        out = hold.push([Event("content", prose + block + " Here is the card.")])
+        out += hold.push([Event("tool_call", call=mock.Mock(id="call_1"))])
+        text = "".join(e.text or "" for e in out if e.kind == "content")
+        self.assertIn("Here is the card.", text)
+
     def test_inline_declared_call_is_parsed_across_chunk_splits(self):
         for raw in (
             "我来查看一下。<tool_call><function=pwsh><parameter=command>ls</parameter></function></tool_call>",
