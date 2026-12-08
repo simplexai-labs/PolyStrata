@@ -2492,6 +2492,7 @@ void usage() {
                  "                         (0 to 1, default 0 = off; Inkling 2: STRATA_INK_LOOPCD_HIDDEN=F overrides it)\n"
                  "  --loop-adapter PATH    Qwen4 (opt-in): Looped Qwen4 pure-recurrence sidecar (dir with\n"
                  "                         loop_adapter_mlx.json + loop_adapter_mlx.safetensors, or .safetensors)\n"
+                 "  --lora PATH[:SCALE]    Load a GGUF LoRA adapter (repeatable; hot-swappable via device scales)\n"
                  "  --loop-passes N        Qwen4: override loop pass count T (alias --loop-depth N; 1 = stock T=1 control)\n"
                  "  --loopcd-ref MODE      Qwen4: LoopCD-Hidden reference state ('first' = s_0 or 'prev' = s_{T-2})\n"
                  "  --prompt-int8          Inkling 2, Gemma 4, or Qwen4 on an RTX 20 (Turing): prompt products on the\n"
@@ -2701,6 +2702,7 @@ int main(int argc, char** argv) {
             o.loopcd_set = true;
         }
         else if (a == "--loop-adapter") o.loop_adapter = val();
+        else if (a == "--lora") o.loras.push_back(val());
         else if (a == "--loop-passes" || a == "--loop-depth") o.loop_passes = std::atoi(val());
         else if (a == "--loopcd-ref") o.loopcd_ref = val();
         else if (a == "--prompt-int8") o.prompt_int8 = 1;

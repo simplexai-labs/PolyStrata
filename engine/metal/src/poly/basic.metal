@@ -188,6 +188,9 @@ kernel void poly_elementwise(constant BasicArgs& a [[buffer(0)]], uint i [[threa
     else if (a.kind == 9) {
         int pair = i < uint(a.n) ? 0 : 2; ulong j = i < uint(a.n) ? i : i-a.n;
         reinterpret_cast<device uint*>(a.p[pair+1])[j]=reinterpret_cast<device uint*>(a.p[pair])[j];
+    } else if (a.kind == 17) {
+        float m = a.scale * a.p[1][0];
+        if (m != 0.0f) a.p[2][i] = fma(a.p[0][i], m, a.p[2][i]);
     }
 
 }

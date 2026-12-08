@@ -44,7 +44,7 @@ void launch(const char* name, const Args& input, void* stream, gpu::metal::Grid 
 void element(const BasicArgs& a, void* stream) {
     if (!a.count) return;
     if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
-        const uint64_t mult = (a.kind == 2 || a.kind == 5 || a.kind == 6) ? 12ULL : 8ULL;
+        const uint64_t mult = (a.kind == 2 || a.kind == 5 || a.kind == 6 || a.kind == 17) ? 12ULL : 8ULL;
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, mult * a.count, a.count});
     }
     using A = gpu::metal::Access;
@@ -84,6 +84,9 @@ void element(const BasicArgs& a, void* stream) {
         nptrs = 4; modes[0] = A::R; modes[1] = A::W; modes[2] = A::R; modes[3] = A::W;
         sizes[0] = 4ULL * size_t(a.n); sizes[1] = 4ULL * size_t(a.n);
         sizes[2] = 4ULL * (a.count - uint64_t(a.n)); sizes[3] = 4ULL * (a.count - uint64_t(a.n));
+    } else if (a.kind == 17) {
+        nptrs = 3; modes[0] = A::R; modes[1] = A::R; modes[2] = A::RW;
+        sizes[0] = 4ULL * a.count; sizes[1] = 4ULL; sizes[2] = 4ULL * a.count;
     }
     launch("poly_elementwise", a, stream, {uint32_t((a.count + 255) / 256), 1, 1}, 256,
            {a.p, nptrs, true, nullptr, modes, sizes});
@@ -245,6 +248,14 @@ static void activation(const float* gate, const float* up, float* out, int n, in
     element(a,stream);
 }
 void swiglu_clamp(const float* g,const float* u,float* o,int n,float limit,void* s) { activation(g,u,o,n,1,limit,5,s); }
+void lora_scale_add(const float* dy, float alpha_over_r, const float* d_scale, float* y, int n, void* stream) {
+    if (n <= 0 || !d_scale) return;
+    BasicArgs a{{dy, d_scale, y}};
+    a.count = uint64_t(n);
+    a.scale = alpha_over_r;
+    a.kind = 17;
+    element(a, stream);
+}
 // NVFP4 experts' global scales (ExpertScales) on their rows: basic.metal's poly_expert_rows, its `kind`
 namespace {
 struct ExpertArgs {

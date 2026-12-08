@@ -3,6 +3,7 @@
 #include "engine.hpp"
 #include "basinkv.hpp"
 #include "device_pick.hpp"
+#include "lora.hpp"
 #include "stage_copy.hpp"
 
 #include "deepseek4.hpp"
@@ -956,6 +957,10 @@ struct Engine::Swap {
     int64_t out = -1;              // that expert (layer * n_expert + expert)
     cudaEvent_t freed = nullptr;   // card_far_: the expert it replaces is in its spare already, copied on st_
     bool wait_freed = false;
+};
+
+struct LoraHostBundle {
+    std::vector<LoraAdapterHost> adapters;
 };
 
 Engine::Engine() = default;
@@ -2882,6 +2887,15 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
         std::fprintf(stderr, "strata-poly: layers %d to %d on card %d: %d of %d routed experts in VRAM (%.1f GiB)\n",
                      e->lo_, e->hi_ - 1, swap ? e->device_ : k, e->cached_, e->n_moe_ * e->n_expert_,
                      double(e->exp_at_) / double(1ull << 30));
+    if (!o.loras.empty()) {
+        int total_bound = 0;
+        for (const Engine* e = first.get(); e; e = e->next_.get()) total_bound += e->lora_bound_tensors_;
+        if (total_bound == 0) {
+            std::fprintf(stderr,
+                         "strata-poly: warning: --lora loaded %zu adapter(s) across %zu cards but 0 base tensors matched\n",
+                         o.loras.size(), starts.size());
+        }
+    }
     return first;
 }
 
@@ -2898,7 +2912,10 @@ Dev Engine::upload(const TensorInfo* t, const std::string& name, int64_t n_in, i
                    float (*fix)(float)) {
     Dev d = upload_as(t, name, n_in, n_out, want, fix);
     d.scale = global_scale(*t);
-    if (dense_ && d.type != kTypeF32 && d.type != kTypeBF16) mats_.push_back(d);   // (the second pass's)
+    if (dense_) {
+        if (d.type != kTypeF32 && d.type != kTypeBF16) mats_.push_back(d);   // (the second pass's)
+        if (lora_hosts_) bind_lora(t->name, name, d);
+    }
     return d;
 }
 
@@ -5129,6 +5146,10 @@ void Engine::load(const Options& o) {
     tok_type_ = te->type;
     tok_embd_ = gg_->data(*te);
 
+    // Opt-in GGUF LoRA sidecar adapters (`--lora PATH[:SCALE]`): parsed on host here; Pass 2 uploads only the
+    // pairs matching tensors loaded on this card (bind_lora()) and finish_loras() releases host adapter buffers.
+    load_loras();
+
     // twice: the first pass adds up the arena, the second fills it
     for (int pass = 0; pass < 2; ++pass) {
         const int n_all = n_layer_ + (block_layer_ ? 1 : 0);
@@ -5168,6 +5189,7 @@ void Engine::load(const Options& o) {
     if (opt_.window == 0) opt_.window = recurrent_floats() == 0 || snaps_spread() ? 8 : 4;
     opt_.window = std::min({opt_.window, opt_.prompt_batch, opt_.max_context});
     load_block_drafter();
+    finish_loras();
     // A model that guesses its own block runs every layer for it, so on one card.  Off unless STRATA_BLOCK_GUESS=1:
     // a call of a few tokens costs about as much more as it has tokens, each with experts of its own, and the block is
     // one more such call a round.  With every expert on an RTX PRO 6000 Clover wrote 157 tokens/s after a 30K prompt
@@ -5670,6 +5692,16 @@ void Engine::alloc() {
         one_expert = std::max(one_expert, L.gu_step + L.d_bytes);
     }
     if (tiles) mmq_ = std::make_unique<Mmq>();
+
+    if (!lora_bindings_.empty() && lora_max_rank_ > 0 && lora_max_out_ > 0) {
+        lora_scratch_rows_ = std::max({rows_, opt_.batch + 1, wlogits_rows_});
+        lora_tmp_ = (float*) dmalloc((size_t) lora_scratch_rows_ * (size_t) lora_max_rank_ * sizeof(float),
+                                     "LoRA rank scratch");
+        lora_out_ = (float*) dmalloc((size_t) lora_scratch_rows_ * (size_t) lora_max_out_ * sizeof(float),
+                                     "LoRA output scratch");
+        std::fprintf(stderr, "strata-poly: GGUF LoRA active: %zu adapter(s), %d bound base tensors (max_r=%d, rows=%d)\n",
+                     lora_scales_.size(), lora_bound_tensors_, lora_max_rank_, lora_scratch_rows_);
+    }
 
     buf_rows_ = rows_;
     shared_scratch();   // the first pass only counts
@@ -6627,16 +6659,195 @@ void Engine::dbg(const char* name, int il, const float* dev, int n) {
                  il, name, n, sum, abs, h[0], h[1], h[2]);
 }
 
+void Engine::load_loras() {
+    if (opt_.loras.empty()) return;
+    std::string model_arch;
+    if (const auto* mv = gg_->get("general.architecture"); mv && mv->type == strata::MetaType::STRING)
+        model_arch = mv->s;
+
+    auto bundle = std::make_unique<LoraHostBundle>();
+    bundle->adapters.reserve(opt_.loras.size());
+    lora_scales_.clear();
+    lora_scales_.reserve(opt_.loras.size());
+    lora_bindings_.clear();
+    lora_max_rank_ = 0;
+    lora_max_out_ = 0;
+    lora_bound_tensors_ = 0;
+    lora_vram_bytes_ = 0;
+
+    for (const std::string& raw_spec : opt_.loras) {
+        LoraSpec spec = parse_lora_spec(raw_spec);
+        LoraAdapterHost host = load_gguf_lora(spec, model_arch);
+        lora_scales_.push_back(host.initial_scale);
+        bundle->adapters.push_back(std::move(host));
+    }
+
+    d_lora_scales_ = (float*) dmalloc(lora_scales_.size() * sizeof(float), "LoRA runtime scales");
+    h2d(d_lora_scales_, lora_scales_.data(), lora_scales_.size() * sizeof(float));
+    lora_hosts_ = std::move(bundle);
+}
+
+void Engine::bind_lora(const std::string& phys_name, const std::string& canonical_name, Dev& d) {
+    if (!lora_hosts_) return;
+    const std::string& bind_key = !canonical_name.empty() ? canonical_name : phys_name;
+    if (auto existing = lora_bindings_.find(bind_key); existing != lora_bindings_.end()) {
+        for (const LoraDevSlot& s : existing->second.slots) {
+            if (s.a.n_in != d.n_in || s.b.n_out != d.n_out) {
+                throw std::runtime_error("LoRA shape mismatch on " + bind_key + ": adapter expects [" +
+                                         std::to_string(s.a.n_in) + ", " + std::to_string(s.b.n_out) +
+                                         "], base weight is [" + std::to_string(d.n_in) + ", " +
+                                         std::to_string(d.n_out) + "]");
+            }
+        }
+        d.lora = &existing->second;
+        ++lora_bound_tensors_;
+        return;
+    }
+
+    std::vector<LoraDevSlot> slots;
+    for (int ai = 0; ai < (int) lora_hosts_->adapters.size(); ++ai) {
+        LoraAdapterHost& ad = lora_hosts_->adapters[(size_t) ai];
+        auto it = !canonical_name.empty() ? ad.pairs.find(canonical_name) : ad.pairs.end();
+        if (it == ad.pairs.end() && phys_name != canonical_name) it = ad.pairs.find(phys_name);
+        if (it == ad.pairs.end()) continue;
+
+        LoraPairHost& p = it->second;
+        if (p.n_in != d.n_in || p.n_out != d.n_out) {
+            throw std::runtime_error("LoRA shape mismatch on " + bind_key + " (adapter '" + ad.path +
+                                     "'): adapter expects [" + std::to_string(p.n_in) + ", " +
+                                     std::to_string(p.n_out) + "], base weight is [" + std::to_string(d.n_in) + ", " +
+                                     std::to_string(d.n_out) + "]");
+        }
+
+        const size_t a_bytes = p.a_bf16.size() * sizeof(uint16_t);
+        const size_t b_bytes = p.b_bf16.size() * sizeof(uint16_t);
+        void* a_dev = dmalloc(a_bytes, "LoRA A matrix");
+        void* b_dev = dmalloc(b_bytes, "LoRA B matrix");
+        h2d(a_dev, p.a_bf16.data(), a_bytes);
+        h2d(b_dev, p.b_bf16.data(), b_bytes);
+
+        lora_vram_bytes_ += a_bytes + b_bytes;
+        lora_max_rank_ = std::max(lora_max_rank_, p.rank);
+        lora_max_out_ = std::max(lora_max_out_, p.n_out);
+        bf16_max_ = std::max(bf16_max_, std::max(p.a_bf16.size(), p.b_bf16.size()));
+        p.bound = true;
+
+        LoraDevSlot slot;
+        slot.adapter_idx = ai;
+        slot.a = Dev{a_dev, kTypeBF16, p.n_in, p.rank, 1.0f, nullptr};
+        slot.b = Dev{b_dev, kTypeBF16, p.rank, p.n_out, 1.0f, nullptr};
+        slot.alpha_over_r = p.alpha_over_r;
+        slot.d_scale = d_lora_scales_ + ai;
+        slots.push_back(slot);
+    }
+
+    if (slots.empty()) return;
+    LoraBinding& binding = lora_bindings_[bind_key];
+    binding.slots = std::move(slots);
+    d.lora = &binding;
+    ++lora_bound_tensors_;
+}
+
+void Engine::finish_loras() {
+    if (!lora_hosts_) return;
+    // Drain asynchronous H2D uploads from host adapter vectors before freeing lora_hosts_.
+    sync_st("LoRA upload");
+
+    for (size_t ai = 0; ai < lora_hosts_->adapters.size(); ++ai) {
+        const LoraAdapterHost& ad = lora_hosts_->adapters[ai];
+        size_t bound = 0;
+        std::string first_unmatched;
+        for (const auto& [tname, p] : ad.pairs) {
+            if (p.bound) {
+                ++bound;
+            } else if (first_unmatched.empty()) {
+                first_unmatched = tname;
+            }
+        }
+        std::fprintf(stderr, "strata-poly: LoRA[%zu] %s: bound %zu/%zu target tensors%s\n", ai, ad.path.c_str(), bound,
+                     ad.pairs.size(), split_ ? " on this card" : "");
+        if (!split_ && bound < ad.pairs.size()) {
+            std::fprintf(stderr,
+                         "strata-poly: warning: LoRA[%zu] %s had %zu/%zu unmatched target tensor(s) (e.g. '%s'; "
+                         "merged projections like attn_qkv_gate or routed experts are not targeted in Phase 1)\n",
+                         ai, ad.path.c_str(), ad.pairs.size() - bound, ad.pairs.size(), first_unmatched.c_str());
+        }
+    }
+    if (!split_ && lora_bound_tensors_ == 0) {
+        std::fprintf(stderr, "strata-poly: warning: --lora loaded %zu adapter(s) but 0 base tensors matched\n",
+                     lora_scales_.size());
+    } else if (lora_vram_bytes_ > 0) {
+        std::fprintf(stderr, "strata-poly: uploaded %.1f MiB of bound GGUF LoRA weights to VRAM\n",
+                     double(lora_vram_bytes_) / 1048576.0);
+    }
+    lora_hosts_.reset();
+}
+
+void Engine::set_lora_scale(int adapter_idx, float scale) {
+    // Hold this card's lock across next_ propagation so concurrent callers on a --layer-split
+    // chain are strictly ordered end-to-end and cannot leave cards with diverging scales.
+    std::lock_guard<std::mutex> lock(lora_scale_m_);
+    if (adapter_idx < 0 || adapter_idx >= (int) lora_scales_.size())
+        throw std::out_of_range("Engine::set_lora_scale: adapter_idx out of range");
+    if (!std::isfinite(scale))
+        throw std::invalid_argument("Engine::set_lora_scale: non-finite scale");
+    if (d_lora_scales_) {
+        OnCard here(device_, split_);
+        // Drain prior st_ work so no active kernel or graph replay reads d_lora_scales_ mid-update, then
+        // upload on st_ (ordered against cudaStreamNonBlocking) and sync before stack `scale` leaves scope.
+        sync_st("set_lora_scale");
+        h2d(d_lora_scales_ + adapter_idx, &scale, sizeof(float));
+        sync_st("set_lora_scale");
+    }
+    lora_scales_[(size_t) adapter_idx] = scale;
+    if (next_) next_->set_lora_scale(adapter_idx, scale);
+}
+
+void Engine::apply_lora(const Dev& w, const float* x, float* y, int n, int rows_per_x, bool preserve_mqx) {
+    if (!w.lora || n <= 0) return;
+    if (rows_per_x != 0 && rows_per_x != w.n_out)
+        throw std::logic_error("Engine::apply_lora: grouped projections (rows_per_x != n_out) unsupported with LoRA");
+    if (!lora_tmp_ || !lora_out_ || n > lora_scratch_rows_)
+        throw std::logic_error("Engine::apply_lora: n=" + std::to_string(n) + " exceeds lora_scratch_rows_=" +
+                               std::to_string(lora_scratch_rows_));
+    for (const LoraDevSlot& slot : w.lora->slots) {
+        if (w.n_out <= 0 || w.n_out > slot.b.n_out)
+            throw std::logic_error("Engine::apply_lora: target n_out=" + std::to_string(w.n_out) +
+                                   " exceeds LoRA B n_out=" + std::to_string(slot.b.n_out));
+        Dev b_eff = slot.b;
+        b_eff.n_out = w.n_out;   // supports row-sliced heads (e.g. draft_rows_of()) since B is row-major [n_out, r]
+#if defined(STRATA_GPU_METAL)
+        if (preserve_mqx) {
+            // Caller holds a live half-precision activation buffer in mqx_ shared across sibling lin_half()
+            // projections (e.g. Inkling2 prefill): use gemv_bf16 so LoRA never overwrites mqx_.
+            gemv_bf16((const uint16_t*) slot.a.p, x, lora_tmp_, slot.a.n_in, slot.a.n_out, slot.a.n_out, n, st_);
+            gemv_bf16((const uint16_t*) b_eff.p, lora_tmp_, lora_out_, b_eff.n_in, b_eff.n_out, b_eff.n_out, n, st_);
+            lora_scale_add(lora_out_, slot.alpha_over_r, slot.d_scale, y, n * w.n_out, st_);
+            continue;
+        }
+#else
+        (void) preserve_mqx;
+#endif
+        lin_raw(slot.a, x, lora_tmp_, n, nullptr, 0, false);
+        lin_raw(b_eff, lora_tmp_, lora_out_, n, nullptr, 0, false);
+        lora_scale_add(lora_out_, slot.alpha_over_r, slot.d_scale, y, n * w.n_out, st_);
+    }
+}
+
 // y = w x for n tokens.  xq is x already in Q8_1, when the caller has it.  rows_per_x below n_out gives each group
 // of rows its own input (see gemv_f32); only the float types take it.
 void Engine::lin(const Dev& w, const float* x, float* y, int n, const void* xq, int rows_per_x) {
+    if (w.lora && x == y) throw std::logic_error("Engine::lin: in-place x == y is unsupported with LoRA");
     lin_raw(w, x, y, n, xq, rows_per_x, false);
     if (w.scale != 1.0f) axpy(y, w.scale, y, n * w.n_out, false, st_);
+    if (w.lora) apply_lora(w, x, y, n, rows_per_x, false);
 }
 
 void Engine::lin_half(const Dev& w, const float* x, float* y, int n, const void* x_h, int rows_per_x) {
+    if (w.lora && x == y) throw std::logic_error("Engine::lin_half: in-place x == y is unsupported with LoRA");
     lin_raw(w, x, y, n, x_h, rows_per_x, true);
     if (w.scale != 1.0f) axpy(y, w.scale, y, n * w.n_out, false, st_);
+    if (w.lora) apply_lora(w, x, y, n, rows_per_x, /*preserve_mqx=*/ x_h != nullptr);
 }
 
 const void* Engine::prepare_half_x(const float* x, int64_t cols, int n, bool require_mm_rows) const {
@@ -6657,6 +6868,8 @@ const void* Engine::prepare_half_x(const float* x, int64_t cols, int n, bool req
 // matrix's rows after the first's (a recurrent layer's 8,192 rows of queries, keys and values and 4,096 of its
 // output gate).  A small matrix alone leaves most of the card idle for its launch.
 void Engine::lin_pair(const Dev& w1, const Dev& w2, const float* x, float* y1, float* y2, int n, const void* xq) {
+    if ((w1.lora && x == y1) || (w2.lora && x == y2))
+        throw std::logic_error("Engine::lin_pair: in-place x == y is unsupported with LoRA");
 #if !defined(STRATA_GPU_METAL)
 #if !defined(STRATA_GPU_SYCL)
     if (dense_tc_ && !recording_ && w1.n_in == w2.n_in && n >= DenseTc::min_rows() &&
@@ -6670,18 +6883,29 @@ void Engine::lin_pair(const Dev& w1, const Dev& w2, const float* x, float* y1, f
     if (w1.type == w2.type && (w1.type == kTypeF32 || w1.type == kTypeBF16) && w1.n_in == w2.n_in && n < kStageRows &&
         w1.scale == 1.0f && w2.scale == 1.0f) {
         gemv_pair(w1.type == kTypeBF16 ? 1 : 0, w1.p, w2.p, x, y1, y2, w1.n_in, w1.n_out, w2.n_out, n, st_);
+        if (w1.lora) apply_lora(w1, x, y1, n);
+        if (w2.lora) apply_lora(w2, x, y2, n);
         return;
     }
     const bool pair = xq && n >= 2 && n <= 8 && w1.type == w2.type && w1.n_in == w2.n_in && w1.scale == 1.0f &&
                       w2.scale == 1.0f && !(mmq_ && n >= kStageRows);
-    if (pair && kernels::native_mmvq_pair((int) w1.type, w1.p, w2.p, xq, y1, y2, w1.n_in, w1.n_out, n, st_, w2.n_out))
+    if (pair && kernels::native_mmvq_pair((int) w1.type, w1.p, w2.p, xq, y1, y2, w1.n_in, w1.n_out, n, st_, w2.n_out)) {
+        if (w1.lora) apply_lora(w1, x, y1, n);
+        if (w2.lora) apply_lora(w2, x, y2, n);
         return;
+    }
 #else
     if (n >= kStageRows && w1.n_in == w2.n_in) {
         const bool bf16_pair = (w1.type == kTypeBF16 && w2.type == kTypeBF16);
         if (const void* xh = prepare_half_x(x, w1.n_in, n, !bf16_pair)) {
-            lin_half(w1, x, y1, n, xh);
-            lin_half(w2, x, y2, n, xh);
+            // Run both base projections before any LoRA delta so w1's BF16 LoRA cannot overwrite shared mqx_
+            // before w2 consumes xh.
+            lin_raw(w1, x, y1, n, xh, 0, true);
+            if (w1.scale != 1.0f) axpy(y1, w1.scale, y1, n * w1.n_out, false, st_);
+            lin_raw(w2, x, y2, n, xh, 0, true);
+            if (w2.scale != 1.0f) axpy(y2, w2.scale, y2, n * w2.n_out, false, st_);
+            if (w1.lora) apply_lora(w1, x, y1, n);
+            if (w2.lora) apply_lora(w2, x, y2, n);
             return;
         }
     }
@@ -6699,6 +6923,8 @@ void Engine::lin_pair(const Dev& w1, const Dev& w2, const float* x, float* y1, f
             many.count = 2;
             if (kernels::native_mmvq_many_rows_fits((int) w1.type, many, w1.n_in, n)) {
                 kernels::native_mmvq_many_rows((int) w1.type, many, w1.n_in, n, st_);
+                if (w1.lora) apply_lora(w1, x, y1, n);
+                if (w2.lora) apply_lora(w2, x, y2, n);
                 return;
             }
         }

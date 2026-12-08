@@ -84,6 +84,7 @@ auto strata::poly::ink_attend_chunk(strata::poly::InkAttn const&, void*) -> void
 auto strata::poly::kda_conv(float const*, float*, float const*, float const*, float const*, float*, int, int, void*, float*, unsigned long, int) -> void { strata_poly_sycl_unported("poly::kda_conv"); }
 auto strata::poly::kda_step(float*, float*, float const*, float const*, float*, float const*, float const*, float*, int, int, int, float, float, void*, float*, unsigned long, int) -> void { strata_poly_sycl_unported("poly::kda_step"); }
 auto strata::poly::layer_norm(float const*, float const*, float const*, float*, int, int, float, void*) -> void { strata_poly_sycl_unported("poly::layer_norm"); }
+auto strata::poly::lora_scale_add(float const*, float, float const*, float*, int, void*) -> void { strata_poly_sycl_unported("poly::lora_scale_add"); }
 auto strata::poly::merge_attn_piece(float*, float*, float const*, float const*, int, int, int, void*) -> void { strata_poly_sycl_unported("poly::merge_attn_piece"); }
 auto strata::poly::mul_softplus(float*, float const*, int, int, int, bool, void*) -> void { strata_poly_sycl_unported("poly::mul_softplus"); }
 auto strata::poly::permute_groups(float const*, float*, int, int, int, bool, void*) -> void { strata_poly_sycl_unported("poly::permute_groups"); }
