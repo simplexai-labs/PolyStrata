@@ -2456,6 +2456,8 @@ int serve(Session& ss) {
             const int most = std::min(engine.max_window(), (int) strata::spec::DraftPolicy::kMaxT);
             if (!sl.stop && (sl.max_new - sl.produced) >= 2 &&
                 (long long) sl.held.size() + most + 1 <= engine.max_context()) {
+                // The remaining slot now decodes outside the batch step.
+                flush_batch_decode_window(true);
                 if (solo_df2.slot != (int) b) solo_df2.reset((int) b, most);
                 struct RestoreBound {
                     strata::poly::Engine& e;
@@ -2681,6 +2683,7 @@ int serve(Session& ss) {
                 engine.step(seqs.data(), feed.data(), (int) seqs.size());
             }
         } catch (const strata::poly::BasinKvBlockLost& e) {
+            flush_batch_decode_window(true);
             if (!e.before_change) engine.abandon_pending();
             lost(e, seq0_busy);
             // Found before the step changed anything: the other slots keep their rows and their answers end
@@ -2731,6 +2734,7 @@ int serve(Session& ss) {
         } catch (const strata::poly::BasinKvPoolExhausted& e) {
             // The shared cold pool ran out inside the step (past its reservation): the step's sequences are in no
             // known state, so they start again empty and their answers end here.
+            flush_batch_decode_window(true);
             std::fprintf(stderr, "strata-poly: batch: %s; the step's %zu answers end here\n", e.what(), which.size());
             engine.abandon_pending();
             for (size_t b : which) end_slot(b);
@@ -3002,6 +3006,7 @@ int serve(Session& ss) {
                 throw std::runtime_error("a batch step failed");
             }
             if (seq0_lost) {   // the paged cold pool lost a block of the read's own sequence: the read fails
+                flush_batch_decode_window(true);
                 seq0_lost = false;
                 throw std::runtime_error("the BasinKV paged cold pool lost a block of this prompt's sequence");
             }
