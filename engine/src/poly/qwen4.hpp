@@ -437,6 +437,7 @@ private:
     bool gr_deferred_write_ = false;
     std::atomic<bool> ple_warm_stop_{false};
     std::thread ple_warmer_;
+    std::unique_ptr<Workers> ple_workers_;   ///< PLE row-gather pool: faults the table at a higher queue depth
     int prev_b6_rows_ = -1;
 
     // Image rotary axes
