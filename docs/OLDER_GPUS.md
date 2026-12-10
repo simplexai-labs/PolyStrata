@@ -39,7 +39,7 @@ too and cannot hold any of the model.
 | RX 5500 XT (RDNA1) | gfx1012 | built by hand: `-DCMAKE_HIP_ARCHITECTURES=gfx1012` (HIP 5.7 or 7) |
 | RX 5700 XT (RDNA1) | gfx1010 | built by hand: `-DCMAKE_HIP_ARCHITECTURES=gfx1010` on ROCm 7.14's `gfx101X-dgpu` wheels; needs `ROCR_VISIBLE_DEVICES=0` on a PC that also has an AMD iGPU |
 | RX 5700, 6 GB RX 5600 (RDNA1) | gfx1010 | as above; a 6 GB card leaves about 50 expert slots |
-| Radeon PRO V520 / Pro 5600M (RDNA1) | gfx1011 | built by hand: `-DCMAKE_HIP_ARCHITECTURES=gfx1011`; builds with 0 errors, untested on hardware |
+| Radeon PRO V520 / Pro 5600M (RDNA1) | gfx1011 | built by hand: `-DCMAKE_HIP_ARCHITECTURES=gfx1011 -DSTRATA_AMD_COMMUNITY_TUNING=ON`; measured on a 5600M (below); needs a generated gfx1011 rocBLAS library for the FP16 paths |
 | Instinct MI50 / MI60, Radeon VII | gfx906 (wave64) | built by hand: `-DSTRATA_HIP_GFX906=ON` |
 
 ### Maxwell (sm_52)
@@ -347,6 +347,24 @@ and run `terminal/serve/server.py` with a config, as on any other card.
 - **gfx1012** (RX 5500 XT): the wave32 backend, `-DSTRATA_ENABLE_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx1012`. HIP 5.7 (Ubuntu's
   packages) works: older hipBLAS is used through rocBLAS, legacy HIP names and the missing `__syncwarp` are version-gated, and
   RDNA1 takes the native signed dot4 (`v_dot4_i32_i8`) where the compiler has `__builtin_amdgcn_sdot4`. `-DSTRATA_GFX1012_SDWA_DOT=ON` switches to the SDWA sequence, and `-DSTRATA_GFX1012_PORTABLE_DOT=ON` to the portable loop. On Windows setup installs strata-poly for gfx1012 only with `STRATA_EXPERIMENTAL_GFX1012=1` (opt-in, one card measured): [RADEON_PRO_5500M.md](RADEON_PRO_5500M.md).
+- **gfx1011** (Radeon Pro 5600M, Navi 12): built by hand, `-DSTRATA_ENABLE_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx1011 -DSTRATA_AMD_COMMUNITY_TUNING=ON`
+  (one reporter, MacBookPro16,4 under Linux, ROCm 7.2, Qwen4-35B-A3B UD-IQ2_XS). rocBLAS ships no gfx1011 Tensile library
+  (gfx1010/gfx1012 only): with `ROCBLAS_TENSILE_LIBPATH` unset the engine aborts at startup, and a gfx1010 dat symlinked under
+  gfx1011 names initializes but every GEMM launch fails. Two ways through: the FP32/q8 own-kernel path
+  (`STRATA_HIP_PREFILL_FP32=2 --kv q8_0`), which executes no rocBLAS GEMM (on gfx1011 builds large projections take the tile
+  kernel in `gemm_f32`; an alias library then only has to satisfy startup), or a generated native gfx1011 rocBLAS library, which
+  makes the default FP16 path run. Generating the library: stage the installed rocBLAS's generic Logic YAMLs (`asm_lite`,
+  `hip_lite`, `hip_full`, `asm_full/hip`; rewrite the `gfx000` stub tags to `fallback`), then run the Tensile **matching the
+  installed ROCm** (`rocm-7.2.0` tag for ROCm 7.2 - the develop branch's dat initializes but launches nothing) with
+  `TensileCreateLibrary <logic> <out> HIP --architecture=gfx1011 --code-object-version=V4 --library-format=msgpack
+  --lazy-library-loading --merge-files --separate-architectures` (the 7.2 Tensile can hit an empty-lazy-group `max()` crash in
+  `SolutionLibrary.merge` on an unlisted arch; guard the empty case). Stage the generated `*_gfx1011.*` files over a copy of the
+  system library directory and point `ROCBLAS_TENSILE_LIBPATH` at it; a minimal hipBLAS SGEMM/HGEMM probe must return 0 with
+  correct results. Measured (2K prompt, 256 generated, 40 W cap, cooled starts): FP32/q8 path prompt 996-1,020 tok/s, decode
+  56-58; default FP16 path with the native library prompt 956-984, decode 59; upstream engine with the native library prompt
+  158-159, decode 35-37. Output was coherent continuations (186/189 MTP guesses right on a repetitive prompt); no perplexity
+  comparison against a rocBLAS GEMM path has been run. Retagging navi21's (gfx1030) tuned YAMLs to gfx1011 also generates and
+  probes correct, but measured no gain over the generic sets on this card.
 
 ## Reports welcome
 
@@ -371,6 +389,7 @@ Dated numbers. Each row is one machine and one engine version, as labelled. They
 | RX 6900 XT | IQ3_S ([report](bench-results/2026-10-04-rdna2-pre75-attention/README.md)) | prompts +4-6% alone, +7-12% with #835 |
 | RX 5500 XT, 8 GB | IQ3_S, 8K prompt (#442) | decode 15.3 tok/s |
 | RX 5700 XT, 8 GB | Coder IQ1_M, 32K context | prompt 115 / 144 / 149 tok/s and decode 18.0 / 20.3 / 23.3 tok/s at 4K / 16K / 30K; 6 of 6 needle checks; 607 of 12,288 experts in VRAM |
+| Radeon Pro 5600M, 8 GB | Qwen4-35B-A3B UD-IQ2_XS, 2K prompt, 40 W cap | prompt 956-1,020 tok/s, decode 56-59 tok/s (see gfx1011 above) |
 | 2x MI50 | Coder IQ1_M, 128K context (#677) | decode 50.1 / 47.8 / 45.7 tok/s at 4K / 32K / 128K; prompt about 520 tok/s |
 
 **Tesla P100 default switch set.** Measured on: Tesla P100 16 GB, IQ3_XXS, default flags, engine 0.1.45.3, 8 interleaved pairs of
