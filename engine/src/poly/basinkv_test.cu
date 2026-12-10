@@ -1512,6 +1512,156 @@ void test_summary_index_skip_sphere() {
     cudaStreamDestroy(st);
 }
 
+// ---- Test 12: Multi-sequence BasinKvPool::copy_from (short & long sparse steady state + skipped summary layers) ----
+void test_copy_from_multi_sequence() {
+    std::printf("Test 12: BasinKvPool::copy_from multi-sequence fork & concurrent decode...\n");
+    for (int mode_i = 0; mode_i < 2; ++mode_i) {
+      for (int32_t summary_first : {0, 1}) {
+        BasinKvConfig cfg;
+        cfg.n_layers = 2;
+        cfg.n_head_q = 8;
+        cfg.n_head_kv = 2;
+        cfg.head_dim = 128;
+        cfg.block_size = 16;
+        cfg.sink_blocks = 2;
+        cfg.sparse_blocks = 10;
+        cfg.local_blocks = 4;    // W = 16 (256 hot tokens)
+        cfg.max_seq_len = 1024;
+        cfg.transfer_cap = 4;
+        cfg.index_mode = mode_i == 0 ? BasinIndexMode::kQuestInt8 : BasinIndexMode::kSphereInt4;
+        cfg.host_quant = mode_i == 0 ? BasinHostQuant::kInt8 : BasinHostQuant::kWhtInt4;
+        cfg.external_scores = summary_first > 0;
+        cfg.summary_first_layer = summary_first;
+
+        BasinKvPool src_pool, dst_pool;
+        src_pool.init(cfg);
+        dst_pool.init(cfg);
+
+        const int32_t Hq = cfg.n_head_q, Hk = cfg.n_head_kv, D = cfg.head_dim;
+        const int32_t kv_stride = Hk * D, q_stride = Hq * D;
+        const int32_t prefill_n = 300;   // > 256 (sparse steady state, open tail = 12)
+        const int32_t pre_fork_dec = 6;  // brings seq_len to 306 (crosses block 19 boundary at 304!)
+        const int32_t post_fork_dec = 20;
+        const int32_t total_n = prefill_n + pre_fork_dec + post_fork_dec;
+
+        std::mt19937 rng(90901u + static_cast<unsigned>(mode_i * 2 + summary_first));
+        std::uniform_real_distribution<float> ud(-1.5f, 1.5f);
+        std::vector<float> h_k(static_cast<size_t>(total_n) * kv_stride);
+        std::vector<float> h_v(static_cast<size_t>(total_n) * kv_stride);
+        std::vector<float> h_q(static_cast<size_t>(pre_fork_dec + post_fork_dec) * q_stride);
+        for (float& x : h_k) x = ud(rng);
+        for (float& x : h_v) x = ud(rng);
+        for (float& x : h_q) x = ud(rng);
+
+        float *d_k = nullptr, *d_v = nullptr, *d_q = nullptr, *d_score = nullptr, *d_out_s = nullptr, *d_out_d = nullptr;
+        uint16_t *d_mk_s = nullptr, *d_mv_s = nullptr, *d_mk_d = nullptr, *d_mv_d = nullptr;
+        check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t12 dk");
+        check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t12 dv");
+        check_cuda(cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t12 dq");
+        check_cuda(cudaMalloc(&d_score, static_cast<size_t>(Hq) * cfg.max_seq_len * sizeof(float)), "t12 dscore");
+        check_cuda(cudaMalloc(&d_out_s, static_cast<size_t>(q_stride) * sizeof(float)), "t12 douts");
+        check_cuda(cudaMalloc(&d_out_d, static_cast<size_t>(q_stride) * sizeof(float)), "t12 doutd");
+        check_cuda(cudaMalloc(&d_mk_s, static_cast<size_t>(total_n) * kv_stride * sizeof(uint16_t)), "t12 mks");
+        check_cuda(cudaMalloc(&d_mv_s, static_cast<size_t>(total_n) * kv_stride * sizeof(uint16_t)), "t12 mvs");
+        check_cuda(cudaMalloc(&d_mk_d, static_cast<size_t>(total_n) * kv_stride * sizeof(uint16_t)), "t12 mkd");
+        check_cuda(cudaMalloc(&d_mv_d, static_cast<size_t>(total_n) * kv_stride * sizeof(uint16_t)), "t12 mvd");
+        check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t12 h2d k");
+        check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t12 h2d v");
+        check_cuda(cudaMemcpy(d_q, h_q.data(), h_q.size() * sizeof(float), cudaMemcpyHostToDevice), "t12 h2d q");
+
+        for (int32_t l = 0; l < cfg.n_layers; ++l) {
+            src_pool.append_prefill_chunk_f32(l, d_k, d_v, 0, prefill_n);
+            src_pool.submit_lookahead_f32(l, d_q);
+        }
+        for (int32_t s = 0; s < pre_fork_dec; ++s) {
+            const int32_t pos = prefill_n + s;
+            for (int32_t l = 0; l < cfg.n_layers; ++l) {
+                src_pool.append_decode_token_f32(l, d_k + static_cast<size_t>(pos) * kv_stride,
+                                                 d_v + static_cast<size_t>(pos) * kv_stride, pos);
+                src_pool.submit_lookahead_f32(l, d_q + static_cast<size_t>(s) * q_stride);
+            }
+        }
+
+        // Clone src_pool -> dst_pool mid-stream (including summary-less layers when summary_first_layer > 0)
+        dst_pool.copy_from(src_pool);
+        expect_true(dst_pool.seq_len(0) == prefill_n + pre_fork_dec && dst_pool.seq_len(1) == prefill_n + pre_fork_dec,
+                    "copy_from preserves exact seq_len across layers");
+        verify_page_table_invariants(dst_pool, 0, "t12_dst_after_copy_l0");
+        verify_page_table_invariants(dst_pool, 1, "t12_dst_after_copy_l1");
+
+        const int32_t fork_len = prefill_n + pre_fork_dec;
+        src_pool.materialize_range_f16(0, 0, fork_len, d_mk_s, d_mv_s);
+        dst_pool.materialize_range_f16(0, 0, fork_len, d_mk_d, d_mv_d);
+        check_cuda(cudaDeviceSynchronize(), "t12 mat sync");
+        std::vector<uint16_t> h_mks(static_cast<size_t>(fork_len) * kv_stride), h_mkd(h_mks.size());
+        std::vector<uint16_t> h_mvs(h_mks.size()), h_mvd(h_mks.size());
+        check_cuda(cudaMemcpy(h_mks.data(), d_mk_s, h_mks.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost), "t12 mks");
+        check_cuda(cudaMemcpy(h_mkd.data(), d_mk_d, h_mkd.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost), "t12 mkd");
+        check_cuda(cudaMemcpy(h_mvs.data(), d_mv_s, h_mvs.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost), "t12 mvs");
+        check_cuda(cudaMemcpy(h_mvd.data(), d_mv_d, h_mvd.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost), "t12 mvd");
+        expect_true(h_mks == h_mkd && h_mvs == h_mvd,
+                    "copy_from reproduces bit-exact materialized FP16 KV across flushed + open tail");
+
+        // Advance both pools with identical decode tokens across another block boundary and verify bit-exact parity
+        const float scale = 1.0f / std::sqrt(static_cast<float>(D));
+        float max_diff = 0.0f;
+        std::vector<float> os(q_stride), od(q_stride);
+        for (int32_t s = 0; s < post_fork_dec; ++s) {
+            const int32_t pos = fork_len + s;
+            const float* k_row = d_k + static_cast<size_t>(pos) * kv_stride;
+            const float* v_row = d_v + static_cast<size_t>(pos) * kv_stride;
+            const float* q_row = d_q + static_cast<size_t>(pre_fork_dec + s) * q_stride;
+
+            src_pool.append_decode_token_f32(0, k_row, v_row, pos);
+            attend(q_row, src_pool.hot_k(0), src_pool.hot_v(0), src_pool.effective_pos(pos), 1,
+                   d_score, 1, d_out_s, D, Hq, Hk, scale, nullptr);
+            src_pool.submit_lookahead_f32(0, q_row);
+
+            dst_pool.append_decode_token_f32(0, k_row, v_row, pos);
+            attend(q_row, dst_pool.hot_k(0), dst_pool.hot_v(0), dst_pool.effective_pos(pos), 1,
+                   d_score, 1, d_out_d, D, Hq, Hk, scale, nullptr);
+            dst_pool.submit_lookahead_f32(0, q_row);
+
+            check_cuda(cudaDeviceSynchronize(), "t12 step sync");
+            check_cuda(cudaMemcpy(os.data(), d_out_s, os.size() * sizeof(float), cudaMemcpyDeviceToHost), "t12 os");
+            check_cuda(cudaMemcpy(od.data(), d_out_d, od.size() * sizeof(float), cudaMemcpyDeviceToHost), "t12 od");
+            for (size_t i = 0; i < os.size(); ++i) max_diff = std::max(max_diff, std::fabs(os[i] - od[i]));
+        }
+        expect_true(max_diff == 0.0f, "cloned BasinKvPool produces bit-exact decode outputs across block boundaries");
+
+        if (summary_first > 0) {
+            BasinKvConfig mismatch_cfg = cfg;
+            mismatch_cfg.summary_first_layer = 0;
+            BasinKvPool bad_pool;
+            bad_pool.init(mismatch_cfg);
+            bool threw = false;
+            try {
+                bad_pool.copy_from(src_pool);
+            } catch (const std::invalid_argument&) {
+                threw = true;
+            }
+            expect_true(threw, "copy_from rejects mismatched summary_first_layer");
+        }
+
+        // Mutating dst_pool (reset) must not affect src_pool
+        dst_pool.reset_all();
+        expect_true(dst_pool.seq_len(0) == 0 && src_pool.seq_len(0) == total_n,
+                    "resetting dst_pool leaves src_pool intact");
+
+        cudaFree(d_mv_d);
+        cudaFree(d_mk_d);
+        cudaFree(d_mv_s);
+        cudaFree(d_mk_s);
+        cudaFree(d_out_d);
+        cudaFree(d_out_s);
+        cudaFree(d_score);
+        cudaFree(d_q);
+        cudaFree(d_v);
+        cudaFree(d_k);
+      }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1538,6 +1688,7 @@ int main() {
     test_qsa_external_scores_async_multilayer();
     test_summary_index_skip();
     test_summary_index_skip_sphere();
+    test_copy_from_multi_sequence();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "poly_basinkv_test: %d failure(s)\n", g_failures);

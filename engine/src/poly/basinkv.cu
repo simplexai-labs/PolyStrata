@@ -3751,6 +3751,142 @@ void BasinKvPool::import_rows_f16(int32_t layer, const uint16_t* src_k_host, con
     cudaFree(hk);
 }
 
+void BasinKvPool::pad_zeros_to(int32_t layer, int32_t target_seq_len, void* main_stream) {
+    impl_->validate_layer(layer);
+    if (target_seq_len < 0 || target_seq_len > impl_->cfg.max_seq_len)
+        throw std::out_of_range("BasinKV: pad_zeros_to target_seq_len out of range");
+    const LayerState& lst = impl_->layers[static_cast<size_t>(layer)];
+    if (!lst.device_state_dirty && lst.seq_len >= target_seq_len) return;
+    ScopedDevice dev(impl_->cfg.device_id);
+    cudaStream_t ms = to_stream(main_stream);
+    wait_layer_ready(layer, main_stream);
+    impl_->sync_layer_if_dirty(layer, ms);
+    const int32_t cur = impl_->layers[static_cast<size_t>(layer)].seq_len;
+    if (cur >= target_seq_len) return;
+
+    const int32_t need = target_seq_len - cur;
+    const int32_t row_elems = impl_->cfg.n_head_kv * impl_->cfg.head_dim;
+    const int32_t chunk_cap = std::min<int32_t>(need, 2048);
+    const size_t bytes = static_cast<size_t>(chunk_cap) * static_cast<size_t>(row_elems) * sizeof(float);
+    float* z = nullptr;
+    bck(cudaMalloc(&z, bytes), "pad_zeros_to z");
+    try {
+        bck(cudaMemsetAsync(z, 0, bytes, ms), "pad_zeros_to memset");
+        for (int32_t pos = cur; pos < target_seq_len;) {
+            const int32_t m = std::min<int32_t>(target_seq_len - pos, chunk_cap);
+            append_prefill_chunk_f32(layer, z, z, pos, m, main_stream);
+            pos += m;
+        }
+        bck(cudaStreamSynchronize(ms), "pad_zeros_to sync");
+    } catch (...) {
+        cudaFree(z);
+        throw;
+    }
+    cudaFree(z);
+}
+
+void BasinKvPool::copy_from(const BasinKvPool& src, void* main_stream) {
+    if (&src == this) return;
+    if (!impl_->initialized || !src.impl_->initialized)
+        throw std::logic_error("BasinKV: copy_from called on uninitialized pool");
+    const BasinKvConfig& c = impl_->cfg;
+    const BasinKvConfig& sc = src.impl_->cfg;
+    if (c.n_layers != sc.n_layers || c.n_head_q != sc.n_head_q || c.n_head_kv != sc.n_head_kv ||
+        c.head_dim != sc.head_dim || c.block_size != sc.block_size ||
+        c.resident_blocks() != sc.resident_blocks() || c.max_blocks() != sc.max_blocks() ||
+        c.index_mode != sc.index_mode || c.host_quant != sc.host_quant || c.device_id != sc.device_id ||
+        c.summary_first_layer != sc.summary_first_layer) {
+        throw std::invalid_argument("BasinKV: copy_from geometry/mode mismatch");
+    }
+
+    ScopedDevice dev(c.device_id);
+    cudaStream_t ms = to_stream(main_stream);
+    const_cast<BasinKvPool&>(src).join_all_pending(main_stream);
+    join_all_pending(main_stream);
+    const_cast<BasinKvPool&>(src).sync_host_state(main_stream);
+    sync_host_state(main_stream);
+    bck(cudaStreamSynchronize(ms), "copy_from pre-sync main");
+    if (src.impl_->bg_stream) bck(cudaStreamSynchronize(src.impl_->bg_stream), "copy_from pre-sync src bg");
+    if (impl_->bg_stream) bck(cudaStreamSynchronize(impl_->bg_stream), "copy_from pre-sync dst bg");
+
+    const size_t Hq = static_cast<size_t>(c.n_head_q);
+    const size_t Hk = static_cast<size_t>(c.n_head_kv);
+    const size_t D  = static_cast<size_t>(c.head_dim);
+    const size_t B  = static_cast<size_t>(c.block_size);
+    const size_t W  = static_cast<size_t>(c.resident_blocks());
+    const size_t M  = static_cast<size_t>(c.max_blocks());
+    const size_t hd = static_cast<size_t>(c.host_kv_dim());
+    const size_t hot_bytes = W * B * Hk * D * sizeof(half);
+    const size_t hm = Hk * M;
+    const size_t be = B * hd;
+
+    for (int32_t l = 0; l < c.n_layers; ++l) {
+        const LayerState& s = src.impl_->layers[static_cast<size_t>(l)];
+        LayerState& d = impl_->layers[static_cast<size_t>(l)];
+        if (s.seq_len <= 0) {
+            reset_layer(l, main_stream);
+            continue;
+        }
+        bck(cudaMemcpyAsync(d.hot_k, s.hot_k, hot_bytes, cudaMemcpyDeviceToDevice, ms), "copy_from hot_k");
+        bck(cudaMemcpyAsync(d.hot_v, s.hot_v, hot_bytes, cudaMemcpyDeviceToDevice, ms), "copy_from hot_v");
+        if (c.layer_has_summary(l)) {
+            if (c.index_mode == BasinIndexMode::kSphereInt4) {
+                bck(cudaMemcpyAsync(d.sphere_packed, s.sphere_packed, hm * (D / 2), cudaMemcpyDeviceToDevice, ms),
+                    "copy_from sphere_packed");
+                bck(cudaMemcpyAsync(d.sphere_scale, s.sphere_scale, hm * sizeof(float), cudaMemcpyDeviceToDevice, ms),
+                    "copy_from sphere_scale");
+                bck(cudaMemcpyAsync(d.sphere_radii, s.sphere_radii, hm * 2 * sizeof(half), cudaMemcpyDeviceToDevice, ms),
+                    "copy_from sphere_radii");
+            } else {
+                bck(cudaMemcpyAsync(d.idx_k_min, s.idx_k_min, hm * D, cudaMemcpyDeviceToDevice, ms), "copy_from idx_k_min");
+                bck(cudaMemcpyAsync(d.idx_k_max, s.idx_k_max, hm * D, cudaMemcpyDeviceToDevice, ms), "copy_from idx_k_max");
+                bck(cudaMemcpyAsync(d.idx_smin, s.idx_smin, hm * sizeof(float), cudaMemcpyDeviceToDevice, ms),
+                    "copy_from idx_smin");
+                bck(cudaMemcpyAsync(d.idx_smax, s.idx_smax, hm * sizeof(float), cudaMemcpyDeviceToDevice, ms),
+                    "copy_from idx_smax");
+                bck(cudaMemcpyAsync(d.tail_k_min, s.tail_k_min, Hk * D * sizeof(float), cudaMemcpyDeviceToDevice, ms),
+                    "copy_from tail_k_min");
+                bck(cudaMemcpyAsync(d.tail_k_max, s.tail_k_max, Hk * D * sizeof(float), cudaMemcpyDeviceToDevice, ms),
+                    "copy_from tail_k_max");
+            }
+        }
+        bck(cudaMemcpyAsync(d.d_seq_len, s.d_seq_len, sizeof(int32_t), cudaMemcpyDeviceToDevice, ms),
+            "copy_from d_seq_len");
+        bck(cudaMemcpyAsync(d.d_step, s.d_step, sizeof(int64_t), cudaMemcpyDeviceToDevice, ms), "copy_from d_step");
+        bck(cudaMemcpyAsync(d.d_eff_pos, s.d_eff_pos, sizeof(long long), cudaMemcpyDeviceToDevice, ms),
+            "copy_from d_eff_pos");
+        bck(cudaMemcpyAsync(d.gpu_to_cpu, s.gpu_to_cpu, Hk * W * sizeof(int32_t), cudaMemcpyDeviceToDevice, ms),
+            "copy_from g2c");
+        bck(cudaMemcpyAsync(d.cpu_to_gpu, s.cpu_to_gpu, hm * sizeof(int32_t), cudaMemcpyDeviceToDevice, ms),
+            "copy_from c2g");
+        bck(cudaMemcpyAsync(d.last_selected_step, s.last_selected_step, Hk * W * sizeof(int64_t),
+                            cudaMemcpyDeviceToDevice, ms), "copy_from lrs");
+        bck(cudaMemcpyAsync(d.admitted_counter, s.admitted_counter, sizeof(uint64_t), cudaMemcpyDeviceToDevice, ms),
+            "copy_from admitted");
+        bck(cudaMemcpyAsync(d.q_staging, s.q_staging, Hq * D * sizeof(float), cudaMemcpyDeviceToDevice, ms),
+            "copy_from q_staging");
+
+        const int32_t fb = std::clamp<int32_t>(s.flushed_blks, 0, c.max_blocks());
+        if (fb > 0) {
+            const size_t kv_copy = static_cast<size_t>(fb) * be;
+            const size_t sc_copy = static_cast<size_t>(fb) * B * sizeof(float);
+            for (size_t h = 0; h < Hk; ++h) {
+                const size_t blk_base = h * M;
+                std::memcpy(d.host_k_i8 + blk_base * be, s.host_k_i8 + blk_base * be, kv_copy);
+                std::memcpy(d.host_v_i8 + blk_base * be, s.host_v_i8 + blk_base * be, kv_copy);
+                std::memcpy(d.host_k_scale + blk_base * B, s.host_k_scale + blk_base * B, sc_copy);
+                std::memcpy(d.host_v_scale + blk_base * B, s.host_v_scale + blk_base * B, sc_copy);
+            }
+        }
+        d.seq_len = s.seq_len;
+        d.flushed_blks = fb;
+        d.step = s.step;
+        d.lookahead_pending = false;
+        d.device_state_dirty = false;
+    }
+    bck(cudaStreamSynchronize(ms), "copy_from post-sync");
+}
+
 // ---- Test & diagnostic helpers ----
 
 void BasinKvPool::score_layer_f32(int32_t layer, const float* q_f32, float* scores_out_dev, void* stream) {

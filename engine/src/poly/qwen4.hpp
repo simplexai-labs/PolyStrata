@@ -69,6 +69,7 @@ protected:
     bool draft_h_from_residual() const override { return true; }
     void draft_rows(const int32_t* tokens, int first, int n) override;
     void draft_step(int32_t token, int i) override;
+    void draft_rows_of(const Row* rows, const int32_t* tokens, int n, Likeliest* out) override;
     size_t recurrent_floats() const override;
     bool snaps_spread() const override { return !full_snaps_; }
     bool bells() const override { return bells_on_; }
@@ -316,7 +317,7 @@ private:
     void ple(Block& B, int n);
     void gdn(Block& B, CacheSlot& S, int n);
     void attn(Block& B, CacheSlot& S, int il, int64_t pos, int n);
-    void attn_rows(Block& B, CacheSlot& S, int il, int n);
+    void attn_rows(Block& B, CacheSlot& S, int il, int n, bool store_only = false);
     void attn_store(Block& B, CacheSlot& S, int64_t pos, int n, bool kv_proj_done = false);
     void idx_store_pool(Block& B, CacheSlot& S, int64_t pos, int n);
     bool lin_mixed(const Dev* const* ws, float* const* ys, int count, int n);
@@ -517,8 +518,12 @@ private:
     int64_t qsa_mc_hi_ = 0;
     void qsa_mc_clear();
 
-    // Opt-in BasinKV sparse KV-cache offload & lookahead prefetch (--basinkv)
-    std::unique_ptr<BasinKvPool> basinkv_;
+    // Opt-in BasinKV per-sequence sparse KV-cache offload & lookahead prefetch (--basinkv)
+    std::vector<std::unique_ptr<BasinKvPool>> basinkvs_;
+    BasinKvPool* basinkv_of(int seq) const noexcept {
+        return (seq >= 0 && (size_t) seq < basinkvs_.size()) ? basinkvs_[(size_t) seq].get() : nullptr;
+    }
+    BasinKvPool* basinkv_cur() const noexcept { return basinkv_of(bound()); }
     uint16_t* basin_stage_k_ = nullptr;
     uint16_t* basin_stage_v_ = nullptr;
     int basin_stage_rows_ = 0;
