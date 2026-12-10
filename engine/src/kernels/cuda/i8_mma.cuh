@@ -1343,12 +1343,15 @@ std::atomic<bool> i8m_turing{false};
 // the current card: int8 tensor cores in the code it runs (Ampere's, or Turing's when asked), and the shared memory
 // it gives a block
 #if defined(__HIPCC__)
-// gfx1010 (RX 5700 / 5700 XT): a prompt's quantized products on RDNA2's dot4 body, in place of dequantizing each matrix
+// gfx1010 (RX 5700 / 5700 XT), gfx1011 (Navi 12, 5600M) and gfx1012 (Navi 14): a prompt's quantized products on RDNA2's dot4 body, in place of dequantizing each matrix
 // to halves for a rocBLAS product (a dequantize and a GEMM launch an expert).  RX 5700 XT, Windows 11, Qwen4-35B-A3B
 // UD-IQ4_XS, a 6,000-token prompt: 206 -> 451 tokens/s.  With STRATA_AMD_COMMUNITY_TUNING (whose change 1 is the SDWA
 // dot product this body runs on); STRATA_PF_I8MMA=0 keeps the halves, as on every card.
 static bool i8m_gfx1010(const char* gcn) {
-    return strata::amd_community::tuning_on() && strata::kernels::gfx_arch_is(gcn, "gfx1010");
+    // gfx1011 (Navi 12) and gfx1012 (Navi 14) run the same RDNA1 dot4 body as gfx1010.
+    return strata::amd_community::tuning_on() &&
+           (strata::kernels::gfx_arch_is(gcn, "gfx1010") || strata::kernels::gfx_arch_is(gcn, "gfx1011") ||
+            strata::kernels::gfx_arch_is(gcn, "gfx1012"));
 }
 #endif
 
