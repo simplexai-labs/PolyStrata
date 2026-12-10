@@ -4,6 +4,7 @@
 #include "strata/poly/kernels.hpp"
 #include "bell.cuh"
 #include "strata/kernels/dp4a.hpp"
+#include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/q8_1_finite.hpp"
 #ifdef STRATA_POLY_GDN_MMA
 #include "gdn_mma.hpp"
@@ -3723,6 +3724,29 @@ void gemm_f32(void* blas, const float* w, const float* x, float* y, int n_in, in
                                 SMALL_TOK * WARP, 0, stream>>>(w, x, y, n_in, n_out, rows);
         return;
     }
+#if defined(STRATA_USE_HIP)
+    // rocBLAS ships no Tensile library for gfx1011 (Navi 12): a gfx1010/gfx1012 dat under a gfx1011
+    // name initializes, but every GEMM launch fails, so large single-group projections take the
+    // tile path instead of cublasSgemm on gfx1011. Other archs keep the BLAS path. (A compile-time
+    // __gfx1011__ guard does not reach this host-side function; match the arch name at runtime.)
+    if (groups == 1) {
+        static const bool no_rocblas_gfx1011 = [] {
+            int dev = 0;
+            cudaDeviceProp prop {};
+            if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&prop, dev) != cudaSuccess) {
+                (void) cudaGetLastError();
+                return false;
+            }
+            return strata::kernels::gfx_arch_is(prop.gcnArchName, "gfx1011");
+        }();
+        if (no_rocblas_gfx1011) {
+            cudaStream_t stream = nullptr;
+            blas_ck(cublasGetStream(h, &stream), "cublasGetStream");
+            gemm_tile<64, 128, 4, 4>(w, x, y, n_in, n_out, rows, stream);
+            return;
+        }
+    }
+#endif
     if (groups == 1) {
         blas_ck(cublasSgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, n_out, rows, n_in, &one, w, n_in, x, n_in, &zero, y, n_out),
                 "a batch's projection");
