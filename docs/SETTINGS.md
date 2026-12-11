@@ -11,7 +11,7 @@ A number or a word is set like any environment variable, for example `STRATA_KVA
 (`terminal/strata-<model>.json`), which the server passes to the engine. The Strata project's Terminal writes it there with
 `strata launch --set NAME=value`.
 
-## Switches you can turn on (401)
+## Switches you can turn on (430)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -36,6 +36,8 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_BATCH_MTP` | on / off | NVIDIA and AMD, Intel Arc | [BATCHING.md](BATCHING.md), [qwen4.md](models/qwen4.md) |
 | `STRATA_BATCH_MTP_ATTN_SLOTS` | number | NVIDIA and AMD | - |
 | `STRATA_BATCH_MTP_FUSED` | on / off | NVIDIA and AMD | - |
+| `STRATA_BATCH_MTP_MAX_SEQS` | number | NVIDIA and AMD | - |
+| `STRATA_BATCH_MTP_MIN_HIT` | number | NVIDIA and AMD | - |
 | `STRATA_BATCH_QSA_STREAM_OPT` | number | NVIDIA and AMD | - |
 | `STRATA_BATCH_SIDE_MIXER` | on / off | NVIDIA and AMD | - |
 | `STRATA_BATCH_YIELD_CHUNKS` | number | NVIDIA and AMD | [BATCHING.md](BATCHING.md) |
@@ -46,6 +48,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_CKPT_REREAD` | on / off | NVIDIA and AMD, Intel Arc | [PROMPT_CACHE_TAIL.md](PROMPT_CACHE_TAIL.md), [KVA.md](KVA.md) |
 | `STRATA_CKPT_THREADS` | on / off | NVIDIA and AMD | [BATCHING.md](BATCHING.md) |
 | `STRATA_CKPT_VRAM_SLOTS` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_COLD_LUT_CACHE` | text | NVIDIA and AMD, Intel Arc, Mac | [BACKENDS.md](BACKENDS.md) |
 | `STRATA_COLD_OVERLAP` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [release-notes-0.2.0.md](release-notes-0.2.0.md) |
 | `STRATA_COLD_TRACE` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_COPY_ENGINE` | on / off | Intel Arc | [INTEL.md](INTEL.md) |
@@ -64,6 +67,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_DISJOINT_ADAPT` | number | NVIDIA and AMD, Intel Arc | [DISJOINT_EXPERT_CACHE.md](DISJOINT_EXPERT_CACHE.md), [README.md](bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md) |
 | `STRATA_DMA_BATCH` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [BATCHED_DMA.md](BATCHED_DMA.md) |
 | `STRATA_DOWN_WS` | on / off | NVIDIA and AMD | [release-notes-0.2.7.md](release-notes-0.2.7.md), [OLDER_GPUS.md](OLDER_GPUS.md) |
+| `STRATA_DRAFT_CACHE_BOOST` | number | NVIDIA and AMD | - |
 | `STRATA_DS2_SHORTLIST` | on / off | NVIDIA and AMD | [inkling.md](models/inkling.md) |
 | `STRATA_DS_CAP` | number | NVIDIA and AMD | - |
 | `STRATA_DUMP_FIRST_LOGITS` | on / off | NVIDIA and AMD, Intel Arc | [DGX_SPARK_LINUX.md](DGX_SPARK_LINUX.md) |
@@ -185,26 +189,47 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_METAL_BELL_DIRECT` | on / off | Mac | - |
 | `STRATA_METAL_BELL_FORCE` | on / off | Mac | - |
 | `STRATA_METAL_CONTIG` | number | Mac | [MAC.md](MAC.md) |
+| `STRATA_METAL_DEDUP_256` | on / off | Mac | - |
+| `STRATA_METAL_DF2_FUSE_NEXT` | on / off | Mac | - |
+| `STRATA_METAL_DF2_MMA` | on / off | Mac | - |
+| `STRATA_METAL_DF2_ZERO_BLIT` | on / off | Mac | - |
 | `STRATA_METAL_EXP_CACHE_GB` | number | NVIDIA and AMD | - |
+| `STRATA_METAL_FAST_MATH` | text | Mac | - |
+| `STRATA_METAL_FULL_SNAPS` | on / off | Mac | - |
+| `STRATA_METAL_FUSED_EPILOGUE` | on / off | Mac | - |
+| `STRATA_METAL_GPU_EMBED` | on / off | Mac | - |
+| `STRATA_METAL_GPU_PLE` | on / off | Mac | - |
+| `STRATA_METAL_GR_FUSED` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_GYRO_TILES` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_HOST_RESERVE_MIB` | number | Mac | - |
+| `STRATA_METAL_IQ3S_K1` | on / off | Mac | [M4_QUICK_BENCH.md](M4_QUICK_BENCH.md), [MAC.md](MAC.md) |
 | `STRATA_METAL_KEEP_FREE_GB` | number | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_KEEP_HOST_WEIGHTS` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_KPROF` | number | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_LEAVE_SHARE` | number | Mac | [MAC.md](MAC.md) |
+| `STRATA_METAL_LIN_MIXED` | on / off | Mac | - |
+| `STRATA_METAL_M5_DECODE` | on / off | Mac | - |
 | `STRATA_METAL_MM_INDEXED` | on / off | Mac | - |
+| `STRATA_METAL_MOE_MPP` | on / off | Mac | - |
+| `STRATA_METAL_MPP_VERIFY` | on / off | Mac | - |
 | `STRATA_METAL_MTP_CHAIN` | on / off | Mac | [MAC.md](MAC.md) |
+| `STRATA_METAL_MTP_CHAIN_K` | number | Mac | - |
+| `STRATA_METAL_MUL_AT` | on / off | Mac | - |
+| `STRATA_METAL_PARALLEL_WAVES` | on / off | Mac | - |
+| `STRATA_METAL_PLANAR_Q8` | text | Mac | - |
 | `STRATA_METAL_POLY_GDN_TB` | number | Mac | - |
 | `STRATA_METAL_PROF` | number | Mac | - |
 | `STRATA_METAL_PROF_JSON` | text | Mac | - |
 | `STRATA_METAL_PROMPT` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_PROMPT_CHUNK` | text | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_PROMPT_EXPERTS` | on / off | Mac | [MAC.md](MAC.md) |
+| `STRATA_METAL_Q568_K1` | on / off | Mac | - |
 | `STRATA_METAL_SME_LONG` | text | Mac | - |
-| `STRATA_METAL_STAGERS` | on / off | Mac | - |
-| `STRATA_METAL_STAGE_SORT` | text | Mac | - |
+| `STRATA_METAL_STAGERS` | on / off | Mac | [MAC.md](MAC.md) |
+| `STRATA_METAL_STAGE_RING` | on / off | Mac | - |
+| `STRATA_METAL_STAGE_SORT` | text | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_STREAM` | on / off | Mac | [MAC.md](MAC.md) |
-| `STRATA_METAL_SWAP_ADAPTIVE` | on / off | NVIDIA and AMD | - |
+| `STRATA_METAL_SWAP_ADAPTIVE` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_METAL_TRACE` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_WHOLE_CHUNK` | number | Mac | - |
 | `STRATA_METAL_WIRE_ARENA` | number | Mac | [MAC.md](MAC.md) |
@@ -217,6 +242,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_MTP_KEEP` | on / off | NVIDIA and AMD | [MULTI_GPU.md](MULTI_GPU.md) |
 | `STRATA_MTP_Q8_SM60` | on / off | NVIDIA and AMD | [release-notes-0.2.7.md](release-notes-0.2.7.md) |
 | `STRATA_MTP_ROOM_MIN` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_NEON_DOT_ROWS` | on / off | NVIDIA and AMD | [M4_QUICK_BENCH.md](M4_QUICK_BENCH.md), [MAC.md](MAC.md) |
 | `STRATA_NIB_GU_PROTO` | number | NVIDIA and AMD | [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_NO_ARENA_THP` | on / off | NVIDIA and AMD, Intel Arc | [TROUBLESHOOTING.md](TROUBLESHOOTING.md), [README.md](bench-results/2026-10-12-community-gfx1103/README.md) |
 | `STRATA_NO_AVXVNNI` | on / off | CPU | [DETAILS.md](DETAILS.md) |
@@ -281,8 +307,10 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_PLE_CACHE_ROWS` | number | NVIDIA and AMD | [qwen4.md](models/qwen4.md) |
 | `STRATA_PLE_COMPACT` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_PLE_COPY_STREAM` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_PLE_DIRECT` | on / off | NVIDIA and AMD | [MAC.md](MAC.md) |
 | `STRATA_POLY_DECODE_SHARE` | number | NVIDIA and AMD | - |
 | `STRATA_POLY_DENSE_TC_MIN_N` | number | NVIDIA and AMD | - |
+| `STRATA_POLY_HYBRID_DF2` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_LM_HEAD_SM120` | on / off | NVIDIA | - |
 | `STRATA_POLY_MIXED_BATCH` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_PASS_GRAPHS` | number | NVIDIA and AMD | - |
@@ -292,14 +320,14 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_POLY_PREFILL_MIN_CHUNK` | number | NVIDIA and AMD | - |
 | `STRATA_POLY_PREFILL_SLICE_MS` | number | NVIDIA and AMD | - |
 | `STRATA_POLY_SME_MIN_ROWS` | text | Mac | - |
-| `STRATA_POLY_SME_PREFILL` | text | Mac | - |
-| `STRATA_POLY_SME_SHARE` | text | Mac | - |
+| `STRATA_POLY_SME_PREFILL` | text | Mac | [DETAILS.md](DETAILS.md) |
+| `STRATA_POLY_SME_SHARE` | text | Mac | [DETAILS.md](DETAILS.md) |
 | `STRATA_POLY_STAGE_NEXT` | text | NVIDIA and AMD | - |
-| `STRATA_POLY_STAGE_RING` | on / off | NVIDIA and AMD | [inkling.md](models/inkling.md) |
+| `STRATA_POLY_STAGE_RING` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [inkling.md](models/inkling.md) |
 | `STRATA_POLY_STREAM_STAGE` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_POOL_CORES` | on / off | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md), [release-notes-0.2.2.md](release-notes-0.2.2.md) |
 | `STRATA_POOL_STATIC` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
-| `STRATA_POOL_UNCACHED` | on / off | NVIDIA and AMD | - |
+| `STRATA_POOL_UNCACHED` | on / off | NVIDIA and AMD, Intel Arc, Mac | [BACKENDS.md](BACKENDS.md) |
 | `STRATA_PREFILL_ALWAYS_BORROW` | on / off | NVIDIA and AMD | - |
 | `STRATA_PREFILL_AUTO_MAX` | number | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md) |
 | `STRATA_PREFILL_BORROW` | on / off | NVIDIA, AMD | [STRIX_HALO.md](STRIX_HALO.md), [STRIX_HALO_WINDOWS.md](STRIX_HALO_WINDOWS.md) |
@@ -396,14 +424,14 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_SWAP_HALF` | number | NVIDIA and AMD | - |
 | `STRATA_SYCL_BMG_EXPERT_WINDOW` | on / off | Intel Arc | [INTEL.md](INTEL.md) |
 | `STRATA_SYCL_GEMM_STAGE` | on / off | Intel Arc | [INTEL.md](INTEL.md) |
-| `STRATA_TAIL_RENORM` | on / off | NVIDIA and AMD | - |
+| `STRATA_TAIL_RENORM` | on / off | NVIDIA and AMD | [BACKENDS.md](BACKENDS.md) |
 | `STRATA_TEST_BELL_SLEEP_US` | number | NVIDIA and AMD | [BATCHING.md](BATCHING.md) |
 | `STRATA_TMAC_ISA` | on / off | NVIDIA and AMD | - |
 | `STRATA_TMAC_Q2_MODE` | on / off | NVIDIA and AMD | [README.md](bench-results/2026-12-07-community-rtx-5060-laptop-cold-q2-lut/README.md) |
 | `STRATA_TOPK_MULTI` | on / off | NVIDIA and AMD | [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_TOPK_OLD` | on / off | NVIDIA and AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_TQ_ISA` | on / off | CPU | [GYRO.md](GYRO.md) |
-| `STRATA_TRACE_EVENTS` | text | NVIDIA and AMD | - |
+| `STRATA_TRACE_EVENTS` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_UMA_COHERENT` | number | AMD | - |
 | `STRATA_UMA_HEADROOM_GIB` | number | NVIDIA and AMD, Intel Arc | [INTEL_ARC.md](INTEL_ARC.md), [STRIX_HALO.md](STRIX_HALO.md), [INTEL.md](INTEL.md) |
 | `STRATA_UNBUFFERED_LOAD` | on / off | NVIDIA and AMD, Intel Arc | [TROUBLESHOOTING.md](TROUBLESHOOTING.md), [QUANTS.md](QUANTS.md), [README.md](bench-results/2026-10-03-community-r9700-windows/README.md) |
