@@ -197,9 +197,12 @@ __device__ __forceinline__ void i8m_cp_wait() {
 #define I8M_WMMA 0
 #define I8M_DOT4 1
 #elif defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1033__) || \
-                             defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__) || defined(__gfx1010__))
+                             defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__) || defined(__gfx1010__) || \
+                             defined(__gfx1011__) || defined(__gfx1012__))
 // gfx1010 (RDNA1) has no dot instructions: its __dp4a is the SDWA sequence (hip_compat/intrinsics.hpp, change 1 of
 // STRATA_AMD_COMMUNITY_TUNING), and the host takes this body for it while that switch is on (i8m_card())
+// gfx1011/gfx1012 (Navi 12/14): the host takes this body too (i8m_gfx1010()), so their pass must compile it - else the
+// launched kernel is empty and the prompt's expert products are never written; their __dp4a is the native sdot4.
 #define I8M_DOT4 1
 #else
 #define I8M_DOT4 0
