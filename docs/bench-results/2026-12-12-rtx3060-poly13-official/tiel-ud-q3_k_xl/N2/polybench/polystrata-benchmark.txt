@@ -1,0 +1,9 @@
+
+tiel-coder-35b-a3b-ud-q3_k_xl (qwen35moe, UD-Q3_K_XL, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short            200            161          0.623          327.9          109.7          0.841          0.767          11.44          18.01           59.5           27.6
+    long-2000           3126            256          2.202         1430.6          104.2          0.866          0.871          11.43          18.12           88.7           42.1
+    long-8000          10493            138           5.56         1523.6          108.9          0.912          0.853          11.47          18.56           94.6           22.9
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <job>\results-std\tiel-ud-q3_k_xl\N2\polybench\polystrata-benchmark.json

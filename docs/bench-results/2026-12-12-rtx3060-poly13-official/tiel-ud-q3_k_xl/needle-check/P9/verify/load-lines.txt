@@ -1,0 +1,4 @@
+[strata] 2026-12-12 05:51:19 engine started: <poly12>\terminal\engine-poly\strata-poly.exe --serve --model <old-poly-data>\models\tiel-UD-Q3_K_XL\Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf --max-context 32768 --expert-profile <poly12-data>\packs\tiel-ud-q3_k_xl\expert-profile.txt --conversation-cache-mib auto
+strata-poly: the experts outside VRAM stay in the mapped files: no pinned copy of them on Windows (STRATA_POLY_MIRROR=1 makes one)
+strata-poly: loaded in 6.1 s; 5941 of 10496 routed experts in VRAM (7.8 GiB), 11 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)

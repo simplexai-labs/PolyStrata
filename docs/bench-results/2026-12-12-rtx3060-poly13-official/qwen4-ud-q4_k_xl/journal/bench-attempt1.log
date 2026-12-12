@@ -1,0 +1,150 @@
+2026-12-12T03:24:04 snapshots: 6e0c08a7d5acd3940286ac19f0bba3acdbeffce5b7061d409df74f676658c032  poly12-3way-snapshot.txt | 6e0c08a7d5acd3940286ac19f0bba3acdbeffce5b7061d409df74f676658c032  poly12-profile-before-job.txt | 0a5ee0343db538771e86d7f49f20e4357d5022797467a8166eb6188e5542dcb4  poly13-expert-profile.txt | bundled profile: ca037158e1863880e6b1efe76a9c74ba1c03406dc2803198457e26d73e9dc6d2
+2026-12-12T03:24:05 O config args: --model <qwen4-models>\models\UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <job>\configs\oldshard-expert-profile.txt --conversation-cache-mib auto --vram-reserve-mib 960
+2026-12-12T03:24:05 <poly13>\terminal qwen4 UD-Q4_K_XL configs: strata-qwen4-ud-q4_k_xl.json
+2026-12-12T03:24:05 <poly12>\terminal qwen4 UD-Q4_K_XL configs: strata-qwen4-ud-q4_k_xl.json
+2026-12-12T03:24:07 == N1 (N) start; 670 MiB, 1 %, 33, 8.40 W
+2026-12-12T03:25:39 N1 loaded in 92 s
+The expression after '&' in a pipeline element produced an object that was not valid. It must 
+result in a command name, a script block, or a CommandInfo object.
+At <job>\scripts\bench13.ps1:93 char:50
++       $t=$TOOLS[$tn]; $out="$d\$($t.o)"; $argv=& $t.a $d
++                                                  ~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : BadExpression
+ 
+2026-12-12T03:25:41 N1 == strata_bench
+Start-Process : Cannot validate argument on parameter 'ArgumentList'. The argument is null or 
+empty. Provide an argument that is not null or empty, and then try the command again.
+At <job>\scripts\bench13.ps1:96 char:55
++       $proc=Start-Process -FilePath $PY -ArgumentList $argv -WorkingD ...
++                                                       ~~~~~
+    + CategoryInfo          : InvalidData: (:) [Start-Process], ParameterBindingValidationExcepti 
+   on
+    + FullyQualifiedErrorId : ParameterArgumentValidationError,Microsoft.PowerShell.Commands.Star 
+   tProcessCommand
+ 
+You cannot call a method on a null-valued expression.
+At <job>\scripts\bench13.ps1:97 char:10
++       if(-not $proc.WaitForExit(600000)){ & taskkill.exe /PID $proc.I ...
++          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : InvokeMethodOnNull
+ 
+2026-12-12T03:25:41 N1 strata_bench exit 
+2026-12-12T03:25:41 NOTE N1: strata_bench exit 
+Add-Content : Cannot find drive. A drive with the name '{"id"' does not exist.
+At <job>\scripts\bench13.ps1:18 char:28
++ ... m){ Log $m; Add-Content "$R\FAILURES-raw.txt" "$(Get-Date -Format s)  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: ({"id":String) [Add-Content], DriveNotFoundExceptio 
+   n
+    + FullyQualifiedErrorId : DriveNotFound,Microsoft.PowerShell.Commands.AddContentCommand
+ 
+The expression after '&' in a pipeline element produced an object that was not valid. It must 
+result in a command name, a script block, or a CommandInfo object.
+At <job>\scripts\bench13.ps1:93 char:50
++       $t=$TOOLS[$tn]; $out="$d\$($t.o)"; $argv=& $t.a $d
++                                                  ~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : BadExpression
+ 
+2026-12-12T03:25:41 N1 == needle
+Start-Process : Cannot validate argument on parameter 'ArgumentList'. The argument is null or 
+empty. Provide an argument that is not null or empty, and then try the command again.
+At <job>\scripts\bench13.ps1:96 char:55
++       $proc=Start-Process -FilePath $PY -ArgumentList $argv -WorkingD ...
++                                                       ~~~~~
+    + CategoryInfo          : InvalidData: (:) [Start-Process], ParameterBindingValidationExcepti 
+   on
+    + FullyQualifiedErrorId : ParameterArgumentValidationError,Microsoft.PowerShell.Commands.Star 
+   tProcessCommand
+ 
+You cannot call a method on a null-valued expression.
+At <job>\scripts\bench13.ps1:97 char:10
++       if(-not $proc.WaitForExit(600000)){ & taskkill.exe /PID $proc.I ...
++          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : InvokeMethodOnNull
+ 
+2026-12-12T03:25:41 N1 needle exit 
+2026-12-12T03:25:41 NOTE N1: needle exit 
+Add-Content : Cannot find drive. A drive with the name '{"id"' does not exist.
+At <job>\scripts\bench13.ps1:18 char:28
++ ... m){ Log $m; Add-Content "$R\FAILURES-raw.txt" "$(Get-Date -Format s)  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: ({"id":String) [Add-Content], DriveNotFoundExceptio 
+   n
+    + FullyQualifiedErrorId : DriveNotFound,Microsoft.PowerShell.Commands.AddContentCommand
+ 
+The expression after '&' in a pipeline element produced an object that was not valid. It must 
+result in a command name, a script block, or a CommandInfo object.
+At <job>\scripts\bench13.ps1:93 char:50
++       $t=$TOOLS[$tn]; $out="$d\$($t.o)"; $argv=& $t.a $d
++                                                  ~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : BadExpression
+ 
+2026-12-12T03:25:41 N1 == needle-ladder
+Start-Process : Cannot validate argument on parameter 'ArgumentList'. The argument is null or 
+empty. Provide an argument that is not null or empty, and then try the command again.
+At <job>\scripts\bench13.ps1:96 char:55
++       $proc=Start-Process -FilePath $PY -ArgumentList $argv -WorkingD ...
++                                                       ~~~~~
+    + CategoryInfo          : InvalidData: (:) [Start-Process], ParameterBindingValidationExcepti 
+   on
+    + FullyQualifiedErrorId : ParameterArgumentValidationError,Microsoft.PowerShell.Commands.Star 
+   tProcessCommand
+ 
+You cannot call a method on a null-valued expression.
+At <job>\scripts\bench13.ps1:97 char:10
++       if(-not $proc.WaitForExit(600000)){ & taskkill.exe /PID $proc.I ...
++          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : InvokeMethodOnNull
+ 
+2026-12-12T03:25:41 N1 needle-ladder exit 
+2026-12-12T03:25:41 NOTE N1: needle-ladder exit 
+Add-Content : Cannot find drive. A drive with the name '{"id"' does not exist.
+At <job>\scripts\bench13.ps1:18 char:28
++ ... m){ Log $m; Add-Content "$R\FAILURES-raw.txt" "$(Get-Date -Format s)  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: ({"id":String) [Add-Content], DriveNotFoundExceptio 
+   n
+    + FullyQualifiedErrorId : DriveNotFound,Microsoft.PowerShell.Commands.AddContentCommand
+ 
+The expression after '&' in a pipeline element produced an object that was not valid. It must 
+result in a command name, a script block, or a CommandInfo object.
+At <job>\scripts\bench13.ps1:93 char:50
++       $t=$TOOLS[$tn]; $out="$d\$($t.o)"; $argv=& $t.a $d
++                                                  ~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : BadExpression
+ 
+2026-12-12T03:25:41 N1 == polystrata-benchmark
+Start-Process : Cannot validate argument on parameter 'ArgumentList'. The argument is null or 
+empty. Provide an argument that is not null or empty, and then try the command again.
+At <job>\scripts\bench13.ps1:96 char:55
++       $proc=Start-Process -FilePath $PY -ArgumentList $argv -WorkingD ...
++                                                       ~~~~~
+    + CategoryInfo          : InvalidData: (:) [Start-Process], ParameterBindingValidationExcepti 
+   on
+    + FullyQualifiedErrorId : ParameterArgumentValidationError,Microsoft.PowerShell.Commands.Star 
+   tProcessCommand
+ 
+You cannot call a method on a null-valued expression.
+At <job>\scripts\bench13.ps1:97 char:10
++       if(-not $proc.WaitForExit(600000)){ & taskkill.exe /PID $proc.I ...
++          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : InvokeMethodOnNull
+ 
+2026-12-12T03:25:41 N1 polystrata-benchmark exit 
+2026-12-12T03:25:41 NOTE N1: polystrata-benchmark exit 
+Add-Content : Cannot find drive. A drive with the name '{"id"' does not exist.
+At <job>\scripts\bench13.ps1:18 char:28
++ ... m){ Log $m; Add-Content "$R\FAILURES-raw.txt" "$(Get-Date -Format s)  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: ({"id":String) [Add-Content], DriveNotFoundExceptio 
+   n
+    + FullyQualifiedErrorId : DriveNotFound,Microsoft.PowerShell.Commands.AddContentCommand
+ 

@@ -1,0 +1,9 @@
+
+gemma-4-26b-a4b-ud-q4_k_m (gemma4, UD-Q4_K_M, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             26            256          0.703           39.2          100.5          0.928          0.756          11.51           21.2           44.7           36.2
+    long-2000           3043            256           2.26         1404.3           93.7          0.891          0.841          11.51          20.96           92.4           41.6
+    long-8000          10651            256          5.779         1531.4           79.4          0.939          0.719          11.51          21.66           96.7           28.6
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <job>\results-std\gemma4-ud-q4_k_m\P1\polybench\polystrata-benchmark.json

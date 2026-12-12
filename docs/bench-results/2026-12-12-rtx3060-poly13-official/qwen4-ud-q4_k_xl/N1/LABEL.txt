@@ -1,0 +1,1 @@
+N1 = N = poly.13 official config (setup.py unedited; new shard 1 df7f699d)

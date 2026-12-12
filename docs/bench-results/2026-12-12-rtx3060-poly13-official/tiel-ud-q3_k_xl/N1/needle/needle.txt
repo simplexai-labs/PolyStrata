@@ -1,0 +1,4 @@
+  32k depth  10%: missed  (28,211 prompt tokens, 17 s)  answer: 'madow-copper-504'
+  32k depth  50%: FOUND  (28,211 prompt tokens, 16 s)
+  32k depth  90%: FOUND  (28,212 prompt tokens, 10 s)
+2 of 3 found

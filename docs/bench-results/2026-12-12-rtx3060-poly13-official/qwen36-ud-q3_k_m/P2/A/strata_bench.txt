@@ -1,0 +1,65 @@
+Using the PolyStrata server already running at http://127.0.0.1:8099.
+Note: the server runs 1 request(s) at a time (--batch), so 2 clients will partly wait their turn.
+Running the suite (about 3-10 minutes) ...
+warming up (not measured) ...
+  calibrated: about 1.08 tokens per word
+chat: 3 short questions x 3 runs, up to 100 new tokens
+  run 1 q1: decode 114.2 tok/s, first token 0.294 s, 100 tokens
+  run 1 q2: decode 97.2 tok/s, first token 0.41 s, 100 tokens
+  run 1 q3: decode 103.0 tok/s, first token 0.439 s, 100 tokens
+  run 2 q1: decode 140.1 tok/s, first token 0.391 s, 100 tokens
+  run 2 q2: decode 113.9 tok/s, first token 0.264 s, 100 tokens
+  run 2 q3: decode 119.4 tok/s, first token 0.285 s, 100 tokens
+  run 3 q1: decode 146.6 tok/s, first token 0.301 s, 100 tokens
+  run 3 q2: decode 106.0 tok/s, first token 0.256 s, 100 tokens
+  run 3 q3: decode 122.0 tok/s, first token 0.269 s, 100 tokens
+4K prompt: 3 fresh prompts of about 4096 tokens, 24 new tokens
+  run 1: 4019 tokens, prompt 1786.8 tok/s (0 reused), first token 2.266 s
+  run 2: 4019 tokens, prompt 1796.0 tok/s (0 reused), first token 2.275 s
+  run 3: 4019 tokens, prompt 1795.7 tok/s (0 reused), first token 2.275 s
+16K prompt: 3 fresh prompts of about 16384 tokens, 24 new tokens
+  run 1: 16058 tokens, prompt 2064.8 tok/s (0 reused), first token 7.8 s
+  run 2: 16058 tokens, prompt 2060.2 tok/s (0 reused), first token 7.862 s
+  run 3: 16058 tokens, prompt 2065.3 tok/s (0 reused), first token 7.796 s
+agent: a session of 6 turns with four tools, x 3 runs (corpus: repo_docs)
+  run 1 turn 0: prompt 609, reused 0, read 609, first token 0.935 s
+  run 1 turn 1: prompt 4124, reused 602, read 3522, first token 2.546 s
+  run 1 turn 2: prompt 5764, reused 4117, read 1647, first token 1.51 s
+  run 1 turn 3: prompt 9113, reused 5757, read 3356, first token 2.622 s
+  run 1 turn 4: prompt 11952, reused 9106, read 2846, first token 2.276 s
+  run 1 turn 5: prompt 14940, reused 11945, read 2995, first token 2.581 s
+  run 2 turn 0: prompt 609, reused 0, read 609, first token 0.857 s
+  run 2 turn 1: prompt 4131, reused 602, read 3529, first token 2.554 s
+  run 2 turn 2: prompt 5769, reused 4124, read 1645, first token 1.482 s
+  run 2 turn 3: prompt 9120, reused 5762, read 3358, first token 2.626 s
+  run 2 turn 4: prompt 11961, reused 9113, read 2848, first token 2.283 s
+  run 2 turn 5: prompt 14953, reused 11954, read 2999, first token 2.588 s
+  run 3 turn 0: prompt 609, reused 0, read 609, first token 0.861 s
+  run 3 turn 1: prompt 4128, reused 602, read 3526, first token 2.54 s
+  run 3 turn 2: prompt 5768, reused 4121, read 1647, first token 1.473 s
+  run 3 turn 3: prompt 9119, reused 5761, read 3358, first token 2.627 s
+  run 3 turn 4: prompt 11956, reused 9112, read 2844, first token 2.27 s
+  run 3 turn 5: prompt 14950, reused 11949, read 3001, first token 2.588 s
+concurrency: 2 requests at once x 3 rounds, 128 new tokens each
+  round 1: 256 tokens in 3.2 s = 80.1 tok/s total
+  round 2: 256 tokens in 3.0 s = 86.4 tok/s total
+  round 3: 256 tokens in 2.9 s = 87.3 tok/s total
+32K prompt: skipped (the context is 32768 tokens)
+
+Results (median, range over the runs):
+  chat decode tok/s                    114.20   (97.20 - 146.60, n=9)
+  chat first token (s)                   0.29   (0.26 - 0.44, n=9)
+  4K prompt tok/s                     1795.70   (1786.80 - 1796.00, n=3)
+  4K first token (s)                     2.27   (2.27 - 2.27, n=3)
+  16K prompt tok/s                    2064.80   (2060.20 - 2065.30, n=3)
+  16K first token (s)                    7.80   (7.80 - 7.86, n=3)
+  agent cache hit %                     68.70   (68.69 - 68.70, n=3)
+  agent re-read tokens/session         245.00   (235.00 - 248.00, n=3)
+  agent turn first token (s)             2.55   (1.47 - 2.63, n=15)
+  agent decode tok/s                   100.80   (86.20 - 120.70, n=15)
+  2 clients total tok/s                 86.42   (80.15 - 87.31, n=3)
+  (0 failed request(s), 1 skipped test(s): see the report)
+
+Report: <job>\results-std\qwen36-ud-q3_k_m\P2\A\2026-12-12-community-rtx-3060-qwen3-6-35b-a3b-ud-q3-k-m\README.md
+Share it: open a pull request that adds the folder <job>\results-std\qwen36-ud-q3_k_m\P2\A\2026-12-12-community-rtx-3060-qwen3-6-35b-a3b-ud-q3-k-m (see docs/COMMUNITY_BENCHMARKS.md), or paste README.md into a GitHub issue. Home folders, user and host names and IP addresses are already replaced; read it once before you share it.
+For results other people can compare with, run the standard benchmark: strata bench run (docs/BENCHMARK_PROTOCOL.md).

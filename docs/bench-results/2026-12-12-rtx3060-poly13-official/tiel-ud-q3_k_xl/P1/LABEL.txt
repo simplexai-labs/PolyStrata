@@ -1,0 +1,1 @@
+tiel-ud-q3_k_xl P1 = poly.12 official (setup.py --yes, --vision no), same conditions

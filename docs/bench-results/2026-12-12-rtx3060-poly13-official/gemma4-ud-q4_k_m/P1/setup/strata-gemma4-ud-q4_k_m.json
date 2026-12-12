@@ -1,0 +1,39 @@
+{
+ "exe": "<poly12>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<old-poly-data>\\models\\gemma4-UD-Q4_K_M\\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly12-data>\\packs\\gemma4-ud-q4_k_m\\expert-profile.txt",
+  "--draft-model",
+  "<old-poly-data>\\models\\gemma4-UD-Q4_K_M\\mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "--conversation-cache-mib",
+  "auto"
+ ],
+ "cwd": "<poly12>\\terminal",
+ "tokenizer": "<poly12-data>\\packs\\gemma4-ud-q4_k_m\\tokenizer",
+ "model_name": "gemma-4-26b-a4b-ud-q4_k_m",
+ "display_name": "Gemma 4 26B-A4B UD-Q4_K_M",
+ "log": "<poly12>\\terminal\\strata-gemma4-ud-q4_k_m.log",
+ "lib_dirs": [
+  "<poly12>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<old-poly-data>\\models\\gemma4-UD-Q4_K_M\\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly12-data>\\packs\\gemma4-ud-q4_k_m\\expert-profile.txt",
+  "--draft-model",
+  "<old-poly-data>\\models\\gemma4-UD-Q4_K_M\\mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "--conversation-cache-mib",
+  "auto"
+ ]
+}

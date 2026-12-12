@@ -1,0 +1,513 @@
+gemma mtp sidecar sha256 (poly.13 pin 6326fb9f...): 6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b
+poly.13 linked gemma-4-26B-A4B-it-UD-Q4_K_M.gguf 16947541728
+poly.13 linked mtp-gemma-4-26B-A4B-it-Q8_0.gguf 461766816
+===== poly.13 setup.py --family gemma4 --model UD-Q4_K_M --vision no --yes --no-start  2026-12-12T04:56:56.2881379-06:00
+PolyStrata - Gemma 4 26B-A4B on a normal PC (a GPU + system RAM + CPU)
+  Models you already have in <old-poly-data> stay there; new downloads go to <poly13-data>.
+
+=== Step 1: checking your PC ===
+  [ok] GPU: NVIDIA GeForce RTX 3060, 12.0 GB VRAM, compute capability 8.6, driver 591.59
+  [ok] RAM: 64 GB
+  [ok] CPU: Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz (AVX2)
+  [ok] PCIe: 3.0 x16 (the card supports 4.0, the board 3.0)
+
+=== Step 2: your choices ===
+  [ok] model: Gemma 4 26B-A4B
+  [ok] images: off
+
+  UD-Q4_K_M: 4- and 5-bit experts (Unsloth Dynamic); the same draft model; download 17 GB. The file is read in place: about 7 of
+  its 14 GB of experts fit this card, the rest stay in RAM (the OS file cache).
+  [!]  On 12 GB about 50% of Gemma 4 26B-A4B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q4_K_M
+
+  Context length = how much text the model can see at once (your chat, files, tool output).
+  Longer takes VRAM from the expert cache:
+  1) 8K tokens
+  2) 32K tokens   (recommended; 8 GB card: 52-58 tokens/s after a full prompt)
+  3) 64K tokens   (0.9 GB more VRAM; 8 GB card: 42-46 tokens/s after a full prompt)
+  4) 128K tokens   (2.8 GB more VRAM; 8 GB card: 28-30 tokens/s after a full prompt)
+  [ok] context: 32768 tokens
+
+  Conversation cache: a coding agent sends several conversations in turn (the main one, its subagents,
+  short side requests). With the cache, one that makes room for another is kept in RAM and comes back
+  without being read again. It takes what it holds, up to 8 GB of RAM, and
+  less when little RAM is left free once the model is loaded.
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] model file found in <old-poly-data>\models\gemma4-UD-Q4_K_M
+
+=== Step 3: Python packages ===
+  [ok] numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil already installed
+
+=== Step 4: the strata-poly engine ===
+  [ok] strata-poly already downloaded for this PC
+  [ok] engine: <poly13>\terminal\engine-poly\strata-poly.exe
+
+=== Step 5: downloading Gemma 4 26B-A4B UD-Q4_K_M ===
+  [ok] model file present
+
+=== Step 6: preparing the model for PolyStrata ===
+  > <poly13>\terminal\.venv\Scripts\python.exe <poly13>\terminal\tools\strata_tokenizer.py --gguf <old-poly-data>\models\gemma4-UD-Q4_K_M\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf --out <poly13-data>\packs\gemma4-ud-q4_k_m
+tokenizer/: vocab 262144, merges 514906, pre gemma4, specials {'tokenizer.ggml.bos_token_id': 2, 'tokenizer.ggml.eos_token_id': 106, 'tokenizer.ggml.unknown_token_id': 3, 'tokenizer.ggml.padding_token_id': 0, 'tokenizer.ggml.mask_token_id': 4}
+  [ok] draft model: <old-poly-data>\models\gemma4-UD-Q4_K_M\mtp-gemma-4-26B-A4B-it-Q8_0.gguf
+  [ok] model prepared: <poly13-data>\packs\gemma4-ud-q4_k_m
+
+=== Step 7: writing the start script ===
+  Several requests at once (opt-in, --parallel N): on this card most experts run on the CPU and do each request's own, so requests at once gain less: on an 8 GB laptop three chats at once wrote about a third faster than one after the other (docs/BATCHING.md).
+  [ok] start script: run-gemma4-ud-q4_k_m.bat
+
+All set.
+  API (OpenAI):     http://127.0.0.1:8099/v1   (any API key; model name: anything)
+  API (Anthropic):  http://127.0.0.1:8099/v1/messages
+  Next time:        just run START-HERE.bat (or run-gemma4-ud-q4_k_m.bat) - it starts right away
+setup exit 0
+poly.13 linked Qwen3.6-35B-A3B-UD-Q3_K_M.gguf 17104402720
+===== poly.13 setup.py --family qwen36 --model UD-Q3_K_M --vision no --yes --no-start  2026-12-12T04:57:03.8448443-06:00
+PolyStrata - Qwen3.6-35B-A3B on a normal PC (a GPU + system RAM + CPU)
+  Models you already have in <old-poly-data> stay there; new downloads go to <poly13-data>.
+
+=== Step 1: checking your PC ===
+  [ok] GPU: NVIDIA GeForce RTX 3060, 12.0 GB VRAM, compute capability 8.6, driver 591.59
+  [ok] RAM: 64 GB
+  [ok] CPU: Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz (AVX2)
+  [ok] PCIe: 3.0 x16 (the card supports 4.0, the board 3.0)
+
+=== Step 2: your choices ===
+  [ok] model: Qwen3.6-35B-A3B
+  [ok] images: off
+
+  UD-Q3_K_M: 3-bit experts (Unsloth Dynamic), its draft block in the file; download 17 GB. The file is read in place: about 8 of
+  its 15 GB of experts fit this card, the rest stay in RAM (the OS file cache).
+  [!]  On 12 GB about 53% of Qwen3.6-35B-A3B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q3_K_M
+
+  Context length = how much text the model can see at once (your chat, files, tool output).
+  Longer takes VRAM from the expert cache:
+  1) 8K tokens
+  2) 32K tokens   (recommended; 8 GB card: 52-58 tokens/s after a full prompt)
+  3) 64K tokens   (0.9 GB more VRAM; 8 GB card: 42-46 tokens/s after a full prompt)
+  4) 128K tokens   (2.6 GB more VRAM; 8 GB card: 28-30 tokens/s after a full prompt)
+  [ok] context: 32768 tokens
+
+  Conversation cache: a coding agent sends several conversations in turn (the main one, its subagents,
+  short side requests). With the cache, one that makes room for another is kept in RAM and comes back
+  without being read again. It takes what it holds, up to 8 GB of RAM, and
+  less when little RAM is left free once the model is loaded.
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] model file found in <old-poly-data>\models\qwen36-UD-Q3_K_M
+
+=== Step 3: Python packages ===
+  [ok] numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil already installed
+
+=== Step 4: the strata-poly engine ===
+  [ok] strata-poly already downloaded for this PC
+  [ok] engine: <poly13>\terminal\engine-poly\strata-poly.exe
+
+=== Step 5: downloading Qwen3.6-35B-A3B UD-Q3_K_M ===
+  [ok] model file present
+
+=== Step 6: preparing the model for PolyStrata ===
+  > <poly13>\terminal\.venv\Scripts\python.exe <poly13>\terminal\tools\strata_tokenizer.py --gguf <old-poly-data>\models\qwen36-UD-Q3_K_M\Qwen3.6-35B-A3B-UD-Q3_K_M.gguf --out <poly13-data>\packs\qwen36-ud-q3_k_m
+tokenizer/: vocab 248320, merges 247587, pre qwen35, specials {'tokenizer.ggml.eos_token_id': 248046, 'tokenizer.ggml.padding_token_id': 248055, 'tokenizer.ggml.bos_token_id': 248044}
+  [ok] model prepared: <poly13-data>\packs\qwen36-ud-q3_k_m
+
+=== Step 7: writing the start script ===
+  Several requests at once (opt-in, --parallel N): on this card most experts run on the CPU and do each request's own, so requests at once gain less: on an 8 GB laptop three chats at once wrote about a third faster than one after the other (docs/BATCHING.md).
+  [ok] start script: run-qwen36-ud-q3_k_m.bat
+
+All set.
+  API (OpenAI):     http://127.0.0.1:8099/v1   (any API key; model name: anything)
+  API (Anthropic):  http://127.0.0.1:8099/v1/messages
+  Next time:        just run START-HERE.bat (or run-qwen36-ud-q3_k_m.bat) - it starts right away
+setup exit 0
+poly.13 linked Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf 17234935648
+===== poly.13 setup.py --family tiel --model UD-Q3_K_XL --vision no --yes --no-start  2026-12-12T04:57:09.3858957-06:00
+PolyStrata - Tiel Coder 35B-A3B on a normal PC (a GPU + system RAM + CPU)
+  Models you already have in <old-poly-data> stay there; new downloads go to <poly13-data>.
+
+=== Step 1: checking your PC ===
+  [ok] GPU: NVIDIA GeForce RTX 3060, 12.0 GB VRAM, compute capability 8.6, driver 591.59
+  [ok] RAM: 64 GB
+  [ok] CPU: Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz (AVX2)
+  [ok] PCIe: 3.0 x16 (the card supports 4.0, the board 3.0)
+
+=== Step 2: your choices ===
+  [ok] model: Tiel Coder 35B-A3B
+  [ok] images: off
+
+  UD-Q3_K_XL: 3-bit i-quant experts, 4-bit where they write; its draft block in the file; download 17 GB. The file is read in place: about 8 of
+  its 15 GB of experts fit this card, the rest stay in RAM (the OS file cache).
+  [!]  On 12 GB about 54% of Tiel Coder 35B-A3B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q3_K_XL
+
+  Context length = how much text the model can see at once (your chat, files, tool output).
+  Longer takes VRAM from the expert cache:
+  1) 8K tokens
+  2) 32K tokens   (recommended; 8 GB card: 52-58 tokens/s after a full prompt)
+  3) 64K tokens   (0.9 GB more VRAM; 8 GB card: 42-46 tokens/s after a full prompt)
+  4) 128K tokens   (2.6 GB more VRAM; 8 GB card: 28-30 tokens/s after a full prompt)
+  [ok] context: 32768 tokens
+
+  Conversation cache: a coding agent sends several conversations in turn (the main one, its subagents,
+  short side requests). With the cache, one that makes room for another is kept in RAM and comes back
+  without being read again. It takes what it holds, up to 8 GB of RAM, and
+  less when little RAM is left free once the model is loaded.
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] model file found in <old-poly-data>\models\tiel-UD-Q3_K_XL
+
+=== Step 3: Python packages ===
+  [ok] numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil already installed
+
+=== Step 4: the strata-poly engine ===
+  [ok] strata-poly already downloaded for this PC
+  [ok] engine: <poly13>\terminal\engine-poly\strata-poly.exe
+
+=== Step 5: downloading Tiel Coder 35B-A3B UD-Q3_K_XL ===
+  [ok] model file present
+
+=== Step 6: preparing the model for PolyStrata ===
+  > <poly13>\terminal\.venv\Scripts\python.exe <poly13>\terminal\tools\strata_tokenizer.py --gguf <old-poly-data>\models\tiel-UD-Q3_K_XL\Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf --out <poly13-data>\packs\tiel-ud-q3_k_xl
+tokenizer/: vocab 248320, merges 247587, pre qwen35, specials {'tokenizer.ggml.eos_token_id': 248046, 'tokenizer.ggml.padding_token_id': 248044, 'tokenizer.ggml.bos_token_id': 248044}
+  [ok] model prepared: <poly13-data>\packs\tiel-ud-q3_k_xl
+
+=== Step 7: writing the start script ===
+  Several requests at once (opt-in, --parallel N): on this card most experts run on the CPU and do each request's own, so requests at once gain less: on an 8 GB laptop three chats at once wrote about a third faster than one after the other (docs/BATCHING.md).
+  [ok] start script: run-tiel-ud-q3_k_xl.bat
+
+All set.
+  API (OpenAI):     http://127.0.0.1:8099/v1   (any API key; model name: anything)
+  API (Anthropic):  http://127.0.0.1:8099/v1/messages
+  Next time:        just run START-HERE.bat (or run-tiel-ud-q3_k_xl.bat) - it starts right away
+setup exit 0
+--- poly.13 strata-gemma4-ud-q4_k_m.json
+{
+ "exe": "<poly13>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<old-poly-data>\\models\\gemma4-UD-Q4_K_M\\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\gemma4-ud-q4_k_m\\expert-profile.txt",
+  "--draft-model",
+  "<old-poly-data>\\models\\gemma4-UD-Q4_K_M\\mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "--conversation-cache-mib",
+  "auto"
+ ],
+ "cwd": "<poly13>\\terminal",
+ "tokenizer": "<poly13-data>\\packs\\gemma4-ud-q4_k_m\\tokenizer",
+ "model_name": "gemma-4-26b-a4b-ud-q4_k_m",
+ "display_name": "Gemma 4 26B-A4B UD-Q4_K_M",
+ "log": "<poly13>\\terminal\\strata-gemma4-ud-q4_k_m.log",
+ "lib_dirs": [
+  "<poly13>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<old-poly-data>\\models\\gemma4-UD-Q4_K_M\\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\gemma4-ud-q4_k_m\\expert-profile.txt",
+  "--draft-model",
+  "<old-poly-data>\\models\\gemma4-UD-Q4_K_M\\mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "--conversation-cache-mib",
+  "auto"
+ ]
+}
+--- poly.13 strata-qwen36-ud-q3_k_m.json
+{
+ "exe": "<poly13>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<old-poly-data>\\models\\qwen36-UD-Q3_K_M\\Qwen3.6-35B-A3B-UD-Q3_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\qwen36-ud-q3_k_m\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--tail-skip",
+  "6"
+ ],
+ "cwd": "<poly13>\\terminal",
+ "tokenizer": "<poly13-data>\\packs\\qwen36-ud-q3_k_m\\tokenizer",
+ "model_name": "qwen3.6-35b-a3b-ud-q3_k_m",
+ "display_name": "Qwen3.6-35B-A3B UD-Q3_K_M",
+ "log": "<poly13>\\terminal\\strata-qwen36-ud-q3_k_m.log",
+ "lib_dirs": [
+  "<poly13>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<old-poly-data>\\models\\qwen36-UD-Q3_K_M\\Qwen3.6-35B-A3B-UD-Q3_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\qwen36-ud-q3_k_m\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--tail-skip",
+  "6"
+ ]
+}
+--- poly.13 strata-qwen4-ud-q4_k_xl.json
+{
+ "exe": "<poly13>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<poly13-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--vram-reserve-mib",
+  "960"
+ ],
+ "cwd": "<poly13>\\terminal",
+ "tokenizer": "<poly13-data>\\packs\\qwen4-ud-q4_k_xl\\tokenizer",
+ "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
+ "display_name": "Qwen4-35B-A3B UD-Q4_K_XL",
+ "arch": "qwen4exp",
+ "log": "<poly13>\\terminal\\strata-qwen4-ud-q4_k_xl.log",
+ "lib_dirs": [
+  "<poly13>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<poly13-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--vram-reserve-mib",
+  "960"
+ ]
+}
+--- poly.13 strata-tiel-ud-q3_k_xl.json
+{
+ "exe": "<poly13>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<old-poly-data>\\models\\tiel-UD-Q3_K_XL\\Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\tiel-ud-q3_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ],
+ "cwd": "<poly13>\\terminal",
+ "tokenizer": "<poly13-data>\\packs\\tiel-ud-q3_k_xl\\tokenizer",
+ "model_name": "tiel-coder-35b-a3b-ud-q3_k_xl",
+ "display_name": "Tiel Coder 35B-A3B UD-Q3_K_XL",
+ "log": "<poly13>\\terminal\\strata-tiel-ud-q3_k_xl.log",
+ "lib_dirs": [
+  "<poly13>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<old-poly-data>\\models\\tiel-UD-Q3_K_XL\\Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\tiel-ud-q3_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ]
+}
+--- poly.13 opt-in flag check (must be none):
+none
+poly.12 linked Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf 17234935648
+===== poly.12 setup.py --family tiel --model UD-Q3_K_XL --vision no --yes --no-start  2026-12-12T04:57:14.9532406-06:00
+PolyStrata - Tiel Coder 35B-A3B on a normal PC (a GPU + system RAM + CPU)
+  Models you already have in <old-poly-data> stay there; new downloads go to <poly12-data>.
+
+=== Step 1: checking your PC ===
+  [ok] GPU: NVIDIA GeForce RTX 3060, 12.0 GB VRAM, compute capability 8.6, driver 591.59
+  [ok] RAM: 64 GB
+  [ok] CPU: Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz (AVX2)
+  [ok] PCIe: 3.0 x16 (the card supports 4.0, the board 3.0)
+
+=== Step 2: your choices ===
+  [ok] model: Tiel Coder 35B-A3B
+  [ok] images: off
+
+  UD-Q3_K_XL: 3-bit i-quant experts, 4-bit where they write; its draft block in the file; download 17 GB. The file is read in place: about 8 of
+  its 15 GB of experts fit this card, the rest stay in RAM (the OS file cache).
+  [!]  On 12 GB about 54% of Tiel Coder 35B-A3B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q3_K_XL
+
+  Context length = how much text the model can see at once (your chat, files, tool output).
+  Longer takes VRAM from the expert cache:
+  1) 8K tokens
+  2) 32K tokens   (recommended; 8 GB card: 52-58 tokens/s after a full prompt)
+  3) 64K tokens   (0.9 GB more VRAM; 8 GB card: 42-46 tokens/s after a full prompt)
+  4) 128K tokens   (2.6 GB more VRAM; 8 GB card: 28-30 tokens/s after a full prompt)
+  [ok] context: 32768 tokens
+
+  Conversation cache: a coding agent sends several conversations in turn (the main one, its subagents,
+  short side requests). With the cache, one that makes room for another is kept in RAM and comes back
+  without being read again. It takes what it holds, up to 8 GB of RAM, and
+  less when little RAM is left free once the model is loaded.
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] model file found in <old-poly-data>\models\tiel-UD-Q3_K_XL
+
+=== Step 3: Python packages ===
+  [ok] numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil already installed
+
+=== Step 4: the strata-poly engine ===
+  [ok] strata-poly already downloaded for this PC
+  [ok] engine: <poly12>\terminal\engine-poly\strata-poly.exe
+
+=== Step 5: downloading Tiel Coder 35B-A3B UD-Q3_K_XL ===
+  [ok] model file present
+
+=== Step 6: preparing the model for PolyStrata ===
+  > <poly12>\terminal\.venv\Scripts\python.exe <poly12>\terminal\tools\strata_tokenizer.py --gguf <old-poly-data>\models\tiel-UD-Q3_K_XL\Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf --out <poly12-data>\packs\tiel-ud-q3_k_xl
+tokenizer/: vocab 248320, merges 247587, pre qwen35, specials {'tokenizer.ggml.eos_token_id': 248046, 'tokenizer.ggml.padding_token_id': 248044, 'tokenizer.ggml.bos_token_id': 248044}
+  [ok] model prepared: <poly12-data>\packs\tiel-ud-q3_k_xl
+
+=== Step 7: writing the start script ===
+  Several requests at once (opt-in, --parallel N): on this card most experts run on the CPU and do each request's own, so requests at once gain less: on an 8 GB laptop three chats at once wrote about a third faster than one after the other (docs/BATCHING.md).
+  [ok] start script: run-tiel-ud-q3_k_xl.bat
+
+All set.
+  API (OpenAI):     http://127.0.0.1:8099/v1   (any API key; model name: anything)
+  API (Anthropic):  http://127.0.0.1:8099/v1/messages
+  Next time:        just run START-HERE.bat (or run-tiel-ud-q3_k_xl.bat) - it starts right away
+setup exit 0
+--- poly.12 strata-qwen4-35b-a3b-gsq-rco-iq2_s.json
+{
+ "exe": "<poly12>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<inference>\\qwen4-gsq-rco-20261207\\IQ2_S\\Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+  "--max-context",
+  "131072",
+  "--expert-profile",
+  "<inference>\\qwen4-gsq-rco-20261207\\IQ2_S\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ],
+ "cwd": "<poly12>\\terminal",
+ "tokenizer": "<poly12-data>\\packs\\qwen4-ud-q4_k_xl\\tokenizer",
+ "model_name": "qwen4-35b-a3b-gsq-rco-iq2_s",
+ "display_name": "Qwen4-35B-A3B GSQ-RCO IQ2_S (IQ4_NL n-gram table, UNOFFICIAL)",
+ "arch": "qwen4exp",
+ "log": "<inference>\\qwen4-gsq-rco-20261207\\IQ2_S\\engine.log",
+ "lib_dirs": [
+  "<poly12>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "reasoning_effort": "none",
+ "reasoning_budget_tokens": 512,
+ "args_written": [
+  "--model",
+  "<poly12-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly12-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ]
+}
+--- poly.12 strata-qwen4-ud-q4_k_xl.json
+{
+ "exe": "<poly12>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<poly12-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly12-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ],
+ "cwd": "<poly12>\\terminal",
+ "tokenizer": "<poly12-data>\\packs\\qwen4-ud-q4_k_xl\\tokenizer",
+ "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
+ "display_name": "Qwen4-35B-A3B UD-Q4_K_XL",
+ "arch": "qwen4exp",
+ "log": "<poly12>\\terminal\\strata-qwen4-ud-q4_k_xl.log",
+ "lib_dirs": [
+  "<poly12>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<poly12-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly12-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ]
+}
+--- poly.12 strata-tiel-ud-q3_k_xl.json
+{
+ "exe": "<poly12>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<old-poly-data>\\models\\tiel-UD-Q3_K_XL\\Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly12-data>\\packs\\tiel-ud-q3_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ],
+ "cwd": "<poly12>\\terminal",
+ "tokenizer": "<poly12-data>\\packs\\tiel-ud-q3_k_xl\\tokenizer",
+ "model_name": "tiel-coder-35b-a3b-ud-q3_k_xl",
+ "display_name": "Tiel Coder 35B-A3B UD-Q3_K_XL",
+ "log": "<poly12>\\terminal\\strata-tiel-ud-q3_k_xl.log",
+ "lib_dirs": [
+  "<poly12>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<old-poly-data>\\models\\tiel-UD-Q3_K_XL\\Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly12-data>\\packs\\tiel-ud-q3_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ]
+}
+--- poly.12 opt-in flag check (must be none):
+none
+old folder untouched check: 

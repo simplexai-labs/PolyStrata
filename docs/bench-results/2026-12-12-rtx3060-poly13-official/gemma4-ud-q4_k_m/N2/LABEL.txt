@@ -1,0 +1,1 @@
+gemma4-ud-q4_k_m N2 = poly.13 official (setup.py --yes, --vision no)

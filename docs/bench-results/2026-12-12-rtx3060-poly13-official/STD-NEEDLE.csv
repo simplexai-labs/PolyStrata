@@ -1,0 +1,6 @@
+model,load,version,purpose,needle 32k x3 depths,ladder 8k/16k/32k x3 depths
+gemma4-ud-q4_k_m,N1,poly.13,official,3/3,9/9
+qwen36-ud-q3_k_m,N1,poly.13,official,3/3,9/9
+tiel-ud-q3_k_xl,N1,poly.13,official,2/3,9/9
+tiel-ud-q3_k_xl,P9,poly.12,supplementary check after N1 missed one,3/3,9/9
+tiel-ud-q3_k_xl,N9,poly.13,supplementary check after N1 missed one,3/3,9/9

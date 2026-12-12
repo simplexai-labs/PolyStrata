@@ -1,0 +1,4 @@
+6e0c08a7d5acd3940286ac19f0bba3acdbeffce5b7061d409df74f676658c032  poly12-3way-snapshot.txt
+6e0c08a7d5acd3940286ac19f0bba3acdbeffce5b7061d409df74f676658c032  poly12-profile-before-job.txt
+0a5ee0343db538771e86d7f49f20e4357d5022797467a8166eb6188e5542dcb4  poly13-expert-profile.txt
+setup seed terminal\data\profiles\qwen4exp-40x256.prof: 0a5ee0343db538771e86d7f49f20e4357d5022797467a8166eb6188e5542dcb4; engine-poly\profiles copy: ca037158e1863880e6b1efe76a9c74ba1c03406dc2803198457e26d73e9dc6d2

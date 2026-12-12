@@ -1,0 +1,1 @@
+qwen36-ud-q3_k_m N1 = poly.13 official (setup.py --yes, --vision no)

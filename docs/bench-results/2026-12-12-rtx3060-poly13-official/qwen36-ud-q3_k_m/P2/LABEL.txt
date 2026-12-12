@@ -1,0 +1,1 @@
+qwen36-ud-q3_k_m P2 = poly.12 official (setup.py --yes, --vision no), same conditions

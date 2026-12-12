@@ -1,0 +1,106 @@
+2026-12-12T04:59:07 == gemma4-ud-q4_k_m N1 start; 394 MiB, 0 %, 33, 8.59 W
+2026-12-12T05:00:19 gemma4-ud-q4_k_m N1 loaded in 72 s
+2026-12-12T05:00:20 gemma4-ud-q4_k_m N1 == strata_bench (try 1)
+2026-12-12T05:02:25 gemma4-ud-q4_k_m N1 strata_bench exit 0
+2026-12-12T05:02:25 gemma4-ud-q4_k_m N1 == needle (try 1)
+2026-12-12T05:03:24 gemma4-ud-q4_k_m N1 needle exit 0
+2026-12-12T05:03:24 gemma4-ud-q4_k_m N1 == needle-ladder (try 1)
+2026-12-12T05:04:51 gemma4-ud-q4_k_m N1 needle-ladder exit 0
+2026-12-12T05:04:51 gemma4-ud-q4_k_m N1 == polystrata-benchmark (try 1)
+2026-12-12T05:05:14 gemma4-ud-q4_k_m N1 polystrata-benchmark exit 0
+2026-12-12T05:05:50 gemma4-ud-q4_k_m N1 done; 394 MiB, 0 %, 49, 9.25 W
+2026-12-12T05:05:53 == gemma4-ud-q4_k_m P1 start; 394 MiB, 0 %, 49, 9.33 W
+2026-12-12T05:06:03 gemma4-ud-q4_k_m P1 loaded in 10 s
+2026-12-12T05:06:22 gemma4-ud-q4_k_m P1 == strata_bench (try 1)
+2026-12-12T05:08:27 gemma4-ud-q4_k_m P1 strata_bench exit 0
+2026-12-12T05:08:27 gemma4-ud-q4_k_m P1 == polystrata-benchmark (try 1)
+2026-12-12T05:08:50 gemma4-ud-q4_k_m P1 polystrata-benchmark exit 0
+2026-12-12T05:09:26 gemma4-ud-q4_k_m P1 done; 394 MiB, 1 %, 49, 9.09 W
+2026-12-12T05:09:31 == gemma4-ud-q4_k_m N2 start; 394 MiB, 0 %, 49, 9.13 W
+2026-12-12T05:10:07 gemma4-ud-q4_k_m N2 loaded in 36 s
+2026-12-12T05:10:08 gemma4-ud-q4_k_m N2 == strata_bench (try 1)
+2026-12-12T05:12:11 gemma4-ud-q4_k_m N2 strata_bench exit 0
+2026-12-12T05:12:11 gemma4-ud-q4_k_m N2 == polystrata-benchmark (try 1)
+2026-12-12T05:12:33 gemma4-ud-q4_k_m N2 polystrata-benchmark exit 0
+2026-12-12T05:13:09 gemma4-ud-q4_k_m N2 done; 394 MiB, 0 %, 48, 9.21 W
+2026-12-12T05:13:14 == qwen36-ud-q3_k_m N1 start; 394 MiB, 0 %, 48, 9.20 W
+2026-12-12T05:14:54 qwen36-ud-q3_k_m N1 loaded in 100 s
+2026-12-12T05:14:55 qwen36-ud-q3_k_m N1 == strata_bench (try 1)
+2026-12-12T05:16:36 qwen36-ud-q3_k_m N1 strata_bench exit 0
+2026-12-12T05:16:36 qwen36-ud-q3_k_m N1 == needle (try 1)
+2026-12-12T05:17:18 qwen36-ud-q3_k_m N1 needle exit 0
+2026-12-12T05:17:18 qwen36-ud-q3_k_m N1 == needle-ladder (try 1)
+2026-12-12T05:18:32 qwen36-ud-q3_k_m N1 needle-ladder exit 0
+2026-12-12T05:18:32 qwen36-ud-q3_k_m N1 == polystrata-benchmark (try 1)
+2026-12-12T05:18:51 qwen36-ud-q3_k_m N1 polystrata-benchmark exit 0
+2026-12-12T05:19:27 qwen36-ud-q3_k_m N1 done; 391 MiB, 0 %, 48, 9.03 W
+2026-12-12T05:19:29 == qwen36-ud-q3_k_m P1 start; 391 MiB, 1 %, 48, 9.12 W
+2026-12-12T05:19:38 qwen36-ud-q3_k_m P1 loaded in 9 s
+2026-12-12T05:19:55 qwen36-ud-q3_k_m P1 == strata_bench (try 1)
+2026-12-12T05:21:37 qwen36-ud-q3_k_m P1 strata_bench exit 0
+2026-12-12T05:21:37 qwen36-ud-q3_k_m P1 == polystrata-benchmark (try 1)
+2026-12-12T05:21:57 qwen36-ud-q3_k_m P1 polystrata-benchmark exit 0
+2026-12-12T05:22:33 qwen36-ud-q3_k_m P1 done; 391 MiB, 0 %, 48, 9.06 W
+2026-12-12T05:22:38 == qwen36-ud-q3_k_m N2 start; 391 MiB, 0 %, 48, 9.05 W
+2026-12-12T05:23:15 qwen36-ud-q3_k_m N2 loaded in 37 s
+2026-12-12T05:23:16 qwen36-ud-q3_k_m N2 == strata_bench (try 1)
+2026-12-12T05:24:56 qwen36-ud-q3_k_m N2 strata_bench exit 0
+2026-12-12T05:24:56 qwen36-ud-q3_k_m N2 == polystrata-benchmark (try 1)
+2026-12-12T05:25:14 qwen36-ud-q3_k_m N2 polystrata-benchmark exit 0
+2026-12-12T05:25:50 qwen36-ud-q3_k_m N2 done; 391 MiB, 1 %, 48, 9.22 W
+2026-12-12T05:25:50 qwen36-ud-q3_k_m: >5% on agent -> two more pairs P2 N3 P3 N4
+2026-12-12T05:25:55 == qwen36-ud-q3_k_m P2 start; 391 MiB, 1 %, 48, 9.36 W
+2026-12-12T05:26:03 qwen36-ud-q3_k_m P2 loaded in 8 s
+2026-12-12T05:26:04 qwen36-ud-q3_k_m P2 == strata_bench (try 1)
+2026-12-12T05:27:46 qwen36-ud-q3_k_m P2 strata_bench exit 0
+2026-12-12T05:27:46 qwen36-ud-q3_k_m P2 == polystrata-benchmark (try 1)
+2026-12-12T05:28:06 qwen36-ud-q3_k_m P2 polystrata-benchmark exit 0
+2026-12-12T05:28:42 qwen36-ud-q3_k_m P2 done; 391 MiB, 0 %, 48, 9.06 W
+2026-12-12T05:28:44 == qwen36-ud-q3_k_m N3 start; 391 MiB, 1 %, 48, 9.07 W
+2026-12-12T05:29:22 qwen36-ud-q3_k_m N3 loaded in 37 s
+2026-12-12T05:29:22 qwen36-ud-q3_k_m N3 == strata_bench (try 1)
+2026-12-12T05:31:02 qwen36-ud-q3_k_m N3 strata_bench exit 0
+2026-12-12T05:31:02 qwen36-ud-q3_k_m N3 == polystrata-benchmark (try 1)
+2026-12-12T05:31:20 qwen36-ud-q3_k_m N3 polystrata-benchmark exit 0
+2026-12-12T05:31:57 qwen36-ud-q3_k_m N3 done; 391 MiB, 0 %, 48, 9.05 W
+2026-12-12T05:31:59 == qwen36-ud-q3_k_m P3 start; 391 MiB, 0 %, 48, 9.08 W
+2026-12-12T05:32:07 qwen36-ud-q3_k_m P3 loaded in 8 s
+2026-12-12T05:32:08 qwen36-ud-q3_k_m P3 == strata_bench (try 1)
+2026-12-12T05:33:50 qwen36-ud-q3_k_m P3 strata_bench exit 0
+2026-12-12T05:33:50 qwen36-ud-q3_k_m P3 == polystrata-benchmark (try 1)
+2026-12-12T05:34:10 qwen36-ud-q3_k_m P3 polystrata-benchmark exit 0
+2026-12-12T05:34:47 qwen36-ud-q3_k_m P3 done; 391 MiB, 0 %, 48, 9.02 W
+2026-12-12T05:34:49 == qwen36-ud-q3_k_m N4 start; 391 MiB, 0 %, 48, 9.01 W
+2026-12-12T05:35:26 qwen36-ud-q3_k_m N4 loaded in 37 s
+2026-12-12T05:35:27 qwen36-ud-q3_k_m N4 == strata_bench (try 1)
+2026-12-12T05:37:07 qwen36-ud-q3_k_m N4 strata_bench exit 0
+2026-12-12T05:37:07 qwen36-ud-q3_k_m N4 == polystrata-benchmark (try 1)
+2026-12-12T05:37:25 qwen36-ud-q3_k_m N4 polystrata-benchmark exit 0
+2026-12-12T05:38:02 qwen36-ud-q3_k_m N4 done; 391 MiB, 0 %, 48, 9.03 W
+2026-12-12T05:38:06 == tiel-ud-q3_k_xl N1 start; 391 MiB, 0 %, 49, 9.09 W
+2026-12-12T05:39:39 tiel-ud-q3_k_xl N1 loaded in 93 s
+2026-12-12T05:39:40 tiel-ud-q3_k_xl N1 == strata_bench (try 1)
+2026-12-12T05:41:30 tiel-ud-q3_k_xl N1 strata_bench exit 0
+2026-12-12T05:41:30 tiel-ud-q3_k_xl N1 == needle (try 1)
+2026-12-12T05:42:14 tiel-ud-q3_k_xl N1 needle exit 1
+2026-12-12T05:42:14 NOTE tiel-ud-q3_k_xl N1: needle exit 1
+2026-12-12T05:42:14 tiel-ud-q3_k_xl N1 == needle-ladder (try 1)
+2026-12-12T05:43:25 tiel-ud-q3_k_xl N1 needle-ladder exit 0
+2026-12-12T05:43:25 tiel-ud-q3_k_xl N1 == polystrata-benchmark (try 1)
+2026-12-12T05:43:45 tiel-ud-q3_k_xl N1 polystrata-benchmark exit 0
+2026-12-12T05:44:21 tiel-ud-q3_k_xl N1 done; 352 MiB, 0 %, 49, 9.10 W
+2026-12-12T05:44:24 == tiel-ud-q3_k_xl P1 start; 352 MiB, 0 %, 49, 9.07 W
+2026-12-12T05:44:33 tiel-ud-q3_k_xl P1 loaded in 9 s
+2026-12-12T05:44:49 tiel-ud-q3_k_xl P1 == strata_bench (try 1)
+2026-12-12T05:46:42 tiel-ud-q3_k_xl P1 strata_bench exit 0
+2026-12-12T05:46:42 tiel-ud-q3_k_xl P1 == polystrata-benchmark (try 1)
+2026-12-12T05:47:02 tiel-ud-q3_k_xl P1 polystrata-benchmark exit 0
+2026-12-12T05:47:38 tiel-ud-q3_k_xl P1 done; 352 MiB, 0 %, 48, 9.09 W
+2026-12-12T05:47:43 == tiel-ud-q3_k_xl N2 start; 352 MiB, 0 %, 48, 9.06 W
+2026-12-12T05:48:20 tiel-ud-q3_k_xl N2 loaded in 37 s
+2026-12-12T05:48:21 tiel-ud-q3_k_xl N2 == strata_bench (try 1)
+2026-12-12T05:50:09 tiel-ud-q3_k_xl N2 strata_bench exit 0
+2026-12-12T05:50:09 tiel-ud-q3_k_xl N2 == polystrata-benchmark (try 1)
+2026-12-12T05:50:27 tiel-ud-q3_k_xl N2 polystrata-benchmark exit 0
+2026-12-12T05:51:04 tiel-ud-q3_k_xl N2 done; 352 MiB, 0 %, 48, 9.06 W
+2026-12-12T05:51:04 352 MiB, 0 %, 48, 9.06 W; all done stopall=0

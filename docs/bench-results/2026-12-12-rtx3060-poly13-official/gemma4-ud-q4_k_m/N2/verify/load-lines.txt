@@ -1,0 +1,5 @@
+[strata] 2026-12-12 05:09:33 engine started: <poly13>\terminal\engine-poly\strata-poly.exe --serve --model <old-poly-data>\models\gemma4-UD-Q4_K_M\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf --max-context 32768 --expert-profile <poly13-data>\packs\gemma4-ud-q4_k_m\expert-profile.txt --draft-model <old-poly-data>\models\gemma4-UD-Q4_K_M\mtp-gemma-4-26B-A4B-it-Q8_0.gguf --conversation-cache-mib auto
+strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 463 MiB
+strata-poly: the 2109 experts outside VRAM in 7.6 GiB of pinned memory in 25.8 s (direct I/O cache-less, direct=0.0 MiB, bounce=7513.5 MiB)
+strata-poly: loaded in 32.2 s; 1952 of 3840 routed experts in VRAM (6.8 GiB), 11 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)

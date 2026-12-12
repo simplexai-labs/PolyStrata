@@ -1,0 +1,62 @@
+asset sha256 26c322c8958769037affd01118d29b6fa863b24c9336314413d55409aae5be41
+engine-vs-asset: 4 files identical, 0 differ/missing: 
+installed engine-poly files:
+  967fc8034f171005541db3f7ddd73234101076bbe7714c92bfb5084922687176  190  BUILD.json
+  a2b9d6e0f57736b33df4a718faaf63d03158c5f062cfc12c92ffe9bc6c3f5ff2  263903232  strata-poly.exe
+  8bbf4cde936e8b04d51fad0e2db1d065e3dc56c22cac14da09e4a07eb631af97  5222400  strata-vision.exe
+BUILD.json: { "source": "release", "version": "0.1.66", "archs": [ 75, 80, 86, 89, 120 ], "cuda": "13.0", "src": "71eddb27e6111acd", "vision": "gpu", "vision_src": "ff10911c24d92e04" }
+cuda lib: cublas64_13.dll 51776624
+cuda lib: cublasLt64_13.dll 478140016
+cuda lib: cudart64_13.dll 470640
+cuda lib: nvblas64_13.dll 220192
+== <poly13>\terminal\engine-poly\strata-poly.exe
+  ok   cublas64_13.dll  <- <poly13>\terminal\.venv\Lib\site-packages\nvidia\cu13\bin\x86_64
+  ok   KERNEL32.dll  <- C:\WINDOWS\System32
+== <poly13>\terminal\engine-poly\strata-vision.exe
+  ok   cublas64_13.dll  <- <poly13>\terminal\.venv\Lib\site-packages\nvidia\cu13\bin\x86_64
+  ok   KERNEL32.dll  <- C:\WINDOWS\System32
+missing=0
+--- strata-poly.exe --help (PATH + CUDA lib dir):
+usage: strata-poly --model FILE.gguf (--serve | --tokens ID,ID,... [--max-new N])
+  --shard PATH           further GGUF file of the model, repeatable: a renamed or
+                         metadata-stripped split the loader cannot derive from the
+                         split metadata (each named file is opened as a shard)
+  --max-context N        tokens the attention caches hold (default 8192)
+  --threads N            CPU threads for the experts that are not in VRAM (default: 70% of the usable
+                         CPUs; all of them in a container with a CPU quota)
+  --vram-reserve-mib N   VRAM left free beside the expert cache, 256 at least (default: a
+                         thirty-second of the card, 256 to 768, or a sixteenth, 512 to 1024,
+                         when the PC's free RAM is within 4 GiB of the model's files, and then
+                         kept whole; else half of it after the first request)
+  --vram-pool            claim the card's VRAM once at load (what is free but for the reserve above,
+                         which is then the margin left outside), keep it for the whole run and move
+                         it between the expert cache and the attention caches as the context grows
+                         and shrinks, in 2 MiB pieces; nothing is given back to the card (needs VMM)
+  --vram-physical        opt-in: size the expert cache (and --vram-pool) and the runtime pressure
+                         guard from the card's physical free VRAM (NVML on Windows NVIDIA) rather
+                         than the Windows DXGI budget, which keeps about 1 GB of an 8 GB card unused
+                         (also STRATA_VRAM_PHYSICAL=1; --vram-pool-physical is the same); only for a
+                         GPU that drives no display (default off)
+  --layer-split S        the model's layers across the CUDA devices this process sees, in their
+                         order: S is auto (by each card's free VRAM) or the first layer of each
+                         later card, as 20 or 20,30 (default: the first card alone)
+  --expert-gpu N         Inkling 2: CUDA device N holds the routed experts the first card has no room
+                         for, as many as fit, and computes them for an answer's tokens; the CPU
+                         takes the rest (default: none)
+  --expert-gpu-reserve-mib N  VRAM that device keeps free beside them (default 512)
+  --expert-profile FILE  expert use counts: read to choose the cached experts, written back on
+                         exit and by --serve after an answer, every 10 s at most
+  --no-gpu-experts       keep every routed expert on the CPU
+  --any-node             on a PC with several NUMA nodes, let the CPU threads run on any of them
+                         (default: on the node whose memory holds most of the experts)
+  --pin-workers MODE     Linux: keep each CPU thread on one CPU.  auto: one thread a performance
+                         core but the first, then the efficiency cores; or a list such as 2,4,6-9
+                         (default off: the system places them; also STRATA_POLY_PIN_WORKERS)
+  --window N             the most tokens that go through the model at once while an answer is
+                         written: the one that is known and guesses at the ones after it, which
+                         count when they turn out right (1 = no guesses; default 8, of which
+                         the block guesses 3, and 4 for GLM 5.3 Flash)
+  --lookup N             guess what followed an earlier repeat of the last N or more tokens
+--help exit -1
+strata-vision
+strata-vision --version exit 0

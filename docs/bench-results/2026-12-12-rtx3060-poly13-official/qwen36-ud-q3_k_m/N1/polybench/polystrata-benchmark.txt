@@ -1,0 +1,9 @@
+
+qwen3.6-35b-a3b-ud-q3_k_m (qwen35moe, UD-Q3_K_M, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             21            256          0.476           45.3          112.6           0.89          0.853          11.25          18.74           59.4           40.4
+    long-2000           2947            256          1.958         1510.9          115.3          0.889          0.838          11.34          18.57           89.0           41.8
+    long-8000          10314            256          5.101         1653.0          121.7          0.953          0.824           11.5          18.62           93.6           27.4
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <job>\results-std\qwen36-ud-q3_k_m\N1\polybench\polystrata-benchmark.json

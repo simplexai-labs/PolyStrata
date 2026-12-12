@@ -1,0 +1,6 @@
+chat N-median 116.7 P1 114.6 diff 1.8%
+p4k N-median 1729.8 P1 1793.2 diff -3.5%
+p16k N-median 2124.75 P1 2062.4 diff 3%
+agent N-median 107.9 P1 102.5 diff 5.3%
+cl2 N-median 87.36 P1 83.43 diff 4.7%
+repeat: yes (agent)

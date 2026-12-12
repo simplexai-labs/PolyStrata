@@ -1,0 +1,10 @@
+No failures recorded by the runner (attempt 2).
+
+Notes (no effect on the results):
+- Attempt 1 (03:24-03:26 CST) loaded N1 and then every tool failed to start: a script bug (PowerShell variable names are case-insensitive;
+  $tools/$TOOLS, $r/$R and $d/$D collided). It was stopped by its own PID; nothing was measured. Its folder is kept on the PC as results-attempt1 and
+  its log is journal/bench-attempt1.log. N1's card-check answer in attempt 1 updated the live poly.13 expert profile; attempt 2 restored every load
+  from the snapshot taken before attempt 1 (snapshots-SHA256.txt), so no load started from a changed profile.
+- The 32K strata_bench prompt is skipped by the tool at a 32768 context (as in the poly.11/poly.12 runs).
+- needle 32K and the ladder ran on N1 and O1 only; polystrata.py benchmark did not run on O (it would load the terminal folder's official config).
+- Desktop VRAM before N1 was 653 MiB (Windows shell + NVIDIA overlay right after the apps were closed); it settled at 355 MiB from P1 on.

@@ -1,0 +1,39 @@
+{
+ "exe": "<poly13>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<old-poly-data>\\models\\qwen36-UD-Q3_K_M\\Qwen3.6-35B-A3B-UD-Q3_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\qwen36-ud-q3_k_m\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--tail-skip",
+  "6"
+ ],
+ "cwd": "<poly13>\\terminal",
+ "tokenizer": "<poly13-data>\\packs\\qwen36-ud-q3_k_m\\tokenizer",
+ "model_name": "qwen3.6-35b-a3b-ud-q3_k_m",
+ "display_name": "Qwen3.6-35B-A3B UD-Q3_K_M",
+ "log": "<poly13>\\terminal\\strata-qwen36-ud-q3_k_m.log",
+ "lib_dirs": [
+  "<poly13>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<old-poly-data>\\models\\qwen36-UD-Q3_K_M\\Qwen3.6-35B-A3B-UD-Q3_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly13-data>\\packs\\qwen36-ud-q3_k_m\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--tail-skip",
+  "6"
+ ]
+}

@@ -1,0 +1,1 @@
+v2 of the <host> poly.13 export. qwen4-ud-q4_k_xl/ is the audited v1 export (poly13-cuda-rtx3060-qwen4-20261212, .tgz sha256 3188dac9c508672b272c11c74362e117da875dfda21bca97287396596c0fa53a) copied byte for byte; its own SHA256SUMS is kept as qwen4-ud-q4_k_xl/SHA256SUMS-v1. New in v2: gemma4-ud-q4_k_m/, qwen36-ud-q3_k_m/, tiel-ud-q3_k_xl/ and the STD-* files at the top.

@@ -1,0 +1,29 @@
+O1 (O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07)): 3647 of 10496 routed experts in VRAM (7235 MiB); reserve 960 MiB; 1003 MiB free after load; load 125 s.
+Before load: 404 MiB, 0 %, 49, 9.13 W | cooled 0 s | apps open: [Malwarebytes] | MemAvail 55793 MiB | idle 03:34:15 18432
+
+Engine log lines about placement, reserve and the VRAM pressure guard (first 25):
+[strata] 2026-12-12 03:34:17 engine started: <poly13>\terminal\engine-poly\strata-poly.exe --serve --max-context 32768 --conversation-cache-mib auto --vram-reserve-mib 960 --model <qwen4-models>\models\UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --expert-profile <job>\configs\oldshard-expert-profile.txt --conversation-cache-min-free-mib 8192
+strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 1040 MiB
+strata-poly: loaded in 122.4 s; 3647 of 10496 routed experts in VRAM (7.1 GiB), 11 CPU threads
+strata-poly: conversation cache sized from the free RAM: 6656 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: conversation cache: parked 1027 tokens in 12.6 ms; parked=1 bytes=161336848 evictions=0
+strata-poly: conversation cache: parked 4019 tokens in 38.0 ms; parked=2 bytes=473136680 evictions=0
+strata-poly: conversation cache: parked 4019 tokens in 27.8 ms; parked=3 bytes=784936512 evictions=0
+strata-poly: conversation cache: parked 4019 tokens in 28.3 ms; parked=4 bytes=1096736344 evictions=0
+strata-poly: conversation cache: parked 16057 tokens in 125.4 ms; parked=4 bytes=1784814200 evictions=1
+strata-poly: conversation cache: parked 16057 tokens in 148.0 ms; parked=4 bytes=2322429072 evictions=2
+strata-poly: conversation cache: parked 16057 tokens in 144.1 ms; parked=4 bytes=2860043944 evictions=3
+strata-poly: the attention caches gave back 0.28 GiB that this request and the one before do not reach; the expert cache 3355 -> 3355 experts
+strata-poly: the expert cache 3355 -> 3482 experts (6.67 GiB) for the VRAM free now, 1179 MiB left
+strata-poly: the expert cache 3355 -> 3394 experts (6.50 GiB) for the VRAM free now, 1181 MiB left
+strata-poly: conversation cache: parked 14935 tokens in 99.1 ms; parked=4 bytes=3366063296 evictions=4
+strata-poly: the attention caches gave back 0.17 GiB that this request and the one before do not reach; the expert cache 3394 -> 3394 experts
+strata-poly: the expert cache 3394 -> 3485 experts (6.68 GiB) for the VRAM free now, 1179 MiB left
+strata-poly: the expert cache 3355 -> 3395 experts (6.50 GiB) for the VRAM free now, 1179 MiB left
+strata-poly: conversation cache: parked 14917 tokens in 97.6 ms; parked=4 bytes=3333960896 evictions=5
+strata-poly: the attention caches gave back 0.17 GiB that this request and the one before do not reach; the expert cache 3395 -> 3395 experts
+strata-poly: the expert cache 3395 -> 3485 experts (6.68 GiB) for the VRAM free now, 1179 MiB left
+strata-poly: conversation cache: parked 14919 tokens in 108.4 ms; parked=4 bytes=3301914816 evictions=6
+strata-poly: the expert cache 3355 -> 3395 experts (6.50 GiB) for the VRAM free now, 1179 MiB left
+strata-poly: the attention caches gave back 0.26 GiB that this request and the one before do not reach; the expert cache 3395 -> 3395 experts
+strata-poly: the expert cache 3395 -> 3527 experts (6.76 GiB) for the VRAM free now, 1179 MiB left

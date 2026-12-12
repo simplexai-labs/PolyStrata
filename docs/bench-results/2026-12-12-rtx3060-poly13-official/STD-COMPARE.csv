@@ -1,0 +1,76 @@
+model,tool,case,metric,unit,poly.13 median,poly.13 range,poly.13 loads,poly.12 median,poly.12 range,poly.12 loads,poly.13 vs poly.12
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,chat,decode median,tok/s,81.65,81.5-81.8,2,83.5,83.5-83.5,1,-2.2%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,chat,first token median,s,0.3,0.3-0.31,2,0.35,0.35-0.35,1,-12.9%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,prompt-4k,prompt,tok/s,1477.2,1443.6-1510.8,2,1544.9,1544.9-1544.9,1,-4.4%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,prompt-4k,first token,s,2.82,2.78-2.86,2,2.73,2.73-2.73,1,+3.3%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,prompt-16k,prompt,tok/s,1690.2,1689.1-1691.3,2,1698.2,1698.2-1698.2,1,-0.5%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,prompt-16k,first token,s,9.89,9.86-9.92,2,9.74,9.74-9.74,1,+1.5%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,agent,decode,tok/s,77.2,76.4-78,2,75.8,75.8-75.8,1,+1.8%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,agent,conversation cache hit,%,68.03,68.03-68.03,2,68.03,68.03-68.03,1,+0.0%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,agent,turn first token,s,2.77,2.7-2.84,2,2.73,2.73-2.73,1,+1.5%
+gemma4-ud-q4_k_m,strata_bench --clients 2 --long,2 clients,total decode,tok/s,64.65,64.36-64.93,2,62.37,62.37-62.37,1,+3.6%
+gemma4-ud-q4_k_m,polystrata.py benchmark,short,decode,tok/s,94.45,88.8-100.1,2,100.5,100.5-100.5,1,-6.0%
+gemma4-ud-q4_k_m,polystrata.py benchmark,short,TTFT,s,0.56,0.52-0.6,2,0.7,0.7-0.7,1,-20.6%
+gemma4-ud-q4_k_m,polystrata.py benchmark,long-2000,prefill,tok/s,1390.1,1386-1394.2,2,1404.3,1404.3-1404.3,1,-1.0%
+gemma4-ud-q4_k_m,polystrata.py benchmark,long-2000,decode,tok/s,80.55,73.8-87.3,2,93.7,93.7-93.7,1,-14.0%
+gemma4-ud-q4_k_m,polystrata.py benchmark,long-8000,prefill,tok/s,1538.25,1538.2-1538.3,2,1531.4,1531.4-1531.4,1,+0.4%
+gemma4-ud-q4_k_m,polystrata.py benchmark,long-8000,decode,tok/s,75.65,70.9-80.4,2,79.4,79.4-79.4,1,-4.7%
+gemma4-ud-q4_k_m,run,load,model load,s,54,36-72,2,10,10-10,1,+440.0%
+gemma4-ud-q4_k_m,run,whole run,peak VRAM,MiB,11619,11619-11619,2,11619,11619-11619,1,+0.0%
+gemma4-ud-q4_k_m,run,whole run,min MemAvailable,GB,42.15,42.1-42.2,2,41.7,41.7-41.7,1,+1.1%
+gemma4-ud-q4_k_m,run,whole run,max GPU temperature,C,69,68-70,2,68,68-68,1,+1.5%
+gemma4-ud-q4_k_m,load,benchmark load,experts in VRAM,of 3840,1952,1952-1952,2,1913,1913-1913,1,+2.0%
+gemma4-ud-q4_k_m,load,benchmark load,VRAM reserve,MiB,383,383-383,2,383,383-383,1,+0.0%
+gemma4-ud-q4_k_m,load,benchmark load,VRAM free after load,MiB,434,434-434,2,354,354-354,1,+22.6%
+gemma4-ud-q4_k_m,load,before load,VRAM used (desktop),MiB,394,394-394,2,394,394-394,1,+0.0%
+gemma4-ud-q4_k_m,load,before load,GPU temperature,C,41,33-49,2,49,49-49,1,-16.3%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,chat,decode median,tok/s,116.7,114.5-118.3,4,114.6,114.2-119.1,3,+1.8%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,chat,first token median,s,0.27,0.27-0.27,4,0.29,0.29-0.29,3,-6.9%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,prompt-4k,prompt,tok/s,1788.9,1683.1-1801.3,4,1793.7,1793.2-1795.7,3,-0.3%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,prompt-4k,first token,s,2.26,2.25-2.4,4,2.27,2.27-2.28,3,-0.2%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,prompt-16k,prompt,tok/s,2132.4,2121.7-2145.5,4,2064.1,2062.4-2064.8,3,+3.3%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,prompt-16k,first token,s,7.58,7.53-7.65,4,7.81,7.8-7.81,3,-3.0%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,agent,decode,tok/s,106.65,104.8-110.4,4,102.5,100.8-103.1,3,+4.0%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,agent,conversation cache hit,%,68.69,68.69-68.7,4,68.7,68.7-68.7,3,-0.0%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,agent,turn first token,s,2.45,2.41-2.53,4,2.55,2.54-2.56,3,-4.1%
+qwen36-ud-q3_k_m,strata_bench --clients 2 --long,2 clients,total decode,tok/s,87.7,85.75-88.98,4,86.12,83.43-86.42,3,+1.8%
+qwen36-ud-q3_k_m,polystrata.py benchmark,short,decode,tok/s,121.95,112.6-125.3,4,121.3,120-122.1,3,+0.5%
+qwen36-ud-q3_k_m,polystrata.py benchmark,short,TTFT,s,0.41,0.38-0.48,4,0.42,0.37-0.42,3,-3.6%
+qwen36-ud-q3_k_m,polystrata.py benchmark,long-2000,prefill,tok/s,1467.1,1465.7-1510.9,4,1459.1,1457.8-1459.1,3,+0.5%
+qwen36-ud-q3_k_m,polystrata.py benchmark,long-2000,decode,tok/s,118.65,115.3-121.7,4,114.3,112.9-115.4,3,+3.8%
+qwen36-ud-q3_k_m,polystrata.py benchmark,long-8000,prefill,tok/s,1655.55,1650.5-1661.2,4,1627.7,1616.6-1628.9,3,+1.7%
+qwen36-ud-q3_k_m,polystrata.py benchmark,long-8000,decode,tok/s,121.15,119.8-122.6,4,121.4,117-122,3,-0.2%
+qwen36-ud-q3_k_m,run,load,model load,s,37,37-100,4,8,8-9,3,+362.5%
+qwen36-ud-q3_k_m,run,whole run,peak VRAM,MiB,11617,11616-11621,4,11612,11612-11612,3,+0.0%
+qwen36-ud-q3_k_m,run,whole run,min MemAvailable,GB,45.4,45.1-45.5,4,45.5,45.3-45.5,3,-0.2%
+qwen36-ud-q3_k_m,run,whole run,max GPU temperature,C,66,66-67,4,67,67-67,3,-1.5%
+qwen36-ud-q3_k_m,load,benchmark load,experts in VRAM,of 10496,6141,6141-6141,4,5940,5940-5940,3,+3.4%
+qwen36-ud-q3_k_m,load,benchmark load,VRAM reserve,MiB,383,383-383,4,383,383-383,3,+0.0%
+qwen36-ud-q3_k_m,load,benchmark load,VRAM free after load,MiB,434,434-434,4,354,354-354,3,+22.6%
+qwen36-ud-q3_k_m,load,before load,VRAM used (desktop),MiB,391,391-394,4,391,391-391,3,+0.0%
+qwen36-ud-q3_k_m,load,before load,GPU temperature,C,48,48-48,4,48,48-48,3,+0.0%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,chat,decode median,tok/s,99.8,98.1-101.5,2,96.6,96.6-96.6,1,+3.3%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,chat,first token median,s,0.43,0.43-0.43,2,0.51,0.51-0.51,1,-15.7%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,prompt-4k,prompt,tok/s,1730.45,1716-1744.9,2,1736,1736-1736,1,-0.3%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,prompt-4k,first token,s,2.34,2.31-2.37,2,2.35,2.35-2.35,1,-0.4%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,prompt-16k,prompt,tok/s,2069.55,2068.9-2070.2,2,2009.9,2009.9-2009.9,1,+3.0%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,prompt-16k,first token,s,7.83,7.8-7.86,2,8.03,8.03-8.03,1,-2.5%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,agent,decode,tok/s,93.6,93.6-93.6,2,95.8,95.8-95.8,1,-2.3%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,agent,conversation cache hit,%,69.96,69.96-69.96,2,69.95,69.95-69.95,1,+0.0%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,agent,turn first token,s,2.37,2.36-2.38,2,2.43,2.43-2.43,1,-2.5%
+tiel-ud-q3_k_xl,strata_bench --clients 2 --long,2 clients,total decode,tok/s,70.47,69.84-71.09,2,67.43,67.43-67.43,1,+4.5%
+tiel-ud-q3_k_xl,polystrata.py benchmark,short,decode,tok/s,99.8,89.9-109.7,2,98.2,98.2-98.2,1,+1.6%
+tiel-ud-q3_k_xl,polystrata.py benchmark,short,TTFT,s,0.69,0.62-0.75,2,0.66,0.66-0.66,1,+3.9%
+tiel-ud-q3_k_xl,polystrata.py benchmark,long-2000,prefill,tok/s,1287.8,1145-1430.6,2,1397.8,1397.8-1397.8,1,-7.9%
+tiel-ud-q3_k_xl,polystrata.py benchmark,long-2000,decode,tok/s,97.15,90.1-104.2,2,101.5,101.5-101.5,1,-4.3%
+tiel-ud-q3_k_xl,polystrata.py benchmark,long-8000,prefill,tok/s,1438.75,1353.9-1523.6,2,1620.4,1620.4-1620.4,1,-11.2%
+tiel-ud-q3_k_xl,polystrata.py benchmark,long-8000,decode,tok/s,103.5,98.1-108.9,2,106.4,106.4-106.4,1,-2.7%
+tiel-ud-q3_k_xl,run,load,model load,s,65,37-93,2,9,9-9,1,+622.2%
+tiel-ud-q3_k_xl,run,whole run,peak VRAM,MiB,11598.5,11579-11618,2,11627,11627-11627,1,-0.2%
+tiel-ud-q3_k_xl,run,whole run,min MemAvailable,GB,45.35,44.9-45.8,2,45.2,45.2-45.2,1,+0.3%
+tiel-ud-q3_k_xl,run,whole run,max GPU temperature,C,67.5,67-68,2,67,67-67,1,+0.7%
+tiel-ud-q3_k_xl,load,benchmark load,experts in VRAM,of 10496,6141,6141-6141,2,5941,5941-5941,1,+3.4%
+tiel-ud-q3_k_xl,load,benchmark load,VRAM reserve,MiB,383,383-383,2,383,383-383,1,+0.0%
+tiel-ud-q3_k_xl,load,benchmark load,VRAM free after load,MiB,433,432-434,2,354,354-354,1,+22.3%
+tiel-ud-q3_k_xl,load,before load,VRAM used (desktop),MiB,371.5,352-391,2,352,352-352,1,+5.5%
+tiel-ud-q3_k_xl,load,before load,GPU temperature,C,48,48-48,2,49,49-49,1,-2.0%

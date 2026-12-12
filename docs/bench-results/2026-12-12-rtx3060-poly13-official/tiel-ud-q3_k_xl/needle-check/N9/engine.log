@@ -1,0 +1,45 @@
+[strata] 2026-12-12 05:53:58 engine started: <poly13>\terminal\engine-poly\strata-poly.exe --serve --model <old-poly-data>\models\tiel-UD-Q3_K_XL\Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf --max-context 32768 --expert-profile <poly13-data>\packs\tiel-ud-q3_k_xl\expert-profile.txt --conversation-cache-mib auto
+strata-poly: STRATA_POLY_TRIM_STACK: cuobjdump absent at build time; keeping GPU stack limit 1024 B/thread
+strata-poly: STRATA_GDN_MMA: prefill through chunked GDN MMA; decode and snapshots unchanged
+strata-poly: STRATA_FATTN: prompt attention through llama.cpp's flash-attention kernel (STRATA_FATTN=0 turns it off)
+strata-poly: STRATA_FDEC: decode attention through the tensor-core decode kernel
+strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 463 MiB
+strata-poly: STRATA_POLY_TRIM_STACK: PCIe H2D probe 12.1 GB/s -> expert swaps 16 (base 64)
+strata-poly: the 4945 experts outside VRAM in 6.6 GiB of pinned memory in 29.3 s (direct I/O cache-less, direct=0.0 MiB, bounce=6621.0 MiB)
+strata-poly: loaded in 35.6 s; 6141 of 10496 routed experts in VRAM (8.0 GiB), 11 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 32768); an engine that waits for one uses no CPU
+strata serve: prompt 197 tokens = 0 reused + 197 read in 736 ms (267.7 tok/s), 2 generated in 22 ms (89.4 tok/s)
+strata serve: prompt 28211 tokens = 0 reused + 28211 read in 13544 ms (2082.9 tok/s), 9 generated in 112 ms (80.4 tok/s), drafts accepted 6 of 6
+strata-poly: conversation cache: parked 28210 tokens in 137.3 ms; parked=1 bytes=1030746112 evictions=0
+strata serve: prompt 28211 tokens = 0 reused + 28211 read in 14160 ms (1992.2 tok/s), 9 generated in 98 ms (91.8 tok/s), drafts accepted 6 of 6
+strata-poly: conversation cache: parked 28210 tokens in 139.0 ms; parked=2 bytes=2061492224 evictions=0
+strata serve: prompt 28212 tokens = 12288 reused + 15924 read in 9088 ms (1752.3 tok/s), 10 generated in 125 ms (79.8 tok/s), drafts accepted 6 of 9
+strata-poly: conversation cache: parked 28211 tokens in 78.6 ms; parked=3 bytes=2683693056 evictions=0
+strata serve: prompt 7492 tokens = 0 reused + 7492 read in 4134 ms (1812.5 tok/s), 9 generated in 74 ms (122.4 tok/s), drafts accepted 6 of 6
+strata-poly: conversation cache: parked 7491 tokens in 37.5 ms; parked=4 bytes=3181809664 evictions=0
+strata-poly: the attention caches gave back 0.43 GiB that this request and the one before do not reach; the expert cache 5698 -> 5698 experts
+strata serve: prompt 7492 tokens = 0 reused + 7492 read in 5587 ms (1340.9 tok/s), 9 generated in 72 ms (125.5 tok/s), drafts accepted 6 of 6
+strata-poly: conversation cache: parked 7491 tokens in 39.3 ms; parked=4 bytes=2649180160 evictions=1
+strata serve: prompt 7493 tokens = 2048 reused + 5445 read in 4207 ms (1294.1 tok/s), 10 generated in 105 ms (95.6 tok/s), drafts accepted 6 of 7
+strata-poly: the expert cache 5698 -> 6019 experts (7.84 GiB) for the VRAM free now, 366 MiB left
+strata-poly: conversation cache: parked 7492 tokens in 28.3 ms; parked=4 bytes=2771822592 evictions=2
+strata serve: prompt 14545 tokens = 0 reused + 14545 read in 9109 ms (1596.7 tok/s), 10 generated in 114 ms (87.7 tok/s), drafts accepted 6 of 8
+strata-poly: conversation cache: parked 14544 tokens in 71.3 ms; parked=5 bytes=3494701056 evictions=2
+strata-poly: conversation cache: restored 6144 tokens in 118.1 ms; parked=4 bytes=3108571136 evictions=2
+strata-poly: conversation cache: parked 7492 tokens in 0.0 ms; parked=4 bytes=2105241600 evictions=3
+strata serve: prompt 14543 tokens = 6144 reused + 8399 read in 5024 ms (1671.7 tok/s), 9 generated in 73 ms (122.5 tok/s), drafts accepted 6 of 6
+strata-poly: conversation cache: parked 14542 tokens in 42.4 ms; parked=5 bytes=2623791104 evictions=3
+strata-poly: conversation cache: restored 6144 tokens in 42.4 ms; parked=4 bytes=2426175488 evictions=3
+strata-poly: conversation cache: parked 7492 tokens in 0.0 ms; parked=4 bytes=2125674496 evictions=4
+strata serve: prompt 14543 tokens = 6144 reused + 8399 read in 5010 ms (1676.6 tok/s), 9 generated in 70 ms (128.0 tok/s), drafts accepted 6 of 6
+strata-poly: conversation cache: parked 14542 tokens in 41.9 ms; parked=5 bytes=2644224000 evictions=4
+strata-poly: conversation cache: restored 2048 tokens in 42.0 ms; parked=4 bytes=2446608384 evictions=4
+strata-poly: conversation cache: parked 7492 tokens in 0.0 ms; parked=4 bytes=2380736512 evictions=5
+strata serve: prompt 28211 tokens = 2048 reused + 26163 read in 14875 ms (1758.8 tok/s), 9 generated in 69 ms (130.9 tok/s), drafts accepted 6 of 6
+strata-poly: conversation cache: parked 28210 tokens in 129.1 ms; parked=5 bytes=3365345280 evictions=5
+strata-poly: conversation cache: restored 12288 tokens in 184.2 ms; parked=4 bytes=2846795776 evictions=5
+strata-poly: conversation cache: parked 14542 tokens in 0.0 ms; parked=4 bytes=3101857792 evictions=6
+strata serve: prompt 28211 tokens = 12288 reused + 15923 read in 9787 ms (1626.9 tok/s), 10 generated in 98 ms (101.7 tok/s), drafts accepted 6 of 7
+strata-poly: conversation cache: parked 28210 tokens in 79.4 ms; parked=4 bytes=3001157632 evictions=7
+strata serve: prompt 28212 tokens = 12288 reused + 15924 read in 9711 ms (1639.8 tok/s), 10 generated in 96 ms (104.6 tok/s), drafts accepted 6 of 7

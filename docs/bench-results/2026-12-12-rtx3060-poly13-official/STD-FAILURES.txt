@@ -1,0 +1,13 @@
+Runner records (standard models):
+2026-12-12T05:42:14 NOTE tiel-ud-q3_k_xl N1: needle exit 1
+
+Notes (no effect on the results):
+- std-setup.ps1 configured poly.12 for Tiel only (its loop variable $m overwrote $M: PowerShell names are case-insensitive); std-setup12.ps1
+  ran poly.12's setup.py for Gemma 4 and Qwen3.6 right after, before any load. Both logs are in run-std/.
+- The 32K strata_bench prompt is skipped by the tool at a 32768 context.
+- Not run (no download allowed; disk): Qwen3.6 UD-Q4_K_M, Gemma 4 UD-Q3_K_M, Gemma 4 QAT-UD-Q4_K_XL, Groot Q4_K_M, Ornith APEX-I-Compact,
+  Inkling 2 Mini UD-Q4_K_XL. LFM2.5-24B-A2B UD-Q4_K_XL is on the PC but not one of #452's ten, so it was not run.
+- Tiel N1 (poly.13) found the 32K needle 2 of 3 times: at 10% depth it answered 'madow-copper-504' (a misspelt key; needle_bench exit 1, recorded,
+  the run went on). Its ladder was 9/9. A supplementary check right after the main run (tiel-ud-q3_k_xl/needle-check/, tiel-needle.ps1): one fresh
+  poly.12 load (P9) and one fresh poly.13 load (N9), needle + ladder only: both 3/3 and 9/9. So 1 miss in 24 Tiel needle trials, on poly.13 N1 only;
+  not reproduced on a second poly.13 load.

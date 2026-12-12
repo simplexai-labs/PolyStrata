@@ -1,0 +1,1 @@
+P1 = P = poly.12 official config (same-conditions baseline)

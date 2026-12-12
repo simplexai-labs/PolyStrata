@@ -1,0 +1,185 @@
+load,config,tool,case,metric,value,unit
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,chat,decode median,58.1,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,chat,first token median,0.33,s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-4k,prompt,1221.3,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-4k,first token,3.31,s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-16k,prompt,1672.7,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-16k,first token,9.76,s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-32k,skipped by the tool,,context 32768
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,decode,87.8,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,conversation cache hit,69.05,%
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,turn first token,3.29,s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,2 clients,total decode,65.54,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",needle_bench,32k x3 depths,found,3/3,
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",needle_bench ladder,8k/16k/32k x3 depths,found,9/9,48k/60k exceed context
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,short,decode,60.8,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,short,TTFT,0.49,s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-2000,prefill,713.5,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-2000,decode,69.1,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-8000,prefill,873.9,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-8000,decode,82.7,tok/s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,load,model load,90,s
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,peak VRAM,11674,MiB
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,min MemAvailable,25.1,GB
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,max GPU temperature,66,C
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,experts in VRAM,3647,of 10496
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,VRAM reserve,960,MiB
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,VRAM free after load,995,MiB
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,before load,VRAM used (desktop),653,MiB
+N1,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,before load,GPU temperature,34,C
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,chat,decode median,56.6,tok/s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,chat,first token median,0.31,s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-4k,prompt,1226.5,tok/s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-4k,first token,3.31,s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-16k,prompt,1646.7,tok/s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-16k,first token,9.89,s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-32k,skipped by the tool,,context 32768
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,agent,decode,83.3,tok/s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,agent,conversation cache hit,69.04,%
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,agent,turn first token,3.15,s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,2 clients,total decode,63.66,tok/s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),needle_bench,32k x3 depths,found,3/3,
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),needle_bench ladder,8k/16k/32k x3 depths,found,9/9,48k/60k exceed context
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),run,load,model load,125,s
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),run,whole run,peak VRAM,11478,MiB
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),run,whole run,min MemAvailable,25.1,GB
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),run,whole run,max GPU temperature,68,C
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,benchmark load,experts in VRAM,3647,of 10496
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,benchmark load,VRAM reserve,960,MiB
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,benchmark load,VRAM free after load,1003,MiB
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,before load,VRAM used (desktop),404,MiB
+O1,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,before load,GPU temperature,49,C
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,chat,decode median,55.6,tok/s
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,chat,first token median,0.47,s
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-4k,prompt,1022.6,tok/s
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-4k,first token,3.99,s
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-16k,prompt,1213.1,tok/s
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-16k,first token,13.39,s
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-32k,skipped by the tool,,context 32768
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,agent,decode,78.3,tok/s
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,agent,conversation cache hit,69.07,%
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,agent,turn first token,4.16,s
+P1,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,2 clients,total decode,37.66,tok/s
+P1,P: poly.12 official (same-conditions baseline),needle_bench,32k x3 depths,found,not run,
+P1,P: poly.12 official (same-conditions baseline),needle_bench ladder,8k/16k/32k x3 depths,found,not run,48k/60k exceed context
+P1,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,short,decode,45.6,tok/s
+P1,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,short,TTFT,1.172,s
+P1,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,long-2000,prefill,455.9,tok/s
+P1,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,long-2000,decode,65.5,tok/s
+P1,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,long-8000,prefill,799.8,tok/s
+P1,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,long-8000,decode,76.7,tok/s
+P1,P: poly.12 official (same-conditions baseline),run,load,model load,72,s
+P1,P: poly.12 official (same-conditions baseline),run,whole run,peak VRAM,11578,MiB
+P1,P: poly.12 official (same-conditions baseline),run,whole run,min MemAvailable,26.1,GB
+P1,P: poly.12 official (same-conditions baseline),run,whole run,max GPU temperature,65,C
+P1,P: poly.12 official (same-conditions baseline),load,benchmark load,experts in VRAM,3731,of 10496
+P1,P: poly.12 official (same-conditions baseline),load,benchmark load,VRAM reserve,383,MiB
+P1,P: poly.12 official (same-conditions baseline),load,benchmark load,VRAM free after load,347,MiB
+P1,P: poly.12 official (same-conditions baseline),load,before load,VRAM used (desktop),355,MiB
+P1,P: poly.12 official (same-conditions baseline),load,before load,GPU temperature,49,C
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,chat,decode median,60.6,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,chat,first token median,0.31,s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-4k,prompt,1223.4,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-4k,first token,3.32,s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-16k,prompt,1653.6,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-16k,first token,9.84,s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-32k,skipped by the tool,,context 32768
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,decode,87.5,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,conversation cache hit,69.03,%
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,turn first token,3.16,s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,2 clients,total decode,64.62,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",needle_bench,32k x3 depths,found,not run,
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",needle_bench ladder,8k/16k/32k x3 depths,found,not run,48k/60k exceed context
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,short,decode,81.8,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,short,TTFT,0.49,s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-2000,prefill,1037.0,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-2000,decode,72.1,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-8000,prefill,1341.5,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-8000,decode,92.8,tok/s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,load,model load,102,s
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,peak VRAM,11438,MiB
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,min MemAvailable,26.3,GB
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,max GPU temperature,68,C
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,experts in VRAM,3647,of 10496
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,VRAM reserve,960,MiB
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,VRAM free after load,1003,MiB
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,before load,VRAM used (desktop),355,MiB
+N2,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,before load,GPU temperature,48,C
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,chat,decode median,60.9,tok/s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,chat,first token median,0.32,s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-4k,prompt,1231.8,tok/s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-4k,first token,3.3,s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-16k,prompt,1640.7,tok/s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-16k,first token,9.93,s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,prompt-32k,skipped by the tool,,context 32768
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,agent,decode,84.0,tok/s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,agent,conversation cache hit,69.04,%
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,agent,turn first token,3.15,s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),strata_bench --clients 2 --long,2 clients,total decode,61.67,tok/s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),needle_bench,32k x3 depths,found,not run,
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),needle_bench ladder,8k/16k/32k x3 depths,found,not run,48k/60k exceed context
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),run,load,model load,134,s
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),run,whole run,peak VRAM,11438,MiB
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),run,whole run,min MemAvailable,25.9,GB
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),run,whole run,max GPU temperature,67,C
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,benchmark load,experts in VRAM,3647,of 10496
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,benchmark load,VRAM reserve,960,MiB
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,benchmark load,VRAM free after load,1003,MiB
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,before load,VRAM used (desktop),355,MiB
+O2,O: UNOFFICIAL poly.13 official args + OLD shard 1 (pre-2026-12-07),load,before load,GPU temperature,48,C
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,chat,decode median,65.8,tok/s
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,chat,first token median,0.97,s
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-4k,prompt,833.2,tok/s
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-4k,first token,4.89,s
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-16k,prompt,1233.7,tok/s
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-16k,first token,13.18,s
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,prompt-32k,skipped by the tool,,context 32768
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,agent,decode,79.4,tok/s
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,agent,conversation cache hit,69.04,%
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,agent,turn first token,4.11,s
+P2,P: poly.12 official (same-conditions baseline),strata_bench --clients 2 --long,2 clients,total decode,36.72,tok/s
+P2,P: poly.12 official (same-conditions baseline),needle_bench,32k x3 depths,found,not run,
+P2,P: poly.12 official (same-conditions baseline),needle_bench ladder,8k/16k/32k x3 depths,found,not run,48k/60k exceed context
+P2,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,short,decode,43.7,tok/s
+P2,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,short,TTFT,1.114,s
+P2,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,long-2000,prefill,464.2,tok/s
+P2,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,long-2000,decode,63.1,tok/s
+P2,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,long-8000,prefill,745.8,tok/s
+P2,P: poly.12 official (same-conditions baseline),polystrata.py benchmark,long-8000,decode,74.9,tok/s
+P2,P: poly.12 official (same-conditions baseline),run,load,model load,74,s
+P2,P: poly.12 official (same-conditions baseline),run,whole run,peak VRAM,11632,MiB
+P2,P: poly.12 official (same-conditions baseline),run,whole run,min MemAvailable,25.9,GB
+P2,P: poly.12 official (same-conditions baseline),run,whole run,max GPU temperature,67,C
+P2,P: poly.12 official (same-conditions baseline),load,benchmark load,experts in VRAM,3731,of 10496
+P2,P: poly.12 official (same-conditions baseline),load,benchmark load,VRAM reserve,383,MiB
+P2,P: poly.12 official (same-conditions baseline),load,benchmark load,VRAM free after load,347,MiB
+P2,P: poly.12 official (same-conditions baseline),load,before load,VRAM used (desktop),355,MiB
+P2,P: poly.12 official (same-conditions baseline),load,before load,GPU temperature,48,C
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,chat,decode median,61.0,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,chat,first token median,0.32,s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-4k,prompt,1224.1,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-4k,first token,3.32,s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-16k,prompt,1657.2,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-16k,first token,9.81,s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,prompt-32k,skipped by the tool,,context 32768
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,decode,91.6,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,conversation cache hit,69.05,%
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,agent,turn first token,3.15,s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",strata_bench --clients 2 --long,2 clients,total decode,64.92,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",needle_bench,32k x3 depths,found,not run,
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",needle_bench ladder,8k/16k/32k x3 depths,found,not run,48k/60k exceed context
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,short,decode,76.1,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,short,TTFT,0.499,s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-2000,prefill,1035.0,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-2000,decode,76.7,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-8000,prefill,1340.3,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",polystrata.py benchmark,long-8000,decode,85.2,tok/s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,load,model load,102,s
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,peak VRAM,11438,MiB
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,min MemAvailable,25.9,GB
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",run,whole run,max GPU temperature,67,C
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,experts in VRAM,3647,of 10496
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,VRAM reserve,960,MiB
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,benchmark load,VRAM free after load,1003,MiB
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,before load,VRAM used (desktop),355,MiB
+N3,"N: poly.13 official (setup.py unedited, shard 1 df7f699d)",load,before load,GPU temperature,47,C

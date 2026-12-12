@@ -1,0 +1,19 @@
+Standard models already on this PC (owner request via the coordinator, 2026-12-12), same PC, driver, apps closed and conditions as the Qwen4 run
+(qwen4-ud-q4_k_xl/ENV.txt). Run 2026-12-12 from about 04:59 CST (PC time); see run-std/stdbench.log.
+Models (files already on the PC, each SHA-256 checked against poly.13's setup.py pins before the run; nothing downloaded):
+  Gemma 4 26B-A4B UD-Q4_K_M   gemma-4-26B-A4B-it-UD-Q4_K_M.gguf 16,947,541,728 B f2c28b3d...; draft model mtp-gemma-4-26B-A4B-it-Q8_0.gguf 461,766,816 B 6326fb9f...
+  Qwen3.6-35B-A3B UD-Q3_K_M   Qwen3.6-35B-A3B-UD-Q3_K_M.gguf 17,104,402,720 B 8966dd0c... (draft block in the file)
+  Tiel-Coder-35B-A3B UD-Q3_K_XL  Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf 17,234,935,648 B 46b8fbeb... (draft block in the file)
+Configs: written by poly.13's and by poly.12's own setup.py: --family <f> --model <size> --yes --no-start --data-dir <own data dir> --host 127.0.0.1
+  --port 8099 --vision no. --vision no is the only choice not left to setup: on NVIDIA its default turns images on for these three families
+  (CPU image encoder under 24 GB) and would download an image encoder of 0.9-1.2 GB; no downloads were allowed. The CPU encoder takes no VRAM.
+  setup.py found the model files in the PC's older PolyStrata data folder (<old-poly-data>) and reads them in place; nothing there was written
+  (checked). Each version got its own pack folder (empty before setup), so no older expert profile was used.
+  poly.13 and poly.12 wrote the same engine arguments for each model (<config>/<load>/setup/*.json): 32K context, conversation cache auto,
+  Qwen3.6 --tail-skip 6, Gemma --draft-model (MTP sidecar), no VRAM reserve flag, no opt-in flags.
+Method per model: fresh server loads N1 (poly.13), P1 (poly.12), N2 (poly.13). N1: card check, strata_bench --clients 2 --long, needle 32K
+  (10/50/90), ladder 8k/16k/32k x 10/50/90, polystrata.py benchmark. P1, N2: card check, strata_bench, polystrata.py benchmark.
+  Repeat rule: if any strata_bench metric (chat decode, 4K, 16K, agent decode, 2 clients) of P1 differs from the N1/N2 mean by more than 5%,
+  two more pairs P2 N3 P3 N4 (<model>/repeat-check.txt). Every load starts with no expert profile (a profile left by the previous load was moved
+  into that load's folder). One "engine started" per load (engine-starts.csv). Stop rules as for Qwen4; the 10-min tool limit is a safety stop
+  (a tool that hits it is rerun once and both are recorded).
