@@ -1018,6 +1018,63 @@ class Qwen4GsqTable(unittest.TestCase):
             self.assertEqual(Path(path).name, setup.model_file(fam, "IQ3_XXS", 2))
 
 
+    def test_swift_a_table_another_qwen4_tier_has_is_linked_not_downloaded(self):
+        """The Swift GSQ-RCO table is the same bytes ISTA-DASLab's builds link: a finished copy in any qwen4
+        folder is hardlinked into the Swift folder, not fetched from ngram/ again."""
+        import argparse
+        from contextlib import ExitStack
+        fam = setup.QWEN4_FAMILIES["qwen4-gsq-swift"]
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            models = root / "models"
+            other = models / "qwen4-gsq-IQ3_XXS"
+            other.mkdir(parents=True)
+            sibling = other / "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"
+            sibling.write_bytes(b"table")
+            setup.mark(sibling, f"sha256 {setup.QWEN4_SWIFT_GSQ_FILES[setup.QWEN4_FAMILIES['qwen4-gsq-swift']['shard2_file']][1]}")
+            first = models / (fam["tag"] + "IQ3_XXS") / setup.model_file(fam, "IQ3_XXS", 1)
+            first.parent.mkdir(parents=True)
+            first.write_bytes(b"fixture")
+            a = argparse.Namespace(family="qwen4-gsq-swift", model="IQ3_XXS", yes=True, context=8192, vision="no",
+                                   models_dir=str(models), gguf_dir=None, update=False, build=False,
+                                   no_download_models=False, no_start=True, port=0, parallel=1,
+                                   conversation_cache_mib=None, vram_reserve_mib=None, browser=False,
+                                   host=None, api_key=None, vision_tokens=None)
+            download, args = self._install(root, stack)
+            stack.enter_context(mock.patch.object(setup, "done",
+                                                 side_effect=lambda p: Path(p) == first))
+            rc = M.setup_poly(a, args, root / "data", [])
+            self.assertEqual(rc, 0)
+            download.assert_not_called()      # the identical table is on the disk: no 21.8 GB fetched from ngram/
+            linked = first.parent / setup.model_file(fam, "IQ3_XXS", 2)
+            self.assertTrue(linked.is_file(), linked)
+            self.assertEqual(linked.stat().st_ino, sibling.stat().st_ino, "a hardlink, not a copy")
+
+    def test_swift_a_missing_table_comes_from_the_ngram_folder(self):
+        from contextlib import ExitStack
+        fam = setup.QWEN4_FAMILIES["qwen4-gsq-swift"]
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            models = root / "models"
+            first = models / (fam["tag"] + "IQ3_XXS") / setup.model_file(fam, "IQ3_XXS", 1)
+            first.parent.mkdir(parents=True)
+            first.write_bytes(b"fixture")
+            import argparse
+            download, args = self._install(root, stack)
+            shard1 = setup.model_file(fam, "IQ3_XXS", 1)
+            stack.enter_context(mock.patch.object(setup, "done",
+                                                 side_effect=lambda p: str(p).endswith(shard1)))
+            a = argparse.Namespace(family="qwen4-gsq-swift", model="IQ3_XXS", yes=True, context=8192, vision="no",
+                                   models_dir=str(models), gguf_dir=None, update=False, build=False,
+                                   no_download_models=False, no_start=True, port=0, parallel=1,
+                                   conversation_cache_mib=None, vram_reserve_mib=None, browser=False,
+                                   host=None, api_key=None, vision_tokens=None)
+            rc = M.setup_poly(a, args, root / "data", [])
+            self.assertEqual(rc, 0)
+            url, path = download.call_args.args
+            self.assertTrue(url.endswith("/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf_file"), url)
+            self.assertEqual(Path(path).name, setup.model_file(fam, "IQ3_XXS", 2))
+
 class FullCatalog(unittest.TestCase):
     def setUp(self):
         no_feed(self)
