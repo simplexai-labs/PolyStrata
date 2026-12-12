@@ -1,0 +1,312 @@
+{
+ "model": "qwen4-35b-a3b-ud-q4_k_xl",
+ "sampling": {
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "top_k": 20
+ },
+ "max_tokens": 4096,
+ "reasoning_effort": "high",
+ "rows": [
+  {
+   "id": "gsm8k-test-0",
+   "kind": "math",
+   "status": "run",
+   "correct": true,
+   "note": "18",
+   "ref": "18",
+   "finish_reason": "stop",
+   "completion_tokens": 86,
+   "thinking_tokens": 24,
+   "answer_tokens": 60,
+   "seconds": 6.5,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Janet\u2019s ducks lay 16 eggs per day. She eats three for breakfast every morning and bakes muffins for her friends every day with four. She sells the remainder at the farmers' market daily for $2 per fresh duck egg. How much in dollars does she make every day at the farmers' market?\n\nSolve it. End with the final answer alone on the last line, as: #### <number>"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "16 - 3 - 4 = 9 eggs sold, 9 \u00d7 $2 = $18.",
+   "content": "**Step 1 \u2014 Eggs left after Janet uses some:**\n16 eggs \u2212 3 (breakfast) \u2212 4 (muffins) = 9 eggs\n\n**Step 2 \u2014 Money from selling:**\n9 eggs \u00d7 $2 = $18\n\n#### 18"
+  },
+  {
+   "id": "gsm8k-test-1",
+   "kind": "math",
+   "status": "run",
+   "correct": true,
+   "note": "3",
+   "ref": "3",
+   "finish_reason": "stop",
+   "completion_tokens": 98,
+   "thinking_tokens": 23,
+   "answer_tokens": 73,
+   "seconds": 2.5,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "A robe takes 2 bolts of blue fiber and half that much white fiber.  How many bolts in total does it take?\n\nSolve it. End with the final answer alone on the last line, as: #### <number>"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "Blue fiber: 2 bolts. White: half of that = 1 bolt. Total = 3 bolts.",
+   "content": "**Step 1 \u2014 Blue fiber:** The robe takes 2 bolts of blue fiber.\n\n**Step 2 \u2014 White fiber:** It takes half as much white fiber as blue:\n2 \u00f7 2 = 1 bolt of white fiber.\n\n**Step 3 \u2014 Total:**\n2 + 1 = 3 bolts.\n\n#### 3"
+  },
+  {
+   "id": "gsm8k-test-2",
+   "kind": "math",
+   "status": "run",
+   "correct": true,
+   "note": "70000",
+   "ref": "70000",
+   "finish_reason": "stop",
+   "completion_tokens": 390,
+   "thinking_tokens": 213,
+   "answer_tokens": 175,
+   "seconds": 5.9,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Josh decides to try flipping a house.  He buys a house for $80,000 and then puts in $50,000 in repairs.  This increased the value of the house by 150%.  How much profit did he make?\n\nSolve it. End with the final answer alone on the last line, as: #### <number>"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "Josh buys house for $80,000, puts in $50,000 repairs. This increased the value of the house by 150%.\n\nValue increased by 150% of original value: 80,000 * 1.5 = 120,000 increase, so new value = 200,000.\n\nTotal cost = 80,000 + 50,000 = 130,000. Profit = 200,000 - 130,000 = 70,000.\n\nHmm, but common answer: 150% increase means value becomes 2.5x? No, 150% increase means 100% + 150% = 250% = 200,000. Yes.\n\nProfit = 70,000.",
+   "content": "## Setting Up\n\n**Costs:**\n- Purchase price: $80,000\n- Repairs: $50,000\n- **Total invested: $130,000**\n\n**New value of house:**\n\nThe repairs increased the value by 150%, so the house is now worth 100% + 150% = 250% of its original value.\n\n$$80{,}000 \\times 2.5 = \\$200{,}000$$\n\n## Finding the Profit\n\n$$\\text{Profit} = 200{,}000 - 130{,}000 = 70{,}000$$\n\n#### 70000"
+  },
+  {
+   "id": "gsm8k-test-3",
+   "kind": "math",
+   "status": "run",
+   "correct": true,
+   "note": "540",
+   "ref": "540",
+   "finish_reason": "stop",
+   "completion_tokens": 144,
+   "thinking_tokens": 89,
+   "answer_tokens": 53,
+   "seconds": 2.5,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "James decides to run 3 sprints 3 times a week.  He runs 60 meters each sprint.  How many total meters does he run a week?\n\nSolve it. End with the final answer alone on the last line, as: #### <number>"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "James runs 3 sprints, 3 times a week? \"run 3 sprints 3 times a week\" \u2014 likely 3 sprints per session, 3 sessions per week = 9 sprints \u00d7 60 = 540.\n\nHmm, but could be interpreted as 3 sprints total per week... The standard answer: 3 \u00d7 3 \u00d7 60 = 540.",
+   "content": "**Step 1:** Sprints per week = 3 sprints \u00d7 3 times = 9 sprints\n\n**Step 2:** Total distance = 9 sprints \u00d7 60 meters = 540 meters\n\n#### 540"
+  },
+  {
+   "id": "gsm8k-test-4",
+   "kind": "math",
+   "status": "run",
+   "correct": true,
+   "note": "20",
+   "ref": "20",
+   "finish_reason": "stop",
+   "completion_tokens": 237,
+   "thinking_tokens": 74,
+   "answer_tokens": 161,
+   "seconds": 3.7,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Every day, Wendi feeds each of her chickens three cups of mixed chicken feed, containing seeds, mealworms and vegetables to help keep them healthy.  She gives the chickens their feed in three separate meals. In the morning, she gives her flock of chickens 15 cups of feed.  In the afternoon, she gives her chickens another 25 cups of feed.  How many cups of feed does she need to give her chickens in the final meal of the day if the size of Wendi's flock is 20 chickens?\n\nSolve it. End with the final answer alone on the last line, as: #### <number>"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "Each chicken gets 3 cups per day, 20 chickens \u2192 60 cups per day. Morning 15 + afternoon 25 = 40. Final meal = 20.\n\nWait, but the \"three cups\" per chicken per day... yes 60 total. 60 - 40 = 20.",
+   "content": "## Setting Up\n\n**Total feed needed per day:**\n- Wendi has 20 chickens\n- Each chicken eats 3 cups per day\n- Total: 20 \u00d7 3 = **60 cups per day**\n\n**Feed already given:**\n- Morning: 15 cups\n- Afternoon: 25 cups\n- Subtotal: 15 + 25 = **40 cups**\n\n## Finding the Final Meal\n\nCups remaining for the last meal:\n\n60 \u2212 40 = 20 cups\n\n(Check: 15 + 25 + 20 = 60 cups \u2713, and 60 \u00f7 20 chickens = 3 cups per chicken \u2713)\n\n#### 20"
+  },
+  {
+   "id": "HumanEval/0",
+   "kind": "code",
+   "status": "run",
+   "correct": true,
+   "note": "",
+   "ref": "",
+   "finish_reason": "stop",
+   "completion_tokens": 198,
+   "thinking_tokens": 19,
+   "answer_tokens": 177,
+   "seconds": 3.2,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Complete this Python function. Reply with the whole function (imports included) in one ```python code block.\n\n```python\nfrom typing import List\n\n\ndef has_close_elements(numbers: List[float], threshold: float) -> bool:\n    \"\"\" Check if in given list of numbers, are any two numbers closer to each other than\n    given threshold.\n    >>> has_close_elements([1.0, 2.0, 3.0], 0.5)\n    False\n    >>> has_close_elements([1.0, 2.8, 3.0, 4.0, 5.0, 2.0], 0.3)\n    True\n    \"\"\"\n```"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "Simple implementation.\n\nReturn True if any pair with abs difference < threshold.\n\nWrite function.",
+   "content": "```python\nfrom typing import List\n\n\ndef has_close_elements(numbers: List[float], threshold: float) -> bool:\n    \"\"\" Check if in given list of numbers, are any two numbers closer to each other than\n    given threshold.\n    >>> has_close_elements([1.0, 2.0, 3.0], 0.5)\n    False\n    >>> has_close_elements([1.0, 2.8, 3.0, 4.0, 5.0, 2.0], 0.3)\n    True\n    \"\"\"\n    for idx, elem in enumerate(numbers):\n        for idx2, elem2 in enumerate(numbers):\n            if idx != idx2:\n                if abs(elem - elem2) < threshold:\n                    return True\n    return False\n```"
+  },
+  {
+   "id": "HumanEval/1",
+   "kind": "code",
+   "status": "run",
+   "correct": true,
+   "note": "",
+   "ref": "",
+   "finish_reason": "stop",
+   "completion_tokens": 252,
+   "thinking_tokens": 19,
+   "answer_tokens": 231,
+   "seconds": 3.6,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Complete this Python function. Reply with the whole function (imports included) in one ```python code block.\n\n```python\nfrom typing import List\n\n\ndef separate_paren_groups(paren_string: str) -> List[str]:\n    \"\"\" Input to this function is a string containing multiple groups of nested parentheses. Your goal is to\n    separate those group into separate strings and return the list of those.\n    Separate groups are balanced (each open brace is properly closed) and not nested within each other\n    Ignore any spaces in the input string.\n    >>> separate_paren_groups('( ) (( )) (( )( ))')\n    ['()', '(())', '(()())']\n    \"\"\"\n```"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "The classic HumanEval problem. Write the function.\n\nHandle spaces, split into balanced groups.",
+   "content": "```python\nfrom typing import List\n\n\ndef separate_paren_groups(paren_string: str) -> List[str]:\n    \"\"\" Input to this function is a string containing multiple groups of nested parentheses. Your goal is to\n    separate those group into separate strings and return the list of those.\n    Separate groups are balanced (each open brace is properly closed) and not nested within each other\n    Ignore any spaces in the input string.\n    >>> separate_paren_groups('( ) (( )) (( )( ))')\n    ['()', '(())', '(()())']\n    \"\"\"\n    result: List[str] = []\n    current: List[str] = []\n    depth = 0\n\n    for char in paren_string:\n        if char == ' ' or char == '\\t' or char == '\\n':\n            continue\n        current.append(char)\n        if char == '(':\n            depth += 1\n        elif char == ')':\n            depth -= 1\n            if depth == 0:\n                result.append(''.join(current))\n                current = []\n\n    return result\n```"
+  },
+  {
+   "id": "HumanEval/2",
+   "kind": "code",
+   "status": "run",
+   "correct": true,
+   "note": "",
+   "ref": "",
+   "finish_reason": "stop",
+   "completion_tokens": 224,
+   "thinking_tokens": 122,
+   "answer_tokens": 100,
+   "seconds": 3.6,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Complete this Python function. Reply with the whole function (imports included) in one ```python code block.\n\n```python\n\n\ndef truncate_number(number: float) -> float:\n    \"\"\" Given a positive floating point number, it can be decomposed into\n    and integer part (largest integer smaller than given number) and decimals\n    (leftover part always smaller than 1).\n\n    Return the decimal part of the number.\n    >>> truncate_number(3.5)\n    0.5\n    \"\"\"\n```"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "Simple function.\n\ntruncate_number(3.5) -> 0.5. Use number - int(number) or number % 1.\n\nProvide whole function with imports (no imports needed, but maybe include math).\n\nI'll write:\n\ndef truncate_number(number: float) -> float:\n    \"\"\"...\"\"\"\n    return number - int(number)\n\nNote floating point: 3.5 - 3 = 0.5 exactly. Fine.\n\nMaybe use math.floor. I'll include `import math` for completeness? Not needed. I'll just do the simple approach.",
+   "content": "```python\nimport math\n\n\ndef truncate_number(number: float) -> float:\n    \"\"\" Given a positive floating point number, it can be decomposed into\n    and integer part (largest integer smaller than given number) and decimals\n    (leftover part always smaller than 1).\n\n    Return the decimal part of the number.\n    >>> truncate_number(3.5)\n    0.5\n    \"\"\"\n    return number - math.floor(number)\n```"
+  },
+  {
+   "id": "HumanEval/3",
+   "kind": "code",
+   "status": "run",
+   "correct": true,
+   "note": "",
+   "ref": "",
+   "finish_reason": "stop",
+   "completion_tokens": 161,
+   "thinking_tokens": 3,
+   "answer_tokens": 156,
+   "seconds": 2.3,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Complete this Python function. Reply with the whole function (imports included) in one ```python code block.\n\n```python\nfrom typing import List\n\n\ndef below_zero(operations: List[int]) -> bool:\n    \"\"\" You're given a list of deposit and withdrawal operations on a bank account that starts with\n    zero balance. Your task is to detect if at any point the balance of account fallls below zero, and\n    at that point function should return True. Otherwise it should return False.\n    >>> below_zero([1, 2, 3])\n    False\n    >>> below_zero([1, 2, -4, 5])\n    True\n    \"\"\"\n```"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "Simple function.",
+   "content": "```python\nfrom typing import List\n\n\ndef below_zero(operations: List[int]) -> bool:\n    \"\"\" You're given a list of deposit and withdrawal operations on a bank account that starts with\n    zero balance. Your task is to detect if at any point the balance of account fallls below zero, and\n    at that point function should return True. Otherwise it should return False.\n    >>> below_zero([1, 2, 3])\n    False\n    >>> below_zero([1, 2, -4, 5])\n    True\n    \"\"\"\n    balance = 0\n    for op in operations:\n        balance += op\n        if balance < 0:\n            return True\n    return False\n```"
+  },
+  {
+   "id": "HumanEval/4",
+   "kind": "code",
+   "status": "run",
+   "correct": true,
+   "note": "",
+   "ref": "",
+   "finish_reason": "stop",
+   "completion_tokens": 254,
+   "thinking_tokens": 89,
+   "answer_tokens": 163,
+   "seconds": 3.6,
+   "request": {
+    "model": "qwen4-35b-a3b-ud-q4_k_xl",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Complete this Python function. Reply with the whole function (imports included) in one ```python code block.\n\n```python\nfrom typing import List\n\n\ndef mean_absolute_deviation(numbers: List[float]) -> float:\n    \"\"\" For a given list of input numbers, calculate Mean Absolute Deviation\n    around the mean of this dataset.\n    Mean Absolute Deviation is the average absolute difference between each\n    element and a centerpoint (mean in this case):\n    MAD = average | x - x_mean |\n    >>> mean_absolute_deviation([1.0, 2.0, 3.0, 4.0])\n    1.0\n    \"\"\"\n```"
+     }
+    ],
+    "max_tokens": 4096,
+    "reasoning_effort": "high",
+    "stream": false,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "reasoning_content": "The function: compute mean, then average absolute deviation.\n\nCheck example: [1,2,3,4], mean = 2.5, deviations: 1.5,0.5,0.5,1.5 sum=4, /4 = 1.0. Correct.\n\nHandle empty list? Probably return 0.0 or raise. I'll just handle gracefully maybe. Let's write straightforward.",
+   "content": "```python\nfrom typing import List\n\n\ndef mean_absolute_deviation(numbers: List[float]) -> float:\n    \"\"\" For a given list of input numbers, calculate Mean Absolute Deviation\n    around the mean of this dataset.\n    Mean Absolute Deviation is the average absolute difference between each\n    element and a centerpoint (mean in this case):\n    MAD = average | x - x_mean |\n    >>> mean_absolute_deviation([1.0, 2.0, 3.0, 4.0])\n    1.0\n    \"\"\"\n    if not numbers:\n        return 0.0\n\n    mean = sum(numbers) / len(numbers)\n    return sum(abs(x - mean) for x in numbers) / len(numbers)\n```"
+  }
+ ]
+}

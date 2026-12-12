@@ -1,0 +1,65 @@
+Using the PolyStrata server already running at http://127.0.0.1:8099.
+Note: the server runs 1 request(s) at a time (--batch), so 2 clients will partly wait their turn.
+Running the suite (about 3-10 minutes) ...
+warming up (not measured) ...
+  calibrated: about 1.08 tokens per word
+chat: 3 short questions x 3 runs, up to 100 new tokens
+  run 1 q1: decode 62.1 tok/s, first token 0.861 s, 100 tokens
+  run 1 q2: decode 39.8 tok/s, first token 0.901 s, 100 tokens
+  run 1 q3: decode 55.7 tok/s, first token 0.86 s, 100 tokens
+  run 2 q1: decode 81.7 tok/s, first token 0.85 s, 100 tokens
+  run 2 q2: decode 63.8 tok/s, first token 0.782 s, 100 tokens
+  run 2 q3: decode 58.5 tok/s, first token 0.801 s, 100 tokens
+  run 3 q1: decode 78.9 tok/s, first token 0.854 s, 100 tokens
+  run 3 q2: decode 64.6 tok/s, first token 0.759 s, 100 tokens
+  run 3 q3: decode 67.2 tok/s, first token 0.778 s, 100 tokens
+4K prompt: 3 fresh prompts of about 4096 tokens, 24 new tokens
+  run 1: 4020 tokens, prompt 932.6 tok/s (0 reused), first token 4.382 s
+  run 2: 4020 tokens, prompt 1008.9 tok/s (0 reused), first token 4.478 s
+  run 3: 4020 tokens, prompt 1012.6 tok/s (0 reused), first token 4.433 s
+16K prompt: 3 fresh prompts of about 16384 tokens, 24 new tokens
+  run 1: 16058 tokens, prompt 1310.4 tok/s (0 reused), first token 12.677 s
+  run 2: 16058 tokens, prompt 1246.5 tok/s (0 reused), first token 13.59 s
+  run 3: 16058 tokens, prompt 1151.2 tok/s (0 reused), first token 14.458 s
+agent: a session of 6 turns with four tools, x 3 runs (corpus: repo_docs)
+  run 1 turn 0: prompt 546, reused 0, read 546, first token 2.599 s
+  run 1 turn 1: prompt 4049, reused 559, read 3490, first token 6.313 s
+  run 1 turn 2: prompt 5708, reused 4110, read 1598, first token 2.955 s
+  run 1 turn 3: prompt 9068, reused 5763, read 3305, first token 4.549 s
+  run 1 turn 4: prompt 11917, reused 9118, read 2799, first token 3.929 s
+  run 1 turn 5: prompt 14920, reused 11972, read 2948, first token 4.328 s
+  run 2 turn 0: prompt 546, reused 0, read 546, first token 1.775 s
+  run 2 turn 1: prompt 4047, reused 557, read 3490, first token 4.373 s
+  run 2 turn 2: prompt 5706, reused 4108, read 1598, first token 2.997 s
+  run 2 turn 3: prompt 9062, reused 5757, read 3305, first token 4.547 s
+  run 2 turn 4: prompt 11913, reused 9114, read 2799, first token 3.977 s
+  run 2 turn 5: prompt 14911, reused 11963, read 2948, first token 4.345 s
+  run 3 turn 0: prompt 546, reused 0, read 546, first token 1.801 s
+  run 3 turn 1: prompt 4047, reused 557, read 3490, first token 4.632 s
+  run 3 turn 2: prompt 5706, reused 4108, read 1598, first token 2.945 s
+  run 3 turn 3: prompt 9064, reused 5759, read 3305, first token 4.56 s
+  run 3 turn 4: prompt 11917, reused 9118, read 2799, first token 3.965 s
+  run 3 turn 5: prompt 14919, reused 11971, read 2948, first token 4.386 s
+concurrency: 2 requests at once x 3 rounds, 128 new tokens each
+  round 1: 256 tokens in 6.4 s = 40.0 tok/s total
+  round 2: 256 tokens in 5.5 s = 46.7 tok/s total
+  round 3: 256 tokens in 5.4 s = 47.1 tok/s total
+32K prompt: skipped (the context is 32768 tokens)
+
+Results (median, range over the runs):
+  chat decode tok/s                     63.80   (39.80 - 81.70, n=9)
+  chat first token (s)                   0.85   (0.76 - 0.90, n=9)
+  4K prompt tok/s                     1008.90   (932.60 - 1012.60, n=3)
+  4K first token (s)                     4.43   (4.38 - 4.48, n=3)
+  16K prompt tok/s                    1246.50   (1151.20 - 1310.40, n=3)
+  16K first token (s)                   13.59   (12.68 - 14.46, n=3)
+  agent cache hit %                     69.03   (69.02 - 69.03, n=3)
+  agent re-read tokens/session           5.00   (5.00 - 5.00, n=3)
+  agent turn first token (s)             4.34   (2.94 - 6.31, n=15)
+  agent decode tok/s                    63.90   (43.10 - 70.60, n=15)
+  2 clients total tok/s                 46.74   (40.01 - 47.13, n=3)
+  (0 failed request(s), 1 skipped test(s): see the report)
+
+Report: <job-dir>/results/swift-vs-qwen4/B/Q4-pair1/2026-12-12-community-unknown-qwen4-35b-a3b-ud-q4-k-xl/README.md
+Share it: open a pull request that adds the folder <job-dir>/results/swift-vs-qwen4/B/Q4-pair1/2026-12-12-community-unknown-qwen4-35b-a3b-ud-q4-k-xl (see docs/COMMUNITY_BENCHMARKS.md), or paste README.md into a GitHub issue. Home folders, user and host names and IP addresses are already replaced; read it once before you share it.
+For results other people can compare with, run the standard benchmark: strata bench run (docs/BENCHMARK_PROTOCOL.md).

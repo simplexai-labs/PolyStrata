@@ -1,0 +1,6 @@
+chat_decode: qwen4 69.0 swift 66.5 -3.6%
+agent_decode: qwen4 72.4 swift 70.4 -2.8%
+clients_total: qwen4 45.1 swift 45.5 +0.7%
+prompt_4K: qwen4 929.5 swift 947.5 +1.9%
+prompt_16K: qwen4 1268.6 swift 1267.4 -0.1%
+WORST 3.6

@@ -1,0 +1,37 @@
+{
+ "exe": "<poly13-checkout>/terminal/engine-poly/strata-poly",
+ "args": [
+  "--model",
+  "<swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--kv-whole"
+ ],
+ "cwd": "<poly13-checkout>/terminal",
+ "tokenizer": "<poly13-data>/packs/qwen4-ud-q4_k_xl/tokenizer",
+ "model_name": "swift-qwen4-35b-a3b-q4_k_xl",
+ "display_name": "Swift-Qwen4-35B-A3B Q4_K_XL (UNOFFICIAL, not setup-pinned)",
+ "arch": "qwen4exp",
+ "log": "<poly13-checkout>/terminal/strata-swift-qwen4.log",
+ "lib_dirs": [
+  "<poly13-checkout>/terminal/engine-poly/rocm/lib"
+ ],
+ "port": 8099,
+ "backend": "hip",
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--kv-whole"
+ ]
+}

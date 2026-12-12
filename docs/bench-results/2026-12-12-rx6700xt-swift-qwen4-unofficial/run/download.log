@@ -1,0 +1,9 @@
+shard2 rehash start 09:35:53
+shard2 419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4 09:36:00
+shard2 hard-linked: 2 links 11520258240 B 09:36:00
+shard1 download start (rev 660ec6cb76afef682697c24d03c331ee2d9c0d05) 09:36:00
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+curl exit 0 size 24719106016 09:40:59
+shard1 c0b1a1570b8bb9bc44d91f6b7782e509ca9dedd73da0858c1530a78b507df712 09:41:21
+shard1 VERIFIED 09:41:21
+pool check done; download job end 09:41:21

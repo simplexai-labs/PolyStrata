@@ -1,0 +1,56 @@
+== job start (UNOFFICIAL Swift-Qwen4) 09:42:00
+== production <production-service> stopped 09:42:01
+== swift load 1 A-default-run1 start 09:42:01
+A-default-run1 exit 0 09:42:58
+== swift load 2 A-default-run2 start 09:42:59
+A-default-run2 exit 0 09:43:37
+== swift load 3 A-default-run3 start 09:43:38
+A-default-run3 exit 0 09:44:16
+== swift load 4 A-24000-run1 start 09:44:17
+A-24000-run1 exit 0 09:45:05
+== swift load 5 A-24000-run2 start 09:45:06
+A-24000-run2 exit 0 09:45:54
+== swift load 6 A-24000-run3 start 09:45:55
+A-24000-run3 exit 0 09:46:43
+== swift load 7 B-official start 09:46:44
+B-official exit 0 09:49:55
+== swift-vs-qwen4 load 1 Q4-pair1 start 09:49:57
+Q4-pair1 exit 0 09:53:37
+== swift-vs-qwen4 load 2 SW-pair1 start 09:53:38
+SW-pair1 exit 0 09:57:02
+chat_decode: qwen4 63.8 swift 68.9 +8.0%
+agent_decode: qwen4 63.9 swift 70.8 +10.8%
+clients_total: qwen4 46.7 swift 44.7 -4.4%
+prompt_4K: qwen4 1008.9 swift 1009.0 +0.0%
+prompt_16K: qwen4 1246.5 swift 1230.0 -1.3%
+WORST 10.8
+pair 1 worst gap 10.8% > 5%: two more pairs 09:57:03
+== swift-vs-qwen4 load 3 Q4-pair2 start 09:57:03
+Q4-pair2 exit 0 10:00:34
+== swift-vs-qwen4 load 4 SW-pair2 start 10:00:35
+SW-pair2 exit 0 10:04:03
+chat_decode: qwen4 69.0 swift 66.5 -3.6%
+agent_decode: qwen4 72.4 swift 70.4 -2.8%
+clients_total: qwen4 45.1 swift 45.5 +0.7%
+prompt_4K: qwen4 929.5 swift 947.5 +1.9%
+prompt_16K: qwen4 1268.6 swift 1267.4 -0.1%
+WORST 3.6
+== swift-vs-qwen4 load 5 Q4-pair3 start 10:04:04
+Q4-pair3 exit 0 10:07:38
+== swift-vs-qwen4 load 6 SW-pair3 start 10:07:39
+SW-pair3 exit 0 10:11:02
+chat_decode: qwen4 69.2 swift 69.3 +0.1%
+agent_decode: qwen4 69.0 swift 71.2 +3.2%
+clients_total: qwen4 43.2 swift 45.5 +5.3%
+prompt_4K: qwen4 909.9 swift 946.0 +4.0%
+prompt_16K: qwen4 1194.0 swift 1284.9 +7.6%
+WORST 7.6
+== context load 1 swift start 10:11:03
+swift exit 0 10:13:51
+== context load 2 qwen4 start 10:13:52
+qwen4 exit 0 10:16:53
+== quality load 1 swift start 10:16:54
+swift exit 0 10:17:51
+== quality load 2 qwen4 start 10:17:52
+qwen4 exit 0 10:18:49
+== all done ok=1 (production NOT restored; Bench mode) 10:18:50

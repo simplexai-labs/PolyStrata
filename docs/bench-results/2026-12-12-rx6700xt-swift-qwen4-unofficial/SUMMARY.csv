@@ -1,0 +1,3 @@
+config,model_name,run,A_short_decode,A_3K_prefill,A_10K_prefill,A_31K_prefill,A_31K_ttft_s,A_31K_decode,A_mtp_acceptance_median,B_chat_decode,B_4K_prompt,B_16K_prompt,B_agent_first_token_s,B_agent_decode,B_2clients_total,B_failed_requests
+swift-qwen4-q4_k_xl,swift-qwen4-35b-a3b-q4_k_xl,"this run (UNOFFICIAL, 7 loads)",63.0,880.8,1081.7,1261.2,25.8,66.9,0.774,70.60,937.20,1296.50,4.37,75.70,44.95,0
+qwen4-ud-q4_k_xl,qwen4-35b-a3b-ud-q4_k_xl,"poly13-official-rx6700xt-20261212 (same day, official, 7 loads)",63.6,874.3,1054.6,1263.7,26.2,68.0,0.790,70.40,948.40,1278.20,4.38,74.50,45.26,0

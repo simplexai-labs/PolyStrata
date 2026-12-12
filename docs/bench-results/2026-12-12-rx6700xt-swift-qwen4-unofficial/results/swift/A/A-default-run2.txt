@@ -1,0 +1,9 @@
+
+swift-qwen4-35b-a3b-q4_k_xl (qwen4exp, Q4_K_XL, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             33            256          0.449           74.3           64.4          0.846          0.774          11.57           1.15           66.0           47.5
+    long-2000           2959            256           3.81          880.8           66.1           0.84          0.796           11.8           1.48           80.9           48.4
+    long-8000          10326            183           8.38         1082.8           71.9          0.913          0.787           11.8           2.19           82.5           29.4
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <job-dir>/results/swift/A/A-default-run2.json

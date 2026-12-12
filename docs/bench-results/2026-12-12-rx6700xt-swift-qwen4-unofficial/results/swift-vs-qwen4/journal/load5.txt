@@ -1,0 +1,186 @@
+2026-12-12T10:04:07+00:00 <host> run-qwen4-baseline.sh[287434]: loading the model (the first start takes a minute or two) ...
+2026-12-12T10:04:07+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] starting the engine: reading the model's weights ...
+2026-12-12T10:04:23+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-12T10:04:23+00:00 <host> run-qwen4-baseline.sh[287434]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-12T10:04:23+00:00 <host> run-qwen4-baseline.sh[287434]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-12T10:04:26+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 22 of 45 tokens, 2 s so far
+2026-12-12T10:04:28+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 16 of max 24 tokens, 12.5 tok/s, 3 s
+2026-12-12T10:04:28+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 24 tokens in 3 s (16.2 tok/s) (length, cancel=False), expert cache 52.3% hit
+2026-12-12T10:04:31+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 135 of 271 tokens, 3 s so far
+2026-12-12T10:04:31+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 1 tokens in 3 s (no speed) (length, cancel=False), expert cache 33.5% hit
+2026-12-12T10:04:33+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 458 of 917 tokens, 2 s so far
+2026-12-12T10:04:33+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 1 tokens in 2 s (no speed) (length, cancel=False), expert cache 38.2% hit
+2026-12-12T10:04:34+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 325 of 1,028 tokens, 1 s so far
+2026-12-12T10:04:35+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 826 of 1,028 tokens, 2 s so far
+2026-12-12T10:04:36+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 8 tokens in 3 s (15.6 tok/s) (length, cancel=False), expert cache 71.2% hit
+2026-12-12T10:04:37+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 7 of max 100 tokens, 28.0 tok/s, 1 s
+2026-12-12T10:04:38+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 73 of max 100 tokens, 64.1 tok/s, 2 s
+2026-12-12T10:04:39+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 2 s (70.2 tok/s) (length, cancel=False), expert cache 78.5% hit
+2026-12-12T10:04:40+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 4 of max 100 tokens, 16.0 tok/s, 1 s
+2026-12-12T10:04:41+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 64 of max 100 tokens, 58.5 tok/s, 2 s
+2026-12-12T10:04:41+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 3 s (59.4 tok/s) (length, cancel=False), expert cache 75.1% hit
+2026-12-12T10:04:42+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 5 of max 100 tokens, 20.0 tok/s, 1 s
+2026-12-12T10:04:43+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 62 of max 100 tokens, 55.7 tok/s, 2 s
+2026-12-12T10:04:44+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 3 s (61.6 tok/s) (length, cancel=False), expert cache 73.4% hit
+2026-12-12T10:04:45+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 8 of max 100 tokens, 32.0 tok/s, 1 s
+2026-12-12T10:04:46+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 86 of max 100 tokens, 77.1 tok/s, 2 s
+2026-12-12T10:04:46+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 2 s (81.9 tok/s) (length, cancel=False), expert cache 77.1% hit
+2026-12-12T10:04:47+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 13 of max 100 tokens, 52.0 tok/s, 1 s
+2026-12-12T10:04:48+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 83 of max 100 tokens, 69.7 tok/s, 2 s
+2026-12-12T10:04:48+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 2 s (69.2 tok/s) (length, cancel=False), expert cache 85.0% hit
+2026-12-12T10:04:49+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 12 of max 100 tokens, 48.0 tok/s, 1 s
+2026-12-12T10:04:50+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 73 of max 100 tokens, 61.0 tok/s, 2 s
+2026-12-12T10:04:51+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 2 s (62.6 tok/s) (length, cancel=False), expert cache 80.2% hit
+2026-12-12T10:04:52+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 14 of max 100 tokens, 56.0 tok/s, 1 s
+2026-12-12T10:04:53+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 2 s (90.7 tok/s) (length, cancel=False), expert cache 73.1% hit
+2026-12-12T10:04:54+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 14 of max 100 tokens, 56.0 tok/s, 1 s
+2026-12-12T10:04:55+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 92 of max 100 tokens, 76.4 tok/s, 2 s
+2026-12-12T10:04:55+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 2 s (75.9 tok/s) (length, cancel=False), expert cache 84.4% hit
+2026-12-12T10:04:56+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 12 of max 100 tokens, 48.0 tok/s, 1 s
+2026-12-12T10:04:57+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 81 of max 100 tokens, 67.2 tok/s, 2 s
+2026-12-12T10:04:57+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 100 tokens in 2 s (66.7 tok/s) (length, cancel=False), expert cache 81.5% hit
+2026-12-12T10:04:58+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 686 of 4,020 tokens, 1 s so far
+2026-12-12T10:04:59+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,862 of 4,020 tokens, 2 s so far
+2026-12-12T10:05:00+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 2,940 of 4,020 tokens, 3 s so far
+2026-12-12T10:05:01+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 3,920 of 4,020 tokens, 4 s so far
+2026-12-12T10:05:02+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 24 tokens in 5 s (57.0 tok/s) (length, cancel=False), expert cache 76.8% hit
+2026-12-12T10:05:03+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 392 of 4,020 tokens, 1 s so far
+2026-12-12T10:05:04+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,568 of 4,020 tokens, 2 s so far
+2026-12-12T10:05:05+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 2,744 of 4,020 tokens, 3 s so far
+2026-12-12T10:05:06+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 3,724 of 4,020 tokens, 4 s so far
+2026-12-12T10:05:07+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 24 tokens in 5 s (59.7 tok/s) (length, cancel=False), expert cache 84.7% hit
+2026-12-12T10:05:08+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 98 of 4,020 tokens, 1 s so far
+2026-12-12T10:05:09+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,176 of 4,020 tokens, 2 s so far
+2026-12-12T10:05:10+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 2,352 of 4,020 tokens, 3 s so far
+2026-12-12T10:05:11+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 3,332 of 4,020 tokens, 4 s so far
+2026-12-12T10:05:12+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 24 tokens in 5 s (69.4 tok/s) (length, cancel=False), expert cache 87.5% hit
+2026-12-12T10:05:14+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 391 of 16,058 tokens, 2 s so far
+2026-12-12T10:05:15+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,566 of 16,058 tokens, 3 s so far
+2026-12-12T10:05:17+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 2,741 of 16,058 tokens, 4 s so far
+2026-12-12T10:05:18+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 4,699 of 16,058 tokens, 6 s so far
+2026-12-12T10:05:20+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 6,657 of 16,058 tokens, 7 s so far
+2026-12-12T10:05:21+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 8,224 of 16,058 tokens, 8 s so far
+2026-12-12T10:05:22+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 9,790 of 16,058 tokens, 10 s so far
+2026-12-12T10:05:23+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 11,357 of 16,058 tokens, 11 s so far
+2026-12-12T10:05:24+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 12,923 of 16,058 tokens, 12 s so far
+2026-12-12T10:05:25+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 14,490 of 16,058 tokens, 13 s so far
+2026-12-12T10:05:27+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 16,057 of 16,058 tokens, 14 s so far
+2026-12-12T10:05:27+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 24 tokens in 15 s (64.4 tok/s) (length, cancel=False), expert cache 90.8% hit
+2026-12-12T10:05:30+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 391 of 16,058 tokens, 3 s so far
+2026-12-12T10:05:31+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,958 of 16,058 tokens, 4 s so far
+2026-12-12T10:05:32+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 4,307 of 16,058 tokens, 5 s so far
+2026-12-12T10:05:34+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 6,266 of 16,058 tokens, 7 s so far
+2026-12-12T10:05:35+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 7,832 of 16,058 tokens, 8 s so far
+2026-12-12T10:05:36+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 9,399 of 16,058 tokens, 9 s so far
+2026-12-12T10:05:37+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 10,965 of 16,058 tokens, 10 s so far
+2026-12-12T10:05:39+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 12,532 of 16,058 tokens, 12 s so far
+2026-12-12T10:05:40+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 14,098 of 16,058 tokens, 13 s so far
+2026-12-12T10:05:41+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 15,665 of 16,058 tokens, 14 s so far
+2026-12-12T10:05:42+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 24 tokens in 15 s (56.6 tok/s) (length, cancel=False), expert cache 90.2% hit
+2026-12-12T10:05:43+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 391 of 16,058 tokens, 2 s so far
+2026-12-12T10:05:45+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,958 of 16,058 tokens, 3 s so far
+2026-12-12T10:05:46+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 4,307 of 16,058 tokens, 5 s so far
+2026-12-12T10:05:48+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 6,266 of 16,058 tokens, 6 s so far
+2026-12-12T10:05:49+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 7,832 of 16,058 tokens, 7 s so far
+2026-12-12T10:05:50+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 9,399 of 16,058 tokens, 8 s so far
+2026-12-12T10:05:51+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 10,965 of 16,058 tokens, 10 s so far
+2026-12-12T10:05:52+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 12,532 of 16,058 tokens, 11 s so far
+2026-12-12T10:05:54+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 14,098 of 16,058 tokens, 12 s so far
+2026-12-12T10:05:55+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 15,665 of 16,058 tokens, 13 s so far
+2026-12-12T10:05:55+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 24 tokens in 14 s (73.1 tok/s) (length, cancel=False), expert cache 93.1% hit
+2026-12-12T10:05:57+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 272 of 546 tokens, 2 s so far
+2026-12-12T10:05:58+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 13 tokens in 2 s (79.2 tok/s) (stop, cancel=False), expert cache 25.2% hit
+2026-12-12T10:05:59+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 643 of 4,048 tokens, 1 s so far
+2026-12-12T10:06:00+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 898 of 4,048 tokens, 2 s so far
+2026-12-12T10:06:01+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,919 of 4,048 tokens, 3 s so far
+2026-12-12T10:06:02+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 2,940 of 4,048 tokens, 4 s so far
+2026-12-12T10:06:03+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 3,876 of 4,048 tokens, 6 s so far
+2026-12-12T10:06:04+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 56 of max 64 tokens, 54.9 tok/s, 7 s
+2026-12-12T10:06:05+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 64 tokens in 7 s (56.8 tok/s) (length, cancel=False), expert cache 74.9% hit
+2026-12-12T10:06:06+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 4,383 of 5,710 tokens, 1 s so far
+2026-12-12T10:06:07+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 5,124 of 5,710 tokens, 2 s so far
+2026-12-12T10:06:08+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 5,710 of 5,710 tokens, 3 s so far
+2026-12-12T10:06:09+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 53 tokens in 4 s (60.4 tok/s) (stop, cancel=False), expert cache 85.6% hit
+2026-12-12T10:06:10+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 6,084 of 9,067 tokens, 1 s so far
+2026-12-12T10:06:11+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 7,051 of 9,067 tokens, 2 s so far
+2026-12-12T10:06:12+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 7,857 of 9,067 tokens, 3 s so far
+2026-12-12T10:06:13+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 8,663 of 9,067 tokens, 4 s so far
+2026-12-12T10:06:14+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 50 tokens in 6 s (62.5 tok/s) (stop, cancel=False), expert cache 89.6% hit
+2026-12-12T10:06:15+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 9,457 of 11,915 tokens, 1 s so far
+2026-12-12T10:06:16+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 10,412 of 11,915 tokens, 2 s so far
+2026-12-12T10:06:18+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 11,231 of 11,915 tokens, 4 s so far
+2026-12-12T10:06:20+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 55 tokens in 5 s (67.1 tok/s) (stop, cancel=False), expert cache 90.5% hit
+2026-12-12T10:06:21+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 12,328 of 14,917 tokens, 1 s so far
+2026-12-12T10:06:22+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 13,190 of 14,917 tokens, 2 s so far
+2026-12-12T10:06:23+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 13,981 of 14,917 tokens, 3 s so far
+2026-12-12T10:06:24+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 14,844 of 14,917 tokens, 5 s so far
+2026-12-12T10:06:25+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 64 tokens in 6 s (65.0 tok/s) (length, cancel=False), expert cache 86.7% hit
+2026-12-12T10:06:27+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 272 of 546 tokens, 2 s so far
+2026-12-12T10:06:27+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 17 tokens in 2 s (65.3 tok/s) (stop, cancel=False), expert cache 35.6% hit
+2026-12-12T10:06:29+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,157 of 4,052 tokens, 1 s so far
+2026-12-12T10:06:30+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 2,178 of 4,052 tokens, 2 s so far
+2026-12-12T10:06:31+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 3,114 of 4,052 tokens, 3 s so far
+2026-12-12T10:06:32+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 3,965 of 4,052 tokens, 5 s so far
+2026-12-12T10:06:33+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 64 tokens in 6 s (66.3 tok/s) (length, cancel=False), expert cache 88.1% hit
+2026-12-12T10:06:34+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 4,426 of 5,714 tokens, 1 s so far
+2026-12-12T10:06:35+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 5,089 of 5,714 tokens, 2 s so far
+2026-12-12T10:06:36+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 5,713 of 5,714 tokens, 3 s so far
+2026-12-12T10:06:37+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 56 tokens in 4 s (63.9 tok/s) (stop, cancel=False), expert cache 91.8% hit
+2026-12-12T10:06:38+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 6,171 of 9,074 tokens, 1 s so far
+2026-12-12T10:06:39+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 7,138 of 9,074 tokens, 2 s so far
+2026-12-12T10:06:40+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 8,025 of 9,074 tokens, 3 s so far
+2026-12-12T10:06:41+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 8,831 of 9,074 tokens, 4 s so far
+2026-12-12T10:06:42+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 53 tokens in 5 s (69.7 tok/s) (stop, cancel=False), expert cache 93.7% hit
+2026-12-12T10:06:44+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 9,535 of 11,925 tokens, 1 s so far
+2026-12-12T10:06:45+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 10,490 of 11,925 tokens, 2 s so far
+2026-12-12T10:06:46+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 11,309 of 11,925 tokens, 3 s so far
+2026-12-12T10:06:47+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 47 tokens in 5 s (71.3 tok/s) (stop, cancel=False), expert cache 94.0% hit
+2026-12-12T10:06:48+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 12,330 of 14,919 tokens, 1 s so far
+2026-12-12T10:06:49+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 13,192 of 14,919 tokens, 2 s so far
+2026-12-12T10:06:51+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 14,055 of 14,919 tokens, 3 s so far
+2026-12-12T10:06:52+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 14,918 of 14,919 tokens, 4 s so far
+2026-12-12T10:06:53+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 61 tokens in 5 s (69.7 tok/s) (stop, cancel=False), expert cache 93.3% hit
+2026-12-12T10:06:54+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 272 of 546 tokens, 2 s so far
+2026-12-12T10:06:55+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 14 tokens in 2 s (84.2 tok/s) (stop, cancel=False), expert cache 32.4% hit
+2026-12-12T10:06:56+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 1,154 of 4,049 tokens, 1 s so far
+2026-12-12T10:06:57+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 2,175 of 4,049 tokens, 2 s so far
+2026-12-12T10:06:58+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 3,197 of 4,049 tokens, 3 s so far
+2026-12-12T10:07:00+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 62 tokens in 5 s (69.0 tok/s) (stop, cancel=False), expert cache 92.7% hit
+2026-12-12T10:07:01+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 4,460 of 5,708 tokens, 1 s so far
+2026-12-12T10:07:02+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 5,161 of 5,708 tokens, 2 s so far
+2026-12-12T10:07:04+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 50 tokens in 4 s (69.1 tok/s) (stop, cancel=False), expert cache 93.2% hit
+2026-12-12T10:07:05+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 6,159 of 9,062 tokens, 1 s so far
+2026-12-12T10:07:06+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 7,126 of 9,062 tokens, 2 s so far
+2026-12-12T10:07:07+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 8,013 of 9,062 tokens, 3 s so far
+2026-12-12T10:07:08+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 8,899 of 9,062 tokens, 4 s so far
+2026-12-12T10:07:09+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 54 tokens in 5 s (70.5 tok/s) (stop, cancel=False), expert cache 95.0% hit
+2026-12-12T10:07:10+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 9,524 of 11,914 tokens, 1 s so far
+2026-12-12T10:07:11+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 10,479 of 11,914 tokens, 2 s so far
+2026-12-12T10:07:13+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 11,367 of 11,914 tokens, 3 s so far
+2026-12-12T10:07:14+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 56 tokens in 5 s (76.8 tok/s) (stop, cancel=False), expert cache 94.3% hit
+2026-12-12T10:07:15+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 12,328 of 14,917 tokens, 1 s so far
+2026-12-12T10:07:16+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 13,262 of 14,917 tokens, 2 s so far
+2026-12-12T10:07:17+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 14,125 of 14,917 tokens, 3 s so far
+2026-12-12T10:07:18+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 14,917 of 14,917 tokens, 4 s so far
+2026-12-12T10:07:19+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 57 tokens in 5 s (74.0 tok/s) (stop, cancel=False), expert cache 92.7% hit
+2026-12-12T10:07:20+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 38 of 78 tokens, 1 s so far
+2026-12-12T10:07:22+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 58 of max 128 tokens, 57.1 tok/s, 2 s
+2026-12-12T10:07:23+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 117 of max 128 tokens, 57.9 tok/s, 3 s
+2026-12-12T10:07:23+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 128 tokens in 4 s (58.0 tok/s) (length, cancel=False), expert cache 72.2% hit
+2026-12-12T10:07:24+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] reading the prompt: 36 of 73 tokens, 1 s so far
+2026-12-12T10:07:25+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 63 of max 128 tokens, 62.4 tok/s, 2 s
+2026-12-12T10:07:26+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 128 tokens in 3 s (64.4 tok/s) (length, cancel=False), expert cache 81.7% hit
+2026-12-12T10:07:27+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 2 of max 128 tokens, 8.0 tok/s, 1 s
+2026-12-12T10:07:28+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 78 of max 128 tokens, 74.8 tok/s, 2 s
+2026-12-12T10:07:29+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 128 tokens in 3 s (75.7 tok/s) (length, cancel=False), expert cache 86.8% hit
+2026-12-12T10:07:30+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 4 of max 128 tokens, 16.0 tok/s, 1 s
+2026-12-12T10:07:31+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 69 of max 128 tokens, 63.8 tok/s, 2 s
+2026-12-12T10:07:32+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 128 tokens in 3 s (64.2 tok/s) (length, cancel=False), expert cache 84.0% hit
+2026-12-12T10:07:33+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 10 of max 128 tokens, 40.0 tok/s, 1 s
+2026-12-12T10:07:34+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 69 of max 128 tokens, 61.3 tok/s, 2 s
+2026-12-12T10:07:35+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 128 tokens in 3 s (61.4 tok/s) (length, cancel=False), expert cache 83.8% hit
+2026-12-12T10:07:36+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 7 of max 128 tokens, 28.0 tok/s, 1 s
+2026-12-12T10:07:37+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] answering: 77 of max 128 tokens, 66.7 tok/s, 2 s
+2026-12-12T10:07:38+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] done: 128 tokens in 3 s (63.2 tok/s) (length, cancel=False), expert cache 85.6% hit
+2026-12-12T10:07:38+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-12T10:07:39+00:00 <host> run-qwen4-baseline.sh[287434]: [strata] stopped

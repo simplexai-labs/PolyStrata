@@ -1,0 +1,36 @@
+== engine-swift.log
+[strata] 2026-12-12 09:42:04 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 16.1 s; 3509 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 09:43:02 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 5.9 s; 3516 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 09:43:40 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 5.9 s; 3517 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 09:44:20 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 5.9 s; 3514 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 09:45:09 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 5.9 s; 3516 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 09:45:58 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 6.1 s; 3517 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 09:46:47 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 5.9 s; 3517 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 09:53:41 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 14.9 s; 3538 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 10:00:38 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 15.1 s; 3538 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 10:07:42 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 12.0 s; 3538 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 10:11:06 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 6.3 s; 3538 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 10:16:57 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 12.3 s; 3538 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+== engine-qwen4-baseline.log
+[strata] 2026-12-12 09:50:00 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <poly13-data>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <job-dir>/setup/qwen4-baseline-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 16.7 s; 3537 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 09:57:06 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <poly13-data>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <job-dir>/setup/qwen4-baseline-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 13.7 s; 3537 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 10:04:07 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <poly13-data>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <job-dir>/setup/qwen4-baseline-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 15.6 s; 3537 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 10:13:55 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <poly13-data>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <job-dir>/setup/qwen4-baseline-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 13.7 s; 3537 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads
+[strata] 2026-12-12 10:17:55 engine started: <poly13-checkout>/terminal/engine-poly/strata-poly --serve --model <poly13-data>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <job-dir>/setup/qwen4-baseline-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: loaded in 16.6 s; 3537 of 10496 routed experts in VRAM (6.8 GiB), 7 CPU threads

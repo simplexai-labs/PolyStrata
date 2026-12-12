@@ -1,0 +1,123 @@
+2026-12-12T10:11:06+00:00 <host> run-swift-qwen4.sh[291031]: loading the model (the first start takes a minute or two) ...
+2026-12-12T10:11:06+00:00 <host> run-swift-qwen4.sh[291031]: [strata] starting the engine: reading the model's weights ...
+2026-12-12T10:11:12+00:00 <host> run-swift-qwen4.sh[291031]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-12T10:11:12+00:00 <host> run-swift-qwen4.sh[291031]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-12T10:11:12+00:00 <host> run-swift-qwen4.sh[291031]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-12T10:11:14+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 683 of 28,044 tokens, 1 s so far
+2026-12-12T10:11:16+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 2,735 of 28,044 tokens, 3 s so far
+2026-12-12T10:11:18+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 5,471 of 28,044 tokens, 5 s so far
+2026-12-12T10:11:20+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 8,207 of 28,044 tokens, 7 s so far
+2026-12-12T10:11:21+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 9,575 of 28,044 tokens, 8 s so far
+2026-12-12T10:11:22+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 10,943 of 28,044 tokens, 9 s so far
+2026-12-12T10:11:24+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 13,679 of 28,044 tokens, 11 s so far
+2026-12-12T10:11:26+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 16,415 of 28,044 tokens, 13 s so far
+2026-12-12T10:11:28+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 19,151 of 28,044 tokens, 15 s so far
+2026-12-12T10:11:30+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 21,887 of 28,044 tokens, 17 s so far
+2026-12-12T10:11:32+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 24,623 of 28,044 tokens, 19 s so far
+2026-12-12T10:11:34+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 27,359 of 28,044 tokens, 21 s so far
+2026-12-12T10:11:35+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 9 tokens in 22 s (85.8 tok/s) (stop, cancel=False), expert cache 57.5% hit
+2026-12-12T10:11:38+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 683 of 28,044 tokens, 3 s so far
+2026-12-12T10:11:39+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 2,735 of 28,044 tokens, 4 s so far
+2026-12-12T10:11:41+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 5,471 of 28,044 tokens, 6 s so far
+2026-12-12T10:11:43+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 8,207 of 28,044 tokens, 8 s so far
+2026-12-12T10:11:45+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 10,943 of 28,044 tokens, 10 s so far
+2026-12-12T10:11:47+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 13,679 of 28,044 tokens, 12 s so far
+2026-12-12T10:11:49+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 16,415 of 28,044 tokens, 14 s so far
+2026-12-12T10:11:51+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 19,151 of 28,044 tokens, 16 s so far
+2026-12-12T10:11:53+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 21,887 of 28,044 tokens, 18 s so far
+2026-12-12T10:11:55+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 24,623 of 28,044 tokens, 20 s so far
+2026-12-12T10:11:57+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 27,359 of 28,044 tokens, 22 s so far
+2026-12-12T10:11:57+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 9 tokens in 23 s (121.3 tok/s) (stop, cancel=False), expert cache 77.0% hit
+2026-12-12T10:12:00+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 12,672 of 28,045 tokens, 2 s so far
+2026-12-12T10:12:01+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 14,209 of 28,045 tokens, 3 s so far
+2026-12-12T10:12:02+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 16,130 of 28,045 tokens, 5 s so far
+2026-12-12T10:12:04+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 18,052 of 28,045 tokens, 6 s so far
+2026-12-12T10:12:05+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 19,589 of 28,045 tokens, 7 s so far
+2026-12-12T10:12:06+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 21,126 of 28,045 tokens, 8 s so far
+2026-12-12T10:12:07+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 22,663 of 28,045 tokens, 10 s so far
+2026-12-12T10:12:08+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 24,201 of 28,045 tokens, 11 s so far
+2026-12-12T10:12:10+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 25,738 of 28,045 tokens, 12 s so far
+2026-12-12T10:12:11+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 27,275 of 28,045 tokens, 13 s so far
+2026-12-12T10:12:12+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 10 tokens in 14 s (59.4 tok/s) (stop, cancel=False), expert cache 81.3% hit
+2026-12-12T10:12:13+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 178 of 7,325 tokens, 1 s so far
+2026-12-12T10:12:14+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 1,607 of 7,325 tokens, 3 s so far
+2026-12-12T10:12:15+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 3,036 of 7,325 tokens, 4 s so far
+2026-12-12T10:12:17+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 4,465 of 7,325 tokens, 5 s so far
+2026-12-12T10:12:18+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 5,894 of 7,325 tokens, 6 s so far
+2026-12-12T10:12:19+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 7,324 of 7,325 tokens, 7 s so far
+2026-12-12T10:12:19+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 9 tokens in 7 s (118.6 tok/s) (stop, cancel=False), expert cache 87.3% hit
+2026-12-12T10:12:20+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 178 of 7,325 tokens, 1 s so far
+2026-12-12T10:12:21+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 1,607 of 7,325 tokens, 2 s so far
+2026-12-12T10:12:23+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 3,036 of 7,325 tokens, 3 s so far
+2026-12-12T10:12:24+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 4,465 of 7,325 tokens, 5 s so far
+2026-12-12T10:12:25+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 5,894 of 7,325 tokens, 6 s so far
+2026-12-12T10:12:26+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 7,324 of 7,325 tokens, 7 s so far
+2026-12-12T10:12:26+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 9 tokens in 7 s (123.8 tok/s) (stop, cancel=False), expert cache 89.0% hit
+2026-12-12T10:12:28+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 2,305 of 7,326 tokens, 1 s so far
+2026-12-12T10:12:29+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 3,592 of 7,326 tokens, 2 s so far
+2026-12-12T10:12:30+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 4,879 of 7,326 tokens, 3 s so far
+2026-12-12T10:12:31+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 6,037 of 7,326 tokens, 5 s so far
+2026-12-12T10:12:32+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 7,067 of 7,326 tokens, 6 s so far
+2026-12-12T10:12:32+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 10 tokens in 6 s (85.3 tok/s) (stop, cancel=False), expert cache 90.7% hit
+2026-12-12T10:12:34+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 350 of 14,378 tokens, 1 s so far
+2026-12-12T10:12:35+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 1,753 of 14,378 tokens, 2 s so far
+2026-12-12T10:12:36+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 3,857 of 14,378 tokens, 4 s so far
+2026-12-12T10:12:38+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 5,610 of 14,378 tokens, 5 s so far
+2026-12-12T10:12:39+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 7,363 of 14,378 tokens, 7 s so far
+2026-12-12T10:12:40+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 9,117 of 14,378 tokens, 8 s so far
+2026-12-12T10:12:42+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 10,519 of 14,378 tokens, 9 s so far
+2026-12-12T10:12:43+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 11,922 of 14,378 tokens, 10 s so far
+2026-12-12T10:12:44+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 13,325 of 14,378 tokens, 11 s so far
+2026-12-12T10:12:45+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 10 tokens in 12 s (95.6 tok/s) (stop, cancel=False), expert cache 92.5% hit
+2026-12-12T10:12:46+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 6,344 of 14,376 tokens, 1 s so far
+2026-12-12T10:12:47+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 7,750 of 14,376 tokens, 2 s so far
+2026-12-12T10:12:48+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 9,356 of 14,376 tokens, 4 s so far
+2026-12-12T10:12:50+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 10,962 of 14,376 tokens, 5 s so far
+2026-12-12T10:12:51+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 12,568 of 14,376 tokens, 7 s so far
+2026-12-12T10:12:53+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 14,174 of 14,376 tokens, 8 s so far
+2026-12-12T10:12:53+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 9 tokens in 8 s (138.9 tok/s) (stop, cancel=False), expert cache 95.4% hit
+2026-12-12T10:12:54+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 6,344 of 14,376 tokens, 1 s so far
+2026-12-12T10:12:55+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 7,750 of 14,376 tokens, 2 s so far
+2026-12-12T10:12:57+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 9,356 of 14,376 tokens, 4 s so far
+2026-12-12T10:12:58+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 10,962 of 14,376 tokens, 5 s so far
+2026-12-12T10:12:59+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 12,568 of 14,376 tokens, 7 s so far
+2026-12-12T10:13:01+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 14,174 of 14,376 tokens, 8 s so far
+2026-12-12T10:13:01+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 9 tokens in 8 s (118.4 tok/s) (stop, cancel=False), expert cache 95.4% hit
+2026-12-12T10:13:03+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 2,682 of 28,044 tokens, 2 s so far
+2026-12-12T10:13:04+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 4,584 of 28,044 tokens, 3 s so far
+2026-12-12T10:13:06+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 7,120 of 28,044 tokens, 5 s so far
+2026-12-12T10:13:08+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 9,656 of 28,044 tokens, 7 s so far
+2026-12-12T10:13:10+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 12,192 of 28,044 tokens, 9 s so far
+2026-12-12T10:13:12+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 14,728 of 28,044 tokens, 11 s so far
+2026-12-12T10:13:14+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 17,264 of 28,044 tokens, 13 s so far
+2026-12-12T10:13:16+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 19,800 of 28,044 tokens, 15 s so far
+2026-12-12T10:13:18+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 22,336 of 28,044 tokens, 17 s so far
+2026-12-12T10:13:20+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 24,872 of 28,044 tokens, 19 s so far
+2026-12-12T10:13:22+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 27,408 of 28,044 tokens, 21 s so far
+2026-12-12T10:13:23+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 9 tokens in 22 s (118.4 tok/s) (stop, cancel=False), expert cache 96.0% hit
+2026-12-12T10:13:25+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 12,672 of 28,044 tokens, 2 s so far
+2026-12-12T10:13:26+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 14,209 of 28,044 tokens, 3 s so far
+2026-12-12T10:13:27+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 15,746 of 28,044 tokens, 4 s so far
+2026-12-12T10:13:28+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 17,283 of 28,044 tokens, 5 s so far
+2026-12-12T10:13:29+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 18,820 of 28,044 tokens, 7 s so far
+2026-12-12T10:13:31+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 20,357 of 28,044 tokens, 8 s so far
+2026-12-12T10:13:32+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 21,894 of 28,044 tokens, 9 s so far
+2026-12-12T10:13:33+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 23,431 of 28,044 tokens, 10 s so far
+2026-12-12T10:13:34+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 24,968 of 28,044 tokens, 12 s so far
+2026-12-12T10:13:36+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 26,505 of 28,044 tokens, 13 s so far
+2026-12-12T10:13:37+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 28,043 of 28,044 tokens, 14 s so far
+2026-12-12T10:13:37+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 9 tokens in 14 s (136.2 tok/s) (stop, cancel=False), expert cache 96.1% hit
+2026-12-12T10:13:38+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 12,672 of 28,045 tokens, 2 s so far
+2026-12-12T10:13:40+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 14,209 of 28,045 tokens, 3 s so far
+2026-12-12T10:13:41+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 15,746 of 28,045 tokens, 4 s so far
+2026-12-12T10:13:42+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 17,283 of 28,045 tokens, 5 s so far
+2026-12-12T10:13:43+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 18,820 of 28,045 tokens, 6 s so far
+2026-12-12T10:13:44+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 20,358 of 28,045 tokens, 8 s so far
+2026-12-12T10:13:46+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 21,895 of 28,045 tokens, 9 s so far
+2026-12-12T10:13:47+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 23,432 of 28,045 tokens, 10 s so far
+2026-12-12T10:13:48+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 24,969 of 28,045 tokens, 11 s so far
+2026-12-12T10:13:49+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 26,506 of 28,045 tokens, 13 s so far
+2026-12-12T10:13:51+00:00 <host> run-swift-qwen4.sh[291031]: [strata] reading the prompt: 28,044 of 28,045 tokens, 14 s so far
+2026-12-12T10:13:51+00:00 <host> run-swift-qwen4.sh[291031]: [strata] done: 10 tokens in 14 s (85.5 tok/s) (stop, cancel=False), expert cache 96.7% hit
+2026-12-12T10:13:51+00:00 <host> run-swift-qwen4.sh[291031]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-12T10:13:52+00:00 <host> run-swift-qwen4.sh[291031]: [strata] stopped

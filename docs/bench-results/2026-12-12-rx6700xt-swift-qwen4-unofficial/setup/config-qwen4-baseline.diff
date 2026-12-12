@@ -1,0 +1,12 @@
+9c9
+<   "<poly13-data>/packs/qwen4-ud-q4_k_xl/expert-profile.txt",
+---
+>   "<job-dir>/setup/qwen4-baseline-profile.txt",
+19c19
+<  "log": "<poly13-checkout>/terminal/strata-qwen4-ud-q4_k_xl.log",
+---
+>  "log": "<poly13-checkout>/terminal/strata-qwen4-baseline.log",
+32c32
+<   "<poly13-data>/packs/qwen4-ud-q4_k_xl/expert-profile.txt",
+---
+>   "<job-dir>/setup/qwen4-baseline-profile.txt",

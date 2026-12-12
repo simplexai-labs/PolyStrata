@@ -1,0 +1,41 @@
+{
+ "model": "swift-qwen4-35b-a3b-q4_k_xl",
+ "backend": "qwen4exp",
+ "quantization": "Q4_K_XL",
+ "context": 32768,
+ "max_tokens": 256,
+ "runs": [
+  {
+   "prompt": "short",
+   "prompt_tokens": 33,
+   "output_tokens": 240,
+   "ttft_s": 0.42,
+   "prefill_tok_s": 79.5,
+   "decode_tok_s": 60.6,
+   "cache_hit_rate": 0.862,
+   "mtp_offered": 182,
+   "mtp_accepted": 116,
+   "mtp_acceptance": 0.637,
+   "vram_peak_gib": 11.57,
+   "ram_peak_gib": 1.22,
+   "gpu_util_mean": 68.8,
+   "cpu_util_mean": 45.7
+  },
+  {
+   "prompt": "long-24000",
+   "prompt_tokens": 31769,
+   "output_tokens": 254,
+   "ttft_s": 25.601,
+   "prefill_tok_s": 1267.6,
+   "decode_tok_s": 69.2,
+   "cache_hit_rate": 0.844,
+   "mtp_offered": 186,
+   "mtp_accepted": 147,
+   "mtp_acceptance": 0.79,
+   "vram_peak_gib": 11.81,
+   "ram_peak_gib": 2.54,
+   "gpu_util_mean": 91.4,
+   "cpu_util_mean": 20.6
+  }
+ ]
+}

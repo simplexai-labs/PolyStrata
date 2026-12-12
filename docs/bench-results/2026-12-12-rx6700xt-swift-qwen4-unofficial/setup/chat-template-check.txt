@@ -1,0 +1,7 @@
+general.architecture: swift='qwen4exp' qwen4='qwen4exp'
+general.basename: swift=None qwen4=None
+general.finetune: swift=None qwen4=None
+general.name: swift='Src' qwen4='Qwen4-35B-A3B'
+template sha256[:16]: swift_gguf 50383841da44f207 qwen4_gguf 50383841da44f207 pack_jinja 50383841da44f207
+swift_gguf == qwen4_gguf: True
+swift_gguf == pack_jinja: True

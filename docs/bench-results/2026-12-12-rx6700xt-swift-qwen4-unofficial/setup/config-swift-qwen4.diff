@@ -1,0 +1,26 @@
+5c5
+<   "<poly13-data>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+---
+>   "<swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+9c9
+<   "<poly13-data>/packs/qwen4-ud-q4_k_xl/expert-profile.txt",
+---
+>   "<swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt",
+16,17c16,17
+<  "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
+<  "display_name": "Qwen4-35B-A3B UD-Q4_K_XL",
+---
+>  "model_name": "swift-qwen4-35b-a3b-q4_k_xl",
+>  "display_name": "Swift-Qwen4-35B-A3B Q4_K_XL (UNOFFICIAL, not setup-pinned)",
+19c19
+<  "log": "<poly13-checkout>/terminal/strata-qwen4-ud-q4_k_xl.log",
+---
+>  "log": "<poly13-checkout>/terminal/strata-swift-qwen4.log",
+28c28
+<   "<poly13-data>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+---
+>   "<swift-dir>/models/swift-qwen4-Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+32c32
+<   "<poly13-data>/packs/qwen4-ud-q4_k_xl/expert-profile.txt",
+---
+>   "<swift-dir>/packs/swift-qwen4-q4_k_xl/expert-profile.txt",

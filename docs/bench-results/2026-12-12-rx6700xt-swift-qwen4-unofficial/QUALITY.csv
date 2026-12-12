@@ -1,0 +1,12 @@
+id,kind,swift_correct,swift_thinking_tokens,swift_completion_tokens,swift_finish,qwen4_correct,qwen4_thinking_tokens,qwen4_completion_tokens,qwen4_finish
+gsm8k-test-0,math,True,24,86,stop,True,24,86,stop
+gsm8k-test-1,math,True,16,68,stop,True,23,98,stop
+gsm8k-test-2,math,True,295,501,stop,True,213,390,stop
+gsm8k-test-3,math,True,106,169,stop,True,89,144,stop
+gsm8k-test-4,math,True,43,172,stop,True,74,237,stop
+HumanEval/0,code,True,10,187,stop,True,19,198,stop
+HumanEval/1,code,True,126,365,stop,True,19,252,stop
+HumanEval/2,code,True,31,129,stop,True,122,224,stop
+HumanEval/3,code,True,3,161,stop,True,3,161,stop
+HumanEval/4,code,True,147,312,stop,True,89,254,stop
+TOTAL,,10/10,801,2150,,10/10,675,2044,

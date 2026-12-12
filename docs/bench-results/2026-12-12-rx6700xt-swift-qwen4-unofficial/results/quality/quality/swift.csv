@@ -1,0 +1,11 @@
+id,kind,status,correct,thinking_tokens,answer_tokens,completion_tokens,finish_reason,seconds,extracted_or_note
+gsm8k-test-0,math,run,True,24,60,86,stop,8.2,18
+gsm8k-test-1,math,run,True,16,50,68,stop,2.2,3
+gsm8k-test-2,math,run,True,295,204,501,stop,8.1,70000
+gsm8k-test-3,math,run,True,106,61,169,stop,3.0,540
+gsm8k-test-4,math,run,True,43,127,172,stop,2.9,20
+HumanEval/0,code,run,True,10,175,187,stop,3.1,
+HumanEval/1,code,run,True,126,237,365,stop,4.6,
+HumanEval/2,code,run,True,31,96,129,stop,2.1,
+HumanEval/3,code,run,True,3,156,161,stop,2.2,
+HumanEval/4,code,run,True,147,163,312,stop,3.9,

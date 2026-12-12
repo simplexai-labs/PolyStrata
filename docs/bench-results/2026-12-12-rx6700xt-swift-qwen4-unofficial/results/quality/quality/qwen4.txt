@@ -1,0 +1,11 @@
+gsm8k-test-0: OK  think 24 answer 60 total 86 stop 6s 18
+gsm8k-test-1: OK  think 23 answer 73 total 98 stop 2s 3
+gsm8k-test-2: OK  think 213 answer 175 total 390 stop 6s 70000
+gsm8k-test-3: OK  think 89 answer 53 total 144 stop 3s 540
+gsm8k-test-4: OK  think 74 answer 161 total 237 stop 4s 20
+HumanEval/0: OK  think 19 answer 177 total 198 stop 3s 
+HumanEval/1: OK  think 19 answer 231 total 252 stop 4s 
+HumanEval/2: OK  think 122 answer 100 total 224 stop 4s 
+HumanEval/3: OK  think 3 answer 156 total 161 stop 2s 
+HumanEval/4: OK  think 89 answer 163 total 254 stop 4s 
+correct 10/10; thinking tokens total 675

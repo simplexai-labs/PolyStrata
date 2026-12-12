@@ -1,0 +1,58 @@
+2026-12-12T10:16:57+00:00 <host> run-swift-qwen4.sh[292513]: loading the model (the first start takes a minute or two) ...
+2026-12-12T10:16:57+00:00 <host> run-swift-qwen4.sh[292513]: [strata] starting the engine: reading the model's weights ...
+2026-12-12T10:17:10+00:00 <host> run-swift-qwen4.sh[292513]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-12T10:17:10+00:00 <host> run-swift-qwen4.sh[292513]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-12T10:17:10+00:00 <host> run-swift-qwen4.sh[292513]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-12T10:17:11+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:15+00:00 <host> run-swift-qwen4.sh[292513]: [strata] reading the prompt: 54 of 109 tokens, 5 s so far
+2026-12-12T10:17:17+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 15 of budget 3072 (max 4096) tokens, 14.4 tok/s, 6 s
+2026-12-12T10:17:18+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 37 of max 4096 tokens, 17.7 tok/s, 7 s
+2026-12-12T10:17:19+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 80 of max 4096 tokens, 25.8 tok/s, 8 s
+2026-12-12T10:17:19+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 86 tokens in 8 s (26.8 tok/s) (stop, cancel=False), expert cache 72.7% hit
+2026-12-12T10:17:19+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:20+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 2 of budget 3072 (max 4096) tokens, 8.0 tok/s, 1 s
+2026-12-12T10:17:21+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 52 of max 4096 tokens, 50.6 tok/s, 2 s
+2026-12-12T10:17:21+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 68 tokens in 2 s (56.2 tok/s) (stop, cancel=False), expert cache 84.7% hit
+2026-12-12T10:17:21+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:22+00:00 <host> run-swift-qwen4.sh[292513]: [strata] reading the prompt: 101 of 101 tokens, 2 s so far
+2026-12-12T10:17:23+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 67 of budget 3072 (max 4096) tokens, 67.0 tok/s, 3 s
+2026-12-12T10:17:24+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 131 of budget 3072 (max 4096) tokens, 64.8 tok/s, 4 s
+2026-12-12T10:17:25+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 214 of budget 3072 (max 4096) tokens, 70.8 tok/s, 5 s
+2026-12-12T10:17:27+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 288 of budget 3072 (max 4096) tokens, 71.3 tok/s, 6 s
+2026-12-12T10:17:28+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 375 of max 4096 tokens, 74.2 tok/s, 7 s
+2026-12-12T10:17:29+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 460 of max 4096 tokens, 76.0 tok/s, 8 s
+2026-12-12T10:17:29+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 501 tokens in 8 s (76.9 tok/s) (stop, cancel=False), expert cache 85.7% hit
+2026-12-12T10:17:29+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:30+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 15 of budget 3072 (max 4096) tokens, 59.4 tok/s, 1 s
+2026-12-12T10:17:31+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 94 of budget 3072 (max 4096) tokens, 74.6 tok/s, 2 s
+2026-12-12T10:17:32+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 169 tokens in 3 s (76.1 tok/s) (stop, cancel=False), expert cache 84.4% hit
+2026-12-12T10:17:32+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:33+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 10 of budget 3072 (max 4096) tokens, 40.0 tok/s, 1 s
+2026-12-12T10:17:34+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 99 of max 4096 tokens, 85.8 tok/s, 2 s
+2026-12-12T10:17:35+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 172 tokens in 3 s (87.1 tok/s) (stop, cancel=False), expert cache 83.9% hit
+2026-12-12T10:17:35+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:36+00:00 <host> run-swift-qwen4.sh[292513]: [strata] reading the prompt: 171 of 171 tokens, 1 s so far
+2026-12-12T10:17:37+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 79 of max 4096 tokens, 76.4 tok/s, 2 s
+2026-12-12T10:17:38+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 185 of max 4096 tokens, 90.3 tok/s, 3 s
+2026-12-12T10:17:38+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 187 tokens in 3 s (91.2 tok/s) (stop, cancel=False), expert cache 60.4% hit
+2026-12-12T10:17:38+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:39+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 6 of budget 3072 (max 4096) tokens, 24.0 tok/s, 1 s
+2026-12-12T10:17:40+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 94 of budget 3072 (max 4096) tokens, 79.4 tok/s, 2 s
+2026-12-12T10:17:41+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 209 of max 4096 tokens, 93.7 tok/s, 3 s
+2026-12-12T10:17:42+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 313 of max 4096 tokens, 96.0 tok/s, 4 s
+2026-12-12T10:17:43+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 365 tokens in 5 s (97.4 tok/s) (stop, cancel=False), expert cache 77.5% hit
+2026-12-12T10:17:43+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:44+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 16 of budget 3072 (max 4096) tokens, 61.1 tok/s, 1 s
+2026-12-12T10:17:45+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 125 of max 4096 tokens, 97.4 tok/s, 2 s
+2026-12-12T10:17:45+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 129 tokens in 2 s (98.1 tok/s) (stop, cancel=False), expert cache 74.3% hit
+2026-12-12T10:17:45+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:46+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 9 of max 4096 tokens, 36.0 tok/s, 1 s
+2026-12-12T10:17:47+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 135 of max 4096 tokens, 114.1 tok/s, 2 s
+2026-12-12T10:17:47+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 161 tokens in 2 s (116.2 tok/s) (stop, cancel=False), expert cache 76.1% hit
+2026-12-12T10:17:47+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking limited to 3072 of max_tokens 4096 so the answer has room ("answer_room": false in the config turns this off)
+2026-12-12T10:17:48+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 9 of budget 3072 (max 4096) tokens, 36.0 tok/s, 1 s
+2026-12-12T10:17:49+00:00 <host> run-swift-qwen4.sh[292513]: [strata] thinking: 108 of budget 3072 (max 4096) tokens, 91.1 tok/s, 2 s
+2026-12-12T10:17:50+00:00 <host> run-swift-qwen4.sh[292513]: [strata] answering: 198 of max 4096 tokens, 90.4 tok/s, 3 s
+2026-12-12T10:17:51+00:00 <host> run-swift-qwen4.sh[292513]: [strata] done: 312 tokens in 4 s (103.6 tok/s) (stop, cancel=False), expert cache 78.3% hit
+2026-12-12T10:17:51+00:00 <host> run-swift-qwen4.sh[292513]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-12T10:17:52+00:00 <host> run-swift-qwen4.sh[292513]: [strata] stopped
