@@ -13112,6 +13112,8 @@ void Engine::next_copy(int il, int j) {
         ck(cudaMemcpyAsync(stage_ + down_at, next_pin_[b] + down_at, (size_t) m * LJ.d_bytes, cudaMemcpyHostToDevice,
                            cs(up_)),
            "expert staging");
+        stats_.htod_bytes += (int64_t) ((size_t) m * (LJ.gu_step + LJ.d_bytes));
+        stats_.htod_count += 2;
         ck(cudaMemsetAsync(stage_ + down_at + (size_t) m * LJ.d_bytes, 0, kTail, cs(up_)), "expert staging");
         ck(cudaEventRecord((cudaEvent_t) next_ev_[b], cs(up_)), "expert staging");
         next_il_[b] = -1;   // (a read after this one gathers them again)
