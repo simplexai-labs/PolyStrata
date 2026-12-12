@@ -197,9 +197,12 @@ __device__ __forceinline__ void i8m_cp_wait() {
 #define I8M_WMMA 0
 #define I8M_DOT4 1
 #elif defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1033__) || \
-                             defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__) || defined(__gfx1010__))
+                             defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__) || defined(__gfx1010__) || \
+                             defined(__gfx1011__) || defined(__gfx1012__))
 // gfx1010 (RDNA1) has no dot instructions: its __dp4a is the SDWA sequence (hip_compat/intrinsics.hpp, change 1 of
 // STRATA_AMD_COMMUNITY_TUNING), and the host takes this body for it while that switch is on (i8m_card())
+// gfx1011/gfx1012 (Navi 12/14): the host takes this body too (i8m_gfx1010()), so the pass must compile it, or the
+// launched kernel is empty and the prompt's expert products are never written; their __dp4a is the native sdot4.
 #define I8M_DOT4 1
 #else
 #define I8M_DOT4 0
@@ -1348,7 +1351,10 @@ std::atomic<bool> i8m_turing{false};
 // UD-IQ4_XS, a 6,000-token prompt: 206 -> 451 tokens/s.  With STRATA_AMD_COMMUNITY_TUNING (whose change 1 is the SDWA
 // dot product this body runs on); STRATA_PF_I8MMA=0 keeps the halves, as on every card.
 static bool i8m_gfx1010(const char* gcn) {
-    return strata::amd_community::tuning_on() && strata::kernels::gfx_arch_is(gcn, "gfx1010");
+    // gfx1011 (Navi 12) and gfx1012 (Navi 14): the same RDNA1 body as gfx1010, with a native sdot4
+    return strata::amd_community::tuning_on() &&
+           (strata::kernels::gfx_arch_is(gcn, "gfx1010") || strata::kernels::gfx_arch_is(gcn, "gfx1011") ||
+            strata::kernels::gfx_arch_is(gcn, "gfx1012"));
 }
 #endif
 
