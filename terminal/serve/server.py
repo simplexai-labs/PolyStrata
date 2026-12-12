@@ -98,10 +98,10 @@ from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file spli
     LOOP_CHECK_EVERY,
     LOOP_COVERAGE,
     LOOP_HESITATION_THRESHOLD,
-    LOOP_WRAP_CHECK_EVERY,
     LOOP_HISTORY_WORDS,
     LOOP_TAIL_CHARS,
     LOOP_TAIL_PERIOD,
+    LOOP_WRAP_CHECK_EVERY,
     LOW_EFFORT,
     PAR_COUNTERS,
     PICTURE_FORMATS,
@@ -9004,6 +9004,23 @@ class Service:
                     s["phase"] = "tool call complete"
                 s["tail"] = ((s.get("tail") or "") + (ev.text or ""))[-600:]
 
+    def _record_reasoning_recovery(self, st, trace, count, coverage, *, hesitation_score=None):
+        """Record a continuation. Only wrap mode adds scores to /status."""
+        fields = {"reasoning_recoveries": count}
+        if trace is not None or hesitation_score is not None:
+            fields["reasoning_repeat_coverage"] = round(coverage, 3)
+        if hesitation_score is not None:
+            fields["reasoning_hesitation_score"] = round(hesitation_score, 3)
+        with self.status_lock:
+            if hesitation_score is None:
+                st["reasoning_recoveries"] = count
+            else:
+                st.update(fields)
+                if self.live_reqs and st is next(reversed(self.live_reqs.values()))[0]:
+                    self.status.update(fields)   # /status shows the newest parallel request
+            if trace is not None:
+                trace.update(fields)
+
     def _progress(self, last_print, every=1.0, st=None):
         """A progress line in the server window every `every` seconds while a request runs."""
         now = time.time()
@@ -9167,9 +9184,10 @@ class Service:
         nf_retried = False                              # #879: the request was sent again after non-finite logits
         timings, before = None, None                    # this request's timings; the engine's `last` before it
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
-        loop_check_step = LOOP_WRAP_CHECK_EVERY if self.reasoning_loop_recovery == "wrap" else LOOP_CHECK_EVERY
-        looped, next_loop_check = False, loop_check_step        # #728: reasoning that repeats whole passages
-        loop_wrap, hesitation_score = False, 0.0
+        loop_recovery = self.reasoning_loop_recovery
+        wrap_loops = loop_recovery == "wrap"
+        loop_check_step = LOOP_WRAP_CHECK_EVERY if wrap_loops else LOOP_CHECK_EVERY
+        looped, next_loop_check = False, loop_check_step        # #728: reasoning that loops
         loop_guard = DegenerateLoopGuard(self.tok) if self.degenerate_loop_guard else None
         degenerate_loop: str | None = None
         last_unread = 0
@@ -9288,6 +9306,11 @@ class Service:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids),
                                   generated=0, started=time.time(), first_token=None, tool=None, tail="",
                                   max_tokens=max_new, reasoning_recoveries=0, thinking_budget=budget)
+                        if wrap_loops:
+                            st.update(reasoning_repeat_coverage=None, reasoning_hesitation_score=None)
+                        elif "reasoning_hesitation_score" in self.status:   # switched from a model with wrap enabled
+                            self.status.pop("reasoning_hesitation_score")
+                            self.status.pop("reasoning_repeat_coverage", None)
                         if par:
                             self.live_reqs[id(st)] = (st, rate)
                             self.status.update(st)
@@ -9334,8 +9357,8 @@ class Service:
                             cancel._strata_yield_batches = True
                         gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, embeddings=emb) if emb \
                             else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
-                        recover_prompt = None
-                        seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
+                        recover_prompt, loop_wrap_score = None, None
+                        seg, wrap, leaving = [], False, False   # this pass's tokens; wrap up the thinking; closed
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
                         opens = False                   # the thinking is over: write the forced call's opening
                         try:
@@ -9382,7 +9405,7 @@ class Service:
                                             cap_n = max(0, max_new - n)
                                             if (
                                                 field == "reasoning_content"
-                                                and self.reasoning_loop_recovery
+                                                and loop_recovery
                                                 and not recovery_count
                                             ):
                                                 cap_n = min(cap_n, max(0, next_loop_check - n - 1))
@@ -9423,7 +9446,7 @@ class Service:
                                                         run_tok = tid
                                                     if field == "reasoning_content":
                                                         thinking_n += consumed
-                                                        if self.reasoning_loop_recovery:
+                                                        if loop_recovery:
                                                             reasoning_text += joined
                                                     else:
                                                         hold.record_plain_sent(joined)
@@ -9500,7 +9523,7 @@ class Service:
                                         last_print = self._progress(last_print, st=st)
                                         last_print_pc = now_pc
                                     for ev in evs:
-                                        if self.reasoning_loop_recovery and ev.kind == "reasoning":
+                                        if loop_recovery and ev.kind == "reasoning":
                                             reasoning_text += ev.text or ""
                                         if ev.kind in ("content", "tool_start", "tool_call"):
                                             answered = True
@@ -9539,28 +9562,20 @@ class Service:
                                                 finish = "length"
                                                 stop_gen = True
                                                 break
-                                    if (self.reasoning_loop_recovery and not recovery_count and parser.state == "reasoning"
+                                    if (loop_recovery and not recovery_count and parser.state == "reasoning"
                                             and n >= next_loop_check and not parser.buf and not parser.pending
-                                            and not detok.pending()):
+                                            and not detok.pending() and (not wrap_loops or parser.clean)):
                                         next_loop_check = n + loop_check_step
                                         repeat_coverage = reasoning_repeat_coverage(reasoning_text)
-                                        if self.reasoning_loop_recovery == "wrap":
+                                        if wrap_loops:
                                             hesitation_score = reasoning_hesitation_score(reasoning_text)
-                                            if ((repeat_coverage >= LOOP_COVERAGE
-                                                    or hesitation_score >= LOOP_HESITATION_THRESHOLD)
-                                                    and parser.clean and not detok.pending()):
-                                                recovery_count += 1
-                                                wrap = True
-                                                loop_wrap = True
-                                                with self.status_lock:
-                                                    st["reasoning_recoveries"] = recovery_count
-                                                if trace is not None:
-                                                    trace["reasoning_recoveries"] = recovery_count
-                                                    trace["reasoning_repeat_coverage"] = round(repeat_coverage, 3)
-                                                    trace["reasoning_hesitation_score"] = round(hesitation_score, 3)
+                                            if (repeat_coverage >= LOOP_COVERAGE
+                                                    or hesitation_score >= LOOP_HESITATION_THRESHOLD):
+                                                loop_wrap_score = hesitation_score
+                                                wrap = stop_gen = True   # leave both token loops before continuing
                                                 break
                                         elif repeat_coverage >= LOOP_COVERAGE:
-                                            if self.reasoning_loop_recovery == "stop":
+                                            if loop_recovery == "stop":
                                                 looped = True        # #728: end the reply here, as for a repeated token
                                                 stop_gen = True
                                                 break
@@ -9656,11 +9671,7 @@ class Service:
                                              for k in ("temperature", "presence_penalty")):
                                 sampling = {**(sampling or {}), "temperature": want[0], "presence_penalty": want[1]}
                             prompt = recover_prompt
-                            with self.status_lock:
-                                st["reasoning_recoveries"] = recovery_count
-                            if trace is not None:
-                                trace["reasoning_recoveries"] = recovery_count
-                                trace["reasoning_repeat_coverage"] = round(repeat_coverage, 3)
+                            self._record_reasoning_recovery(st, trace, recovery_count, repeat_coverage)
                             print(f"[strata] repeated reasoning detected at {n} tokens "
                                   f"(coverage={repeat_coverage:.3f}); resuming the same output with the low-effort "
                                   "instruction (reasoning_loop_recovery)", flush=True)
@@ -9749,8 +9760,8 @@ class Service:
                             break
                         if not (wrap or opens) or cancel.is_set():
                             break
-                        # #123: the thinking reached reasoning_budget_tokens.  Close it the way the model would (a
-                        # short wrap-up and </think>) and let it answer: the next pass's prompt is this one plus what
+                        # #123: the thinking reached its budget or the loop check asked it to wrap. Close it the way the
+                        # model would (a short wrap-up and </think>): the next pass's prompt is this one plus what
                         # was generated plus the wrap-up, so the engine continues from the prefix it already holds.
                         # A forced call (tool_choice) is opened the same way: after the wrap-up, or where the
                         # thinking ended, after the blank line the template puts before a call.
@@ -9774,11 +9785,13 @@ class Service:
                         if max_new - n - len(extra) < 1:
                             break                       # no room left to answer: "length", as without a budget
                         if wrap:
-                            if loop_wrap:
+                            if loop_wrap_score is not None:
+                                recovery_count += 1
+                                self._record_reasoning_recovery(st, trace, recovery_count, repeat_coverage,
+                                                                hesitation_score=loop_wrap_score)
                                 print(f"[strata] reasoning loop detected at {n} tokens "
-                                      f"(ngram={repeat_coverage:.3f}, hesitation={hesitation_score:.3f}): "
-                                      "wrapping up thinking cleanly (reasoning_loop_recovery: \"wrap\")", flush=True)
-                                loop_wrap = False
+                                      f"(ngram={repeat_coverage:.3f}, hesitation={loop_wrap_score:.3f}): "
+                                      "wrapping up thinking (reasoning_loop_recovery: \"wrap\")", flush=True)
                             else:
                                 print(f"[strata] thinking budget reached ({thought} tokens): wrapping up the thinking",
                                       flush=True)
@@ -9847,6 +9860,8 @@ class Service:
                                 "prompt_total": len(ids), "prompt_read": last.get("prompt_read"),
                                 "reasoning_recoveries": recovery_count,
                                 "reasoning_repeat_coverage": round(repeat_coverage, 3),
+                                **({"reasoning_hesitation_score": st["reasoning_hesitation_score"]}
+                                   if st.get("reasoning_hesitation_score") is not None else {}),
                                 "engine_generated": last.get("generated"),
                                 "prompt_ms": last.get("prompt_ms"), "decode_ms": last.get("decode_ms"),
                                 "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
@@ -12643,7 +12658,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
     budget = over["reasoning_budget_tokens"] if "reasoning_budget_tokens" in over else cfg.get("reasoning_budget_tokens")
     if budget is not None:
         budget_tokens(budget)
-    loops = cfg.get("reasoning_loop_recovery", False)  # #728: false (default) | "stop" | "recover" (true) | "wrap" 
+    loops = cfg.get("reasoning_loop_recovery", False)  # #728: opt-in
     if loops is True:
         loops = "recover"
     if loops is not False and loops not in ("stop", "recover", "wrap"):
@@ -13476,13 +13491,6 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         if budget:
             print(f"[strata] thinking budget: {budget} tokens (reasoning_budget_tokens; a request can set its own)",
                   flush=True)
-    recovery = cfg.get("reasoning_loop_recovery", False)   # #728: false (default) | "stop" | "recover" (true) | "wrap"
-    if recovery is True:
-        recovery = "recover"
-    if recovery is not False and recovery not in ("stop", "recover", "wrap"):
-        raise SystemExit("[strata] config \"reasoning_loop_recovery\" must be false, \"stop\", \"recover\" or \"wrap\", "
-                         f"not {recovery!r}")
-    svc.reasoning_loop_recovery = recovery
     svc.gpu_index = monitored_gpu(gpu_list(cfg), env if a.engine == "strata" else None, cfg.get("backend"))   # the card the engine runs on (#51, #4640)
     svc.gpu_indices = gpu_list(cfg)                     # ... or every card of a layer split (issue #112)
     if a.engine == "strata" and groups:                 # replicas: every card of every group
