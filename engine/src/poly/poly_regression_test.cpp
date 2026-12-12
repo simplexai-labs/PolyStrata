@@ -2874,6 +2874,11 @@ int main() {
             expect(e->read(prompt.data(), (int) prompt.size()), "#538: non-mirror --stage-next 1 read() succeeds");
             expect(StageNextTestAccess::next_pin_bytes(*e) > 0, "#538: non-mirror path actually allocated & used next_pin_");
             expect(StageNextTestAccess::clean_after_read(*e), "#538: non-mirror read() leaves next_* threads/state clean");
+            // With no experts cached, each layer uploads all its Q8_0 gate/up and down weights once.
+            const Stats staged = e->stats();
+            const int64_t matrix_bytes = (int64_t) kEmbd * kFfExp / 32 * 34;
+            expect(staged.htod_bytes == kTrunk * kExp * 3 * matrix_bytes && staged.htod_count == 2 * kTrunk,
+                   "#538: pinned next-layer copies count both uploads and all expert bytes");
             e->eval(&tail_tok, 1, true);
             std::vector<float> l_dec(e->logits(), e->logits() + e->n_vocab());
             expect(l_dec == base_logits, "#538: non-mirror --stage-next 1 read+decode matches default OFF bit-exact");
