@@ -8527,7 +8527,7 @@ void Engine::load(const Options& o) {
         }
     }
 #endif
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
     {
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, device_) == cudaSuccess && prop.luidDeviceNodeMask != 0) {
