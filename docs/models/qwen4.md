@@ -354,7 +354,7 @@ tokens out. On an RTX 4060 (Linux, a pinned copy of the experts) the same prompt
 
 ## Exact long-context attention cache in RAM: `--kv-block-cache` and `--kv-block-stage-above`
 
-Opt-in and off by default. `strata-poly`, Qwen4, one sequence, CUDA and HIP, with `--kv fp16` (the default), `q8_0`, `q4_0` or
+Opt-in and off by default. `strata-poly`, Qwen4, one sequence, CUDA and HIP, with `--kv fp16` (the default), `q8_0`, `k8v4`, `q4_0` or
 `nvfp4` (other KV formats are refused at start-up; `nvfp4` is available where `--kv nvfp4` is). The default path is unchanged:
 with the experts frozen (`STRATA_GPU_EXPERTS=256 STRATA_FREEZE_EXPERTS=1`) and these settings off, the tokens are the same, bit
 for bit, as on the commit before them.
@@ -377,12 +377,12 @@ whole again from RAM. Below N nothing differs from the default path.
 
 | Setting | Meaning |
 |---|---|
-| `--kv-block-cache [M]` | Turns the feature on. M is the size of the block cache: 4-cell blocks a layer (a multiple of 32, at least 1,024), default 4,096. Works with `--kv fp16` (the default), `q8_0`, `q4_0` and `nvfp4`. It has its own ring of 4,096 cells (45 MB), so it is **not combined with `--kv-resident`** (which keeps its meaning) **or with `--basinkv`**: either is refused at start-up. |
+| `--kv-block-cache [M]` | Turns the feature on. M is the size of the block cache: 4-cell blocks a layer (a multiple of 32, at least 1,024), default 4,096. Works with `--kv fp16` (the default), `q8_0`, `k8v4`, `q4_0` and `nvfp4`. It has its own ring of 4,096 cells (45 MB), so it is **not combined with `--kv-resident`** (which keeps its meaning) **or with `--basinkv`**: either is refused at start-up. |
 | `--kv-block-stage-above N` | Read prompts with the whole cache in VRAM and cut it when a prompt ends at N tokens or more (default 1,024). `0`: never stage; the block cache is used from the start and every prompt past the ring is read by the gather on the card, 1,240 to 1,425 tokens/s at 6K and 16K. With experts frozen and the default-on switches rolled back it gave the same output hash as plain in all four formats at 6K and 16K (1,000 tokens); the default (staged) mode is also checked at 6K and 3K. |
 
 `--kv-block-cache` is the setting to start from (add `--kv q8_0` for the format the tables below were measured with). After the cut VRAM holds the ring (45 MB), the block cache and
 its bypass (512 slots, fixed: about 200 MB with 4,096 blocks), and the indexer pool (1.3 KB a token). RAM: the pinned rows are
-allocated for the whole `--max-context` at load: per token 20.5 KB for `fp16`, 10.9 KB for `q8_0`, 5.8 KB for `q4_0` and `nvfp4` (5.4, 2.85, 1.5 and 1.5 GB at 262,144).
+allocated for the whole `--max-context` at load: per token 20.5 KB for `fp16`, 10.9 KB for `q8_0`, 8.3 KB for `k8v4` (`Q8_0` keys + `Q4_0` values), 5.8 KB for `q4_0` and `nvfp4` (5.4, 2.85, 2.2, 1.5 and 1.5 GB at 262,144).
 
 **Where the defaults come from.** One card: an RTX 4060 8 GB, UD-IQ4_XS, draft on, `--kv q8_0`, 1,024 generated tokens, two
 runs per row, decode in tokens/s (runs of the same row differ by 3 to 8, so small gaps are noise). Block-cache size, with the
@@ -541,8 +541,8 @@ matters most; use this where every selected block must be exact. The quality los
 
 ### Limits
 
-- **KV formats.** `fp16`, `q8_0`, `q4_0` and `nvfp4`. The tables in this section were measured with `q8_0`; the other formats
-  are in "Other KV formats" below. The pinned rows cost RAM and PCIe traffic in
+- **KV formats.** `fp16`, `q8_0`, `k8v4`, `q4_0` and `nvfp4`. The tables in this section were measured with `q8_0`; `fp16`, `q4_0` and `nvfp4`
+  are in "Other KV formats" below (`k8v4` was not yet benchmarked on real weights). The pinned rows cost RAM and PCIe traffic in
   proportion to the format's row size, so `fp16` moves about twice the bytes of `q8_0` for a block that misses the cache.
   Bit identity with plain `--kv` is shown with the default-on fused kernels rolled back (see "What was checked"); with them
   on, the plain path's fused attention epilogue and the cut path's separate gate round differently in the last bit.
