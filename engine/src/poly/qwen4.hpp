@@ -73,6 +73,8 @@ public:
     static bool cuda_idx_pool_fp16_enabled() noexcept;
     static void cuda_idx_pool_fp16_override(int mode) noexcept;
 #endif
+    PleTableStats ple_table_stats() const override;
+    HostKvCacheStats host_kv_cache_stats() override;
 
 protected:
     using Engine::draft_rows;
