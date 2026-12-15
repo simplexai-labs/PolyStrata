@@ -4,6 +4,8 @@
 // iq_kernels.cu does, in an anonymous namespace (only what i8_mma.cuh instantiates of it is compiled here).
 // HIP: RDNA3 and RDNA4 (i8_mma.cuh's i8m_wmma); a gfx906 build (wave64) compiles this file empty and takes
 // iq_kernels.cu's stubs.
+// An sm_75 card without tensor cores (i8m_card()'s no_tc) goes to i8_mma_dp4a.cu's dp4a body instead, from
+// gemm_iq_i8_grouped.
 #if !defined(STRATA_HIP_GFX906)
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/dp4a.hpp"
@@ -23,6 +25,7 @@
 #include <cstdio>
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <type_traits>
 
@@ -45,6 +48,15 @@ void check(const char* what) {
     if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e)); std::exit(1); }
 }
 }  // namespace
+
+// i8_mma_dp4a.cu: this kernel's dp4a products for an sm_75 card without tensor cores (i8m_card()'s no_tc);
+// gemm_iq_i8_grouped sends those there once its checks pass.  CUDA only: i8_mma_dp4a.cu compiles empty on HIP, so
+// the declaration and the dispatch below are guarded out there.
+#if !defined(__HIPCC__)
+bool gemm_iq_i8_dp4a_grouped(int ty, const void* W, size_t mat_bytes, int n_out, int K, const void* xq, int64_t total_rows,
+                             const int32_t* bounds, int n_mats, int max_rows, const int32_t* ids, float* Y, int64_t ldy,
+                             void* stream, const int32_t* from, const int64_t* at);
+#endif
 
 // K whole stages of 256, or for a type of 32-value blocks whole blocks: the kernel leaves out what lies past K in its
 // last stage (Gemma 4 26B's down, K = 704: Q8_0, Q5_1, IQ4_NL, Q4_0; Inkling 2 Mini's, K = 1,152: MXFP4); NVFP4 and Q2_0
@@ -83,6 +95,11 @@ bool gemm_iq_i8_grouped(int ty, const void* W, size_t mat_bytes, int n_out, int 
     const I8mCard card = i8m_card();
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+#if !defined(__HIPCC__)
+    if (card.no_tc)   // an sm_75 card without tensor cores: the dot4 body, in i8_mma_dp4a.cu
+        return gemm_iq_i8_dp4a_grouped(ty, W, mat_bytes, n_out, K, xq, total_rows, bounds, n_mats, max_rows, ids, Y, ldy,
+                                       stream, from, at);
+#endif
     const size_t row_bytes = iq_row_bytes(ty, K);
     const uint8_t* X = (const uint8_t*) xq;
     const float* XD = (const float*) (X + (size_t) total_rows * (size_t) K);

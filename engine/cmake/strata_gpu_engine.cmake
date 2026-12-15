@@ -97,6 +97,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/dflash2.cu
                           src/kernels/cuda/iq_kernels.cu
                           src/kernels/cuda/i8_mma.cu
+                          src/kernels/cuda/i8_mma_dp4a.cu
                           src/kernels/cuda/rdna_gr.cu
                           src/kernels/cuda/rdna_mmvq.cu
                           src/kernels/cuda/megakernel_gdn.cu

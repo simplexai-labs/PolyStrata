@@ -335,6 +335,17 @@ existing config; this is not a complete run config:
 use it only if different rounding is acceptable. It did not improve decode. Numbers are in the history section. These switches are
 existing code ([gemm.cu](../engine/src/prefill/gemm.cu), [qsa_select.cu](../engine/src/kernels/cuda/qsa_select.cu)), not new kernels.
 
+Sm_75 cards without tensor cores (the GTX 16 and Quadro T series) take a different path for the int8 prompt kernel
+(`--prompt-int8`, for Inkling 2, Gemma 4 and Qwen4): its products run on the signed dot4 (`__dp4a`) instead of the
+emulated tensor-core body. `STRATA_I8M_DP4A=0` keeps the tensor-core body on every card and `=1` the dot4 body on every
+sm_75 card; unset uses the dot4 body on the cards without tensor cores.
+
+For the best prompt speed on these cards, use `--prompt-int8` and leave `STRATA_I8M_DP4A` unset. Measured on one GTX
+1660 Ti (6 GB) with Qwen4-35B-A3B UD-IQ4_XS, CUDA 13.5, driver 620.70.10, 2026-12-18: ~6,000-token prompts processed
+at 523-531 tokens/s with the dot4 body (six runs over two server starts; medians 530.6 and 528.6) against 269 with the
+tensor-core body (268.9-269.1), first token at 11.4 s against 22.4 s. `=0` is the comparison switch, about half the
+speed on this card; `=1` forces the dot4 body on every sm_75 card.
+
 ## AMD: building gfx906 and gfx1012
 
 Setup does not build these, except gfx1012 on Windows, which is opt-in (see the gfx1012 bullet). Otherwise build by hand

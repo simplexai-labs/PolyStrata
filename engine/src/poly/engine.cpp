@@ -10253,17 +10253,6 @@ void Engine::load(const Options& o) {
             cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
             cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
             major == 7 && minor >= 5) {
-            cudaDeviceProp prop{};
-            if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
-                const std::string gname(prop.name);
-                if (gname.find("GTX 16") != std::string::npos || gname.find("MX450") != std::string::npos ||
-                    gname.find("MX550") != std::string::npos) {
-                    std::fprintf(stderr,
-                                 "strata-poly: warning: --prompt-int8 requested on %s (sm_75 without hardware Tensor "
-                                 "Cores; emulated m8n8k16 may be slower than default FP16)\n",
-                                 prop.name);
-                }
-            }
             if (const char* v = std::getenv("STRATA_POLY_EXPERT_TILES"); !(v && v[0] == '0'))
                 expert_tiles_ = true;
         }

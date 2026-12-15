@@ -3,8 +3,9 @@
 // i8_mma.cu inside its anonymous namespace, after i8_expert.cuh: a weight sub-block is decoded by that file's
 // i8_load / i8_pack / i8_convert (32 values as 8 words of int8, their integer scales and float base), or read by the
 // loaders here and decoded by i8_pack / i8_convert, Q3_K, Q2_K, IQ1_S, MXFP4 and NVFP4 by the decoders here.  CUDA, Ampere and newer: mma.sync
-// m16n8k32 and m16n8k16 with s8 operands; Turing when asked (gemm_iq_i8_turing()), by m8n8k16.  HIP: RDNA3 / RDNA4 by
-// v_wmma_i32_16x16x16_iu8 (I8M_WMMA), RDNA2 by the signed dot4 (I8M_DOT4), the same sums.
+// m16n8k32 and m16n8k16 with s8 operands; Turing when asked (gemm_iq_i8_turing()), by m8n8k16; an sm_75 card without
+// tensor cores (the GTX 16 series), asked, by the signed dot4 of i8_mma_dp4a.cu's build (STRATA_I8M_CUDA_DP4A).
+// HIP: RDNA3 / RDNA4 by v_wmma_i32_16x16x16_iu8 (I8M_WMMA), RDNA2 by the signed dot4 (I8M_DOT4), the same sums.
 //
 // A block: WR = 64 weight rows of one matrix x up to 16 NJ of its activation rows (blockIdx.y walks a matrix's rows
 // in such chunks).  K goes in stages of 256 values; a type of 32-value blocks (MXFP4's too; NVFP4 and Q2_0: 64) may end inside the last one
@@ -57,7 +58,8 @@ __host__ __device__ constexpr bool i8m_raw_type(int t) { return i8m_raw_bytes(t)
 // (HIP: 256, 8 waves, for every tile: i8m_wmma below.  RX 9070 XT, Inkling 2 Mini's experts: 512 for the widest
 // tile was no faster)
 __host__ __device__ constexpr int i8m_threads(int t, int nj, int wr = 64) {
-#if defined(__HIPCC__)
+#if defined(__HIPCC__) || defined(STRATA_I8M_CUDA_DP4A)
+    // (HIP's and the dp4a build's products are written for 256 threads and 64 weight rows, below)
     return (void) t, (void) nj, (void) wr, 256;
 #else
     return wr == 128 || (nj == 8 && t != 12 && t != 13) ? 512 : 256;
@@ -67,9 +69,9 @@ __host__ __device__ constexpr int i8m_threads(int t, int nj, int wr = 64) {
 // products (RTX PRO 6000, Qwen3.6's experts' gate|up, 2,048 rows: 472 -> 401 us); 64 otherwise (Q4_K [2048 -> 6144]
 // 253 -> 298, Q3_K experts 579 -> 711, Q8_0 [2048 -> 2048] 82 -> 106 with 128).  The block of 128 has 512 threads,
 // each warp two tiles of 16 weight rows.
-// (HIP: 64, the only block its products are written for)
+// (HIP and the dp4a build: 64, the only block their products are written for)
 __host__ __device__ constexpr int i8m_rows(int t, int nj) {
-#if defined(__HIPCC__)
+#if defined(__HIPCC__) || defined(STRATA_I8M_CUDA_DP4A)
     return (void) t, (void) nj, 64;
 #else
     return nj == 8 && t == 18 ? 128 : 64;
@@ -608,7 +610,7 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
     const bool w_in = n0 + wr < n_out;
     I8P const blob = I8_GPTR(mat + (size_t) n0 * row_bytes);
     const uint32_t row_off = (uint32_t) ((size_t) wr * row_bytes);
-#if !I8M_HIP   // (HIP: its own tiles, below)
+#if !I8M_HIP && !defined(STRATA_I8M_CUDA_DP4A)   // (HIP and the dp4a build: their own tiles, below)
     // its tensor-core tiles: weight rows i0 + 16 a + g and 8 more, activation rows j0 + g as columns, j0 = 8 (CG n + jp)
     const int warp = tid >> 5, g = (tid & 31) >> 2, tg = tid & 3;
     const int i0 = (warp % RG) * 16 * NA, jp = warp / RG;
@@ -818,7 +820,9 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
             const int i = tid + c * NT;
             if (i < MT * 8) {
                 const int tok = i >> 3;
-#if I8M_HIP   // HIP: by block, [MT] scales then (a type with a minimum) [MT] scale * sum, a row at i8m_xpos()
+#if I8M_HIP || defined(STRATA_I8M_CUDA_DP4A)   // HIP and the dp4a build: by block, [MT] scales then (a type with a
+                // minimum) [MT] scale * sum, a row at i8m_xpos() — the identity on both but gfx11's WMMA; the dot4
+                // body below reads it so
                 const bool ok = tok < ntok && here(S, i & 7);
                 float* const p = s_xq + (i & 7) * XSTR + i8m_xpos(tok);
                 p[0] = ok ? xdr[c] : 0.0f;
@@ -979,8 +983,9 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
             }
         }
     }
-#elif I8M_DOT4
-    // HIP without matrix cores (RDNA2): the products on the signed dot4, __dp4a (v_dot4_i32_i8).  Thread tid takes the
+#elif I8M_DOT4 || defined(STRATA_I8M_CUDA_DP4A)
+    // HIP without matrix cores (RDNA2), and on CUDA an sm_75 card without tensor cores (i8_mma_dp4a.cu builds this
+    // body for it): the products on the signed dot4, __dp4a (v_dot4_i32_i8).  Thread tid takes the
     // weight rows wg + 16 i (i = 0..3, wg = tid % 16) and the activation rows ag + 16 j (ag = tid / 16, j < MT / 16): a
     // block's 4 x 8 weight words and 8 activation words a row go from LDS into registers once and into 4 x MT / 16
     // products.  A product as CUDA's and the WMMA bodies', term for term: per 32-value block (per 16 values for a type
@@ -1030,7 +1035,12 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
                 }
             }
         } else {
+// dp4a wants this loop unrolled; HIP's RDNA2 / gfx1010 dot4 pass keeps its measured unroll 1
+#if defined(STRATA_I8M_CUDA_DP4A)
+#pragma unroll 4
+#else
 #pragma unroll 1
+#endif
             for (int kb = 0; kb < 8; ++kb) {   // a 32-value block
                 uint4 wa[4], wb[4];
                 float w[4], mn[4];
@@ -1326,8 +1336,46 @@ __global__ void i8m_arch_kernel(int* out) {
 
 #endif
 
+#if !defined(__HIPCC__)
+// sm_75 without tensor cores: the GTX 16 / Quadro T series (TU116/TU117, and the fused-off TU106 GTX 1650 /
+// 1660 SUPER), where the int8 MMA is emulated and the dp4a body (i8_mma_dp4a.cu) is the faster one.  No CUDA
+// attribute reports tensor cores, so detection is by PCI device id with the product name as a second net; an
+// unknown sm_75 id keeps the MMA path, the RTX-safe default.
+constexpr unsigned i8m_no_tc_pci[][2] = {
+    {0x1f09, 0x1f0a},   // TU106  [GeForce GTX 1660 SUPER / GTX 1650]
+    {0x1f81, 0x1f83},   // TU117  [GeForce GTX 1650 / GTX 1630]
+    {0x1f91, 0x1f9d},   // TU117M [GTX 1650 Mobile / Ti, MX450]
+    {0x1f9f, 0x1fa1},   // TU117M [GeForce MX550]
+    {0x1fae, 0x1fae},   // TU117GL
+    {0x1fb0, 0x1fbf},   // TU117GL[M] [Quadro T1000 / T600 / T550 / T500 / T400 / T2000 / T1200]
+    {0x1fd9, 0x1fd9},   // TU117BM [GeForce GTX 1650 Mobile Refresh]
+    {0x1fdd, 0x1fdd},   // TU117BM [GeForce GTX 1650 Mobile Refresh]
+    {0x1ff0, 0x1ff0},   // TU117GL [T1000 8GB]
+    {0x1ff2, 0x1ff2},   // TU117GL [T400 4GB / T400E]
+    {0x1ff9, 0x1ff9},   // TU117GLM [Quadro T1000 Mobile]
+    {0x2182, 0x2189},   // TU116  [GTX 1660 Ti / 1660 / 1650 SUPER / 1650, CMP 30HX]
+    {0x2191, 0x2192},   // TU116M [GeForce GTX 1660 Ti / 1650 Ti Mobile]
+    {0x21ae, 0x21ae},   // TU116GL
+    {0x21bf, 0x21bf},   // TU116GL
+    {0x21c2, 0x21c4},   // TU116  [GeForce GTX 1660 SUPER]
+    {0x21d1, 0x21d1},   // TU116BM [GeForce GTX 1660 Ti Mobile]
+};
+
+bool i8m_no_tc_device(int dev) {
+    cudaDeviceProp p{};
+    if (cudaGetDeviceProperties(&p, dev) != cudaSuccess) return false;
+    if (p.major != 7 || p.minor != 5) return false;   // only the sm_75 family this question is about
+    const unsigned id = p.pciDeviceID & 0xffffu;
+    for (const auto& r : i8m_no_tc_pci)
+        if (id >= r[0] && id <= r[1]) return true;
+    // "GTX 16" covers the 16-series; MX450/MX550 are TU117 laptop chips that do not say "GTX"
+    const char* n = p.name;
+    return n != nullptr && (strstr(n, "GTX 16") != nullptr || strstr(n, "MX450") != nullptr || strstr(n, "MX550") != nullptr);
+}
+#endif
+
 struct I8mCard {
-    bool read = false, on = false;
+    bool read = false, on = false, no_tc = false;   // no_tc: sm_75 without tensor cores, the dp4a body's card
     int arch = 0;                       // the architecture of the code it runs (i8m_arch_kernel)
     size_t shared = 0, shared_sm = 0;   // a block's most, a multiprocessor's
 };
@@ -1391,9 +1439,18 @@ I8mCard i8m_card() {
         }
         (void) cudaGetLastError();
         c.arch = arch;
+        c.no_tc = arch == 750 && i8m_no_tc_device(dev);
         known[dev] = c;
     }
     I8mCard c = known[dev];
+    // STRATA_I8M_DP4A: 0 keeps the tensor-core body on every card, 1 the dot4 body on every sm_75; unset detects
+    // the cards without tensor cores
+    static const int dp4a_ovr = [] {
+        const char* v = std::getenv("STRATA_I8M_DP4A");
+        return v == nullptr ? -1 : v[0] == '0' ? 0 : v[0] == '1' ? 1 : -1;
+    }();
+    if (dp4a_ovr == 0) c.no_tc = false;
+    else if (dp4a_ovr == 1) c.no_tc = c.no_tc || c.arch == 750;
     c.on = c.arch >= 800 || (c.arch >= 750 && i8m_turing.load(std::memory_order_relaxed));
     return c;
 #endif
@@ -1416,8 +1473,8 @@ bool i8m_launch(int dev, dim3 grid, cudaStream_t s, const uint8_t* W, size_t mat
 
 // 64 weight rows a block: 128 measured slower on an RTX PRO 6000 (a dense Q8_0 [2048 -> 8192] times 2,048 rows 0.61 ms
 // against 0.46, the experts no faster), so only 64 is built
-#if defined(__HIPCC__)
-#define STRATA_I8M_TILES(X) X(1, 64) X(2, 64) X(4, 64) X(8, 64)   // (HIP: i8m_rows())
+#if defined(__HIPCC__) || defined(STRATA_I8M_CUDA_DP4A)
+#define STRATA_I8M_TILES(X) X(1, 64) X(2, 64) X(4, 64) X(8, 64)   // (HIP and the dp4a build: i8m_rows())
 #else
 #define STRATA_I8M_TILES(X) X(1, 64) X(2, 64) X(4, 64) X(8, 64) X(8, 128)
 #endif
@@ -1443,8 +1500,8 @@ bool i8m_launch_type(const I8mCard& card, int dev, cudaStream_t s, const uint8_t
     // two blocks to one: 6% slower).  (The blocks a multiprocessor by shared memory, 1 KB of it the system's a block.)
     static const bool raw_on = [] { const char* v = std::getenv("STRATA_I8M_RAW"); return v == nullptr || v[0] != '0'; }();
     const auto per_sm = [&](size_t b) { return card.shared_sm / (b + 1024); };
-    // (Turing has no cp.async to copy it with, nor has HIP)
-#if defined(__HIPCC__)
+    // (Turing has no cp.async to copy it with, nor has HIP; the dp4a build is for sm_75 cards)
+#if defined(__HIPCC__) || defined(STRATA_I8M_CUDA_DP4A)
     constexpr bool kRaw = false;
 #else
     constexpr bool kRaw = i8m_raw_type(T);

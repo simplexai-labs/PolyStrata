@@ -16573,6 +16573,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_I8M_DP4A",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/i8_mma.cuh",
+     "line": 1449,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/OLDER_GPUS.md:340"
+   ],
+   "first_commit": "484cd1dd4",
+   "first_date": "2026-12-18",
+   "since": null,
+   "last_commit": "484cd1dd4",
+   "last_date": "2026-12-18",
+   "status": "default",
+   "owner": "kernels/cuda",
+   "note": "[reviewed] the int8 prompt kernel's products on the signed dot4 for sm_75 cards without tensor cores; unset detects those cards, =0 keeps the tensor-core body on every card, =1 the dot4 body on every sm_75 (engine/src/kernels/cuda/i8_mma.cuh:1449)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_I8M_RAW",
    "backends": [
     "cuda-hip"
