@@ -32,9 +32,11 @@
 #include <thread>
 #include <vector>
 
-#include <pthread.h>
 #include <signal.h>
+#ifndef _WIN32
+#include <pthread.h>
 #include <unistd.h>
+#endif
 
 namespace sx = sycl::ext::oneapi::experimental;
 
@@ -187,6 +189,7 @@ size_t uma_free_bytes(size_t total_b) {
 // engine's queues: they were empty when the signal came right after an answer, and emptying them alone still faulted
 // in 3 of 5 such ends. alarm() first: past STRATA_SYCL_EXIT_WAIT_S (default 10 s), SIGALRM ends the process as the
 // signal used to. STRATA_SYCL_EXIT_DRAIN=0 leaves the signals alone.
+#ifndef _WIN32
 struct ExitDrain {
     ExitDrain() {
         if (const char* v = std::getenv("STRATA_SYCL_EXIT_DRAIN"); v && v[0] == '0') return;
@@ -225,7 +228,7 @@ struct ExitDrain {
     }
 };
 const ExitDrain exit_drain;
-
+#endif
 }  // namespace
 
 void* host_view(const void*) { return nullptr; }   // only the Metal branches of the host code ask

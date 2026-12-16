@@ -41,6 +41,11 @@ else()
 endif()
 # the SPIR-V extensions of the Xe built-ins some kernels take (2D block loads, dpas with registers, dp4a)
 list(APPEND _poly_sycl_link "SHELL:-Xspirv-translator -spirv-ext=+SPV_INTEL_2d_block_io,+SPV_INTEL_subgroup_matrix_multiply_accumulate,+SPV_KHR_integer_dot_product")
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set(_poly_fp_precise /fp:precise)
+else()
+  set(_poly_fp_precise -fp-model=precise)
+endif()
 
 # strata::gpu on SYCL, and the CUDA runtime names over it; strata/gpu/runtime.hpp is the Metal port's backend-neutral
 # runtime interface, taken from metal/include as it is
@@ -68,7 +73,7 @@ set_source_files_properties(${_poly_kernels} PROPERTIES COMPILE_OPTIONS "${_poly
 set_source_files_properties(${_poly_dir}/src/poly/inkling.cpp ${_poly_dir}/src/poly/inkling_attend.cpp
                             ${_poly_dir}/src/poly/qwen4.cpp ${_poly_dir}/src/poly/qwen4_qsa.cpp
                             ${_poly_dir}/src/poly/qwen4_gdn.cpp ${_poly_dir}/src/poly/qwen4_extra.cpp
-                            PROPERTIES COMPILE_OPTIONS "${_poly_sycl_flags};-fp-model=precise")
+                            PROPERTIES COMPILE_OPTIONS "${_poly_sycl_flags};${_poly_fp_precise}")
 target_link_libraries(strata_poly_sycl_kernels PUBLIC strata_poly_sycl_gpu)
 find_package(MKL CONFIG REQUIRED)   # oneMKL's SYCL BLAS: gemm_f32 and a prompt's attention (src/poly/blas.cpp)
 target_link_libraries(strata_poly_sycl_kernels PUBLIC MKL::MKL_SYCL::BLAS)
@@ -128,14 +133,14 @@ if(BUILD_TESTING)
   set_source_files_properties(${_poly_src}/poly/route_test.cu PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xc++")
   add_executable(poly_sycl_route_test ${_poly_src}/poly/route_test.cu)
   target_include_directories(poly_sycl_route_test PRIVATE ${STRATA_ROOT}/include ${_poly_src}/poly ${_poly_src})
-  target_compile_options(poly_sycl_route_test PRIVATE -Wno-unused-parameter -fp-model=precise)
+  target_compile_options(poly_sycl_route_test PRIVATE -Wno-unused-parameter ${_poly_fp_precise})
   target_link_libraries(poly_sycl_route_test PRIVATE strata_poly_sycl_kernels strata_poly_sycl_gpu strata_quant)
   add_test(NAME poly_sycl_route COMMAND poly_sycl_route_test)
   set_tests_properties(poly_sycl_route PROPERTIES LABELS "sycl;gpu;poly" RESOURCE_LOCK sycl_gpu)
   # route_rows() with gate 4 (--cache-bias) against Engine::route_cached()'s host math, also host code over poly_compat
   add_executable(poly_sycl_route_cache_bias_test ${_poly_dir}/poly_tests/route_cache_bias_test.cpp)
   target_include_directories(poly_sycl_route_cache_bias_test PRIVATE ${STRATA_ROOT}/include ${_poly_src}/poly ${_poly_src})
-  target_compile_options(poly_sycl_route_cache_bias_test PRIVATE -Wno-unused-parameter -fp-model=precise)
+  target_compile_options(poly_sycl_route_cache_bias_test PRIVATE -Wno-unused-parameter ${_poly_fp_precise})
   target_link_libraries(poly_sycl_route_cache_bias_test PRIVATE strata_poly_sycl_kernels strata_poly_sycl_gpu strata_quant)
   add_test(NAME poly_sycl_route_cache_bias COMMAND poly_sycl_route_cache_bias_test)
   set_tests_properties(poly_sycl_route_cache_bias PROPERTIES LABELS "sycl;gpu;poly" RESOURCE_LOCK sycl_gpu
@@ -162,7 +167,7 @@ if(BUILD_TESTING)
     target_include_directories(poly_sycl_${t}_test PRIVATE ${STRATA_ROOT}/include ${_poly_src}/poly ${_poly_src})
     # -fp-model=precise: the host references round every operation as written, as g++ and nvcc's host compiler do.
     # At icpx's default model the convolutions' "CUDA-rounded references" (h_conv_f32()) came out with other bits.
-    target_compile_options(poly_sycl_${t}_test PRIVATE -Wno-unused-parameter -fp-model=precise)
+    target_compile_options(poly_sycl_${t}_test PRIVATE -Wno-unused-parameter ${_poly_fp_precise})
     target_link_libraries(poly_sycl_${t}_test PRIVATE strata_poly_sycl_kernels strata_poly_sycl_gpu strata_quant)
   endforeach()
   # As on CUDA, poly_sycl_inkling2_attend_test is run by hand; poly_sycl_inkling2_test has a label of its own,
