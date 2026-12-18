@@ -732,6 +732,14 @@ You can turn each feature off separately.
   the short-prompt policy to 1024 tokens by default. Zero removes that length limit.
 - `STRATA_METAL_BASINKV_QSA_PREFILL=1` turns on QSA-sparse BasinKV prefill for Qwen4. It selects past
   cold blocks while keeping the sink, local context and current pack. It is off by default.
+- `STRATA_METAL_MAX_READ_MIB` caps the host residual buffer used for multi-batch prompt reads on
+  Metal. The default (`auto`) uses `total_ram / 64`, clamped to 64..2048 MiB (so 128 GiB and above
+  stay at 2048 MiB). Set `0` to keep the full 2048 MiB cap, or an integer in 64..2048 MiB.
+- `STRATA_POLY_STAGE_UNCACHED` controls uncached (`F_NOCACHE` on macOS, `O_DIRECT` on Linux) reads
+  for unkept cold experts during prompt staging. The default (`auto`) turns it on in Metal unified
+  memory when experts outside VRAM do not fit free RAM, keeping hot cached and pool experts warm
+  while preventing cyclic prompt scans from filling the OS file cache. Set `0` to disable it or `1`
+  to force it on platforms that support uncached reads.
 
 ### Optional INT8 prompt processing on Apple10
 

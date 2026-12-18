@@ -3558,6 +3558,8 @@ size_t Engine::metal_shrink_cache(size_t target_bytes) {
         metal_free_slots_.assign(nt, {});
     }
     slots_table_dirty_ = true;
+    recompute_outside_bytes();
+    refresh_stage_uncached();
 
     if (was_all_cached != all_cached()) {
         invalidate_card_moe_graphs();
@@ -3683,6 +3685,8 @@ int Engine::metal_grow_cache(size_t target_bytes, int max_slabs, const std::func
                 drop_ring_next();
                 if (was_all_cached != all_cached()) invalidate_card_moe_graphs();
                 fit_metal_stage();
+                recompute_outside_bytes();
+                refresh_stage_uncached();
                 if (!swap_ && cached_ > 0 && !all_cached() && opt_.expert_swaps != 0) start_swaps();
                 else if (swap_ && cached_ > 0 && !all_cached()) start_async_ranker();
             } else {
@@ -3696,6 +3700,8 @@ int Engine::metal_grow_cache(size_t target_bytes, int max_slabs, const std::func
                 if (was_all_cached != all_cached()) {
                     try { invalidate_card_moe_graphs(); } catch (...) {}
                 }
+                recompute_outside_bytes();
+                try { refresh_stage_uncached(); } catch (...) {}
                 if (swap_ && cached_ > 0 && !all_cached()) {
                     try { start_async_ranker(); } catch (...) {}
                 }
@@ -5183,6 +5189,8 @@ void Engine::shrink_cache(size_t bytes) {
     staged_il_ = -1;
     ring_il_ = -1;
     drop_ring_next();
+    recompute_outside_bytes();
+    refresh_stage_uncached();
     if (was_all_cached != all_cached()) {
         invalidate_card_moe_graphs();
         if (was_all_cached && !all_cached()) {
@@ -5204,6 +5212,7 @@ void Engine::shrink_cache(size_t bytes) {
             std::vector<uint8_t> keep = ram_keep();
             std::lock_guard<std::mutex> l(swap_m_);
             kept_.swap(keep);
+            refresh_stage_uncached();
         }
     }
 }
@@ -7587,6 +7596,8 @@ void Engine::resize_card_cache(int mib) {
             kept_.swap(keep);
         }
     }
+    recompute_outside_bytes();
+    refresh_stage_uncached();
     start_swaps();
     if (was_all_cached != all_cached()) {
         invalidate_card_moe_graphs();
@@ -7637,6 +7648,17 @@ bool Engine::mind_vram_idle(const std::function<bool()>& should_yield, int max_s
 #else
     (void) should_yield;
     (void) max_slabs;
+    return false;
+#endif
+}
+
+bool Engine::rebalance_memory(bool allow_grow, bool mid_gen) {
+#if defined(STRATA_GPU_METAL)
+    if (!opt_.metal_balanced) return false;
+    return metal_mind_memory(allow_grow, mid_gen);
+#else
+    (void) allow_grow;
+    (void) mid_gen;
     return false;
 #endif
 }
@@ -8132,7 +8154,7 @@ void Engine::end_read() {
 #if defined(STRATA_GPU_METAL)
     if (opt_.metal_balanced &&
         (h_res_buf_.ptr != nullptr || agg_rows_ > 0 || agg_cpu_rows_ > 0 || metal_dq_cache_used_) &&
-        metal_small_ram_cap() != SIZE_MAX) {
+        (metal_small_ram_cap() != SIZE_MAX || !all_cached())) {
         if (st_) sync_st("metal end_read");
         free_h_res();
         free_agg_buffers();
@@ -8492,6 +8514,10 @@ int Engine::grow_cache(size_t bytes, bool later) {
     ring_il_ = -1;
     drop_ring_next();
     held_is_budget();
+    if (!later && !taken.empty()) {
+        recompute_outside_bytes();
+        refresh_stage_uncached();
+    }
     if (was_all_cached != all_cached()) invalidate_card_moe_graphs();
     return (int) taken.size();
 }
@@ -8500,6 +8526,7 @@ int Engine::grow_cache(size_t bytes, bool later) {
 // be cut or sized again, and an empty slot of it is lost to both.
 void Engine::fill_now() {
     finish_async_loan_return(true);
+    const bool filled_any = !refill_.empty();
     std::vector<std::pair<int, int>> to_give;
     for (const Refill& r : refill_) {
         Layer& L = layers_[(size_t) r.il];
@@ -8523,6 +8550,10 @@ void Engine::fill_now() {
         for (const auto& [il, e] : to_give) mirror_give(il, e);
     }
     refill_.clear();
+    if (filled_any) {
+        recompute_outside_bytes();
+        refresh_stage_uncached();
+    }
 }
 
 void Engine::begin_async_loan_return(std::vector<LoanEntry> entries) {
@@ -8936,6 +8967,112 @@ int Engine::metal_ring_half_for_layer(size_t half_bytes, size_t step, size_t dow
     int h = (int) std::min<size_t>((half_bytes - kTail) / (step + down), (size_t) INT_MAX);
     while (h > 0 && pad((size_t) h * step) + (size_t) h * down + kTail > half_bytes) --h;
     return h;
+}
+
+static_assert(Engine::kDefaultReadBytes == kReadBytes, "kDefaultReadBytes must match kReadBytes");
+
+size_t Engine::compute_metal_read_bytes_cap(const char* env_raw, uint64_t total_ram_bytes, size_t default_read_bytes) {
+    const auto auto_cap = [&]() -> size_t {
+        if (total_ram_bytes == 0) return default_read_bytes;
+        const size_t lo = std::min<size_t>(size_t(64) << 20, default_read_bytes);
+        const uint64_t scaled = total_ram_bytes / 64;
+        if (scaled >= default_read_bytes) return default_read_bytes;
+        return std::clamp<size_t>(size_t(scaled), lo, default_read_bytes);
+    };
+    if (!env_raw || !*env_raw) return auto_cap();
+    std::string s(env_raw);
+    for (char& c : s) c = (char) std::tolower((unsigned char) c);
+    if (s == "auto") return auto_cap();
+    if (std::strcmp(env_raw, "0") == 0) return default_read_bytes;
+    if (!std::isdigit((unsigned char) env_raw[0]))
+        throw std::runtime_error(
+            std::string("invalid STRATA_METAL_MAX_READ_MIB (expected auto, 0, or integer MiB in 64..2048): ") +
+            env_raw);
+    char* end = nullptr;
+    errno = 0;
+    const long long v = std::strtoll(env_raw, &end, 10);
+    if (errno != 0 || end == env_raw || *end != '\0' || v < 64 || v > 2048)
+        throw std::runtime_error(
+            std::string("invalid STRATA_METAL_MAX_READ_MIB (expected auto, 0, or integer MiB in 64..2048): ") +
+            env_raw);
+    return size_t(v) << 20;
+}
+
+int Engine::compute_read_rows(int rows, int max_context, size_t r_bytes, size_t read_bytes_cap) noexcept {
+    if (rows <= 0 || max_context <= 0 || r_bytes == 0) return std::max(1, rows);
+    if (rows < kStageRows) return rows;
+    const size_t most = std::min<size_t>(read_bytes_cap / r_bytes, (size_t) max_context);
+    return std::max(rows, (int) ((most / (size_t) rows) * (size_t) rows));
+}
+
+int Engine::parse_stage_uncached_env(const char* raw) {
+    if (!raw || !*raw) return -1;
+    std::string s(raw);
+    for (char& c : s) c = (char) std::tolower((unsigned char) c);
+    if (s == "auto") return -1;
+    if (s == "0" || s == "false" || s == "off") return 0;
+    if (s == "1" || s == "true" || s == "on") return 1;
+    throw std::runtime_error(
+        std::string("invalid STRATA_POLY_STAGE_UNCACHED (expected auto/0/1/on/off): ") + raw);
+}
+
+bool Engine::compute_stage_uncached(int env_mode, bool has_nocache, bool is_unified_metal, bool all_cached,
+                                    bool lock_experts, bool has_ram_pool, size_t outside_bytes,
+                                    size_t ram_avail, size_t ram_headroom) noexcept {
+    if (!has_nocache) return false;
+    if (env_mode == 0) return false;
+    if (env_mode == 1) return !all_cached && outside_bytes > 0;
+    const size_t need = (outside_bytes > SIZE_MAX - ram_headroom) ? SIZE_MAX : (outside_bytes + ram_headroom);
+    return is_unified_metal && !all_cached && !lock_experts && outside_bytes > 0 &&
+           (has_ram_pool || (ram_avail > 0 && need > ram_avail));
+}
+
+void Engine::recompute_outside_bytes() noexcept {
+    size_t total = 0;
+    for (const Layer& L : layers_) {
+        if (!L.moe || L.slot.empty()) continue;
+        const size_t per_exp = L.gu2() + L.d_bytes;
+        const int lim = std::min(n_expert_, (int) L.slot.size());
+        for (int e = 0; e < lim; ++e)
+            if (!L.slot[(size_t) e]) total += per_exp;
+    }
+    outside_bytes_ = total;
+}
+
+void Engine::refresh_stage_uncached(size_t ram_avail, size_t ram_headroom) {
+    const bool prev = stage_uncached_;
+#if defined(O_DIRECT) || defined(F_NOCACHE)
+    constexpr bool kHasNoCache = true;
+#else
+    constexpr bool kHasNoCache = false;
+#endif
+#if defined(STRATA_GPU_METAL)
+    constexpr bool kIsUnifiedMetal = true;
+#else
+    constexpr bool kIsUnifiedMetal = false;
+#endif
+    const size_t headroom =
+        ram_headroom > 0
+            ? ram_headroom
+            : std::max(prefill_fast_enabled() ? (size_t(2) << 30) : (size_t(4) << 30), (size_t) host_min_free_bytes_);
+    size_t avail = ram_avail;
+    if (avail == 0 && stage_uncached_env_ == -1 && kIsUnifiedMetal && !all_cached() && !opt_.lock_experts &&
+        outside_bytes_ > 0 && !pool_) {
+        avail = ram_available();
+    }
+    stage_uncached_ = compute_stage_uncached(stage_uncached_env_, kHasNoCache, kIsUnifiedMetal, all_cached(),
+                                             opt_.lock_experts, pool_ != nullptr, outside_bytes_, avail, headroom);
+    if (stage_uncached_ && !prev && !pool_uncached_) {
+#if defined(__APPLE__)
+        constexpr const char* kMethod = "F_NOCACHE";
+#else
+        constexpr const char* kMethod = "O_DIRECT";
+#endif
+        std::fprintf(stderr,
+                     "strata-poly: uncached cold-expert staging (%s) enabled for %.1f GiB outside VRAM "
+                     "(STRATA_POLY_STAGE_UNCACHED=0 disables)\n",
+                     kMethod, (double) outside_bytes_ / double(1ull << 30));
+    }
 }
 
 #if defined(STRATA_GPU_METAL)
@@ -9905,6 +10042,7 @@ void Engine::load(const Options& o) {
         if (std::strcmp(v, "1") == 0) opt_.swap_adaptive = true;
         else if (std::strcmp(v, "0") == 0) opt_.swap_adaptive = false;
     }
+    stage_uncached_env_ = parse_stage_uncached_env(std::getenv("STRATA_POLY_STAGE_UNCACHED"));
 #if defined(STRATA_GPU_METAL)
     metal_detail::metal_autotune_validate_env();
     metal_detail::log_metal_hw_topo();
@@ -10572,12 +10710,15 @@ void Engine::load(const Options& o) {
             std::fprintf(stderr, "strata-poly: STRATA_COVER_DUMP: %d%% of the use outside VRAM in %zu MiB, of %zu MiB "
                                  "outside\n", pct, covering(pct) >> 20, outside_bytes_ >> 20);
     ram_experts_all_asked_ = opt_.ram_experts_mib == -1;   // asked for, not settled below
+    size_t avail_for_stage = 0, headroom_for_stage = 0;
     if (opt_.ram_experts_mib < -1) {
         const bool fast_ram = prefill_fast_enabled();
         const bool win_direct = should_win_direct_mirror();
         const size_t base_headroom = fast_ram ? (size_t(2) << 30) : (size_t(4) << 30);
         const size_t kRamHeadroom = std::max(base_headroom, (size_t) host_min_free_bytes_);
         size_t avail = ram_available();
+        avail_for_stage = avail;
+        headroom_for_stage = kRamHeadroom;
 #ifdef _WIN32
         // fill_expert_cache() let the card's experts go from the working set to the standby list, which Windows
         // counts as available: the budget would take for the CPU's experts the RAM the load just saved.  They are
@@ -10814,7 +10955,7 @@ void Engine::load(const Options& o) {
                                      "no CPU to give them)\n", opt_.pin_workers.c_str());
         }
     }
-    if (opt_.ram_experts_mib >= 0 || opt_.cold_lut || opt_.cold_q2_lut) {
+    if (views_.empty()) {
         for (const Shards* sh : {gg_.get(), dg_.get()}) {
             if (!sh) continue;
             const auto v = sh->views();
@@ -10848,6 +10989,7 @@ void Engine::load(const Options& o) {
                                  ") must be < expert_used_count (" + std::to_string(n_used_) + ")");
     route_tmp_.assign((size_t) workers_->threads() * 2 * n_expert_, 0.f);
     if (opt_.cache_bias > 0.f || opt_.consensus_bias > 0.f) bias_rl_.assign((size_t) n_expert_, 0.f);
+    refresh_stage_uncached(avail_for_stage, headroom_for_stage);
     start_swaps();
     reset();
     if (opt_.lock_experts) pin_cold_buffers();
@@ -10876,9 +11018,10 @@ void Engine::load(const Options& o) {
                 if (!layers_[il].slot[(size_t) e] && !has_cold_lut((int) il, e)) outside.emplace_back((int) il, e);
     }
     // nothing is read from the files when every expert is in VRAM, nor through the mapping for the mirror,
-    // bounded pinned, cold LUT, or an opt-in/cgroup uncached pool (whose cold misses bypass the OS file cache)
+    // bounded pinned, cold LUT, an opt-in/cgroup uncached pool (whose cold misses bypass the OS file cache),
+    // or uncached cold-expert staging (unless --lock-experts asked to lock outside experts)
     if (!all_cached() && mirror_of_.empty() && !bounded_pinned_ && !(pool_uncached_ && pool_) &&
-        (!cold_lut_active() || !outside.empty())) {
+        !(stage_uncached_ && outside.empty()) && (!cold_lut_active() || !outside.empty())) {
         // Until the mapper finishes it may fault pages back in after trim() drops them.
         const auto start_mapper = [this](auto work) {
             mapper_done_.store(false, std::memory_order_release);
@@ -11003,8 +11146,14 @@ void Engine::use_scratch(bool batch) {
 void Engine::alloc() {
     // --dump-layers prints one token's stages
     rows_ = opt_.dump ? 1 : std::min(opt_.prompt_batch, opt_.max_context);
-    const size_t most = std::min<size_t>(kReadBytes / ((size_t) streams() * n_embd_ * sizeof(float)), opt_.max_context);
-    read_rows_ = rows_ < kStageRows ? rows_ : std::max(rows_, (int) most / rows_ * rows_);
+    const size_t r_bytes = (size_t) streams() * (size_t) n_embd_ * sizeof(float);
+#if defined(STRATA_GPU_METAL)
+    const size_t read_cap =
+        compute_metal_read_bytes_cap(std::getenv("STRATA_METAL_MAX_READ_MIB"), metal_host_total_bytes(), kReadBytes);
+#else
+    const size_t read_cap = kReadBytes;
+#endif
+    read_rows_ = compute_read_rows(rows_, opt_.max_context, r_bytes, read_cap);
     rec_n_ = recurrent_floats();
     const size_t dh = (size_t) draft_h_floats();
     state_n_ = rec_n_ + (draft_ ? dh : 0);
@@ -12445,7 +12594,7 @@ size_t Engine::shrink_host_ram(size_t target_bytes) {
 // pages stay out of this process's working set; false when src is in none of the files or the read fails.  A
 // thread keeps a handle to each file.  For the experts the RAM budget leaves out (Options::ram_experts_mib), which
 // a prompt batch copies to the card: through the mapping they came back into the working set a fault at a time.
-bool Engine::read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy) const {
+bool Engine::read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy, bool uncached) const {
     const FileView* v = nullptr;
     const uintptr_t addr = (uintptr_t)src;
     for (const FileView& f : views_) {
@@ -12458,6 +12607,8 @@ bool Engine::read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy) co
     if (!v) return false;
     const uint64_t off = (uint64_t) (src - v->base);
 #ifdef _WIN32
+    (void) copy;
+    (void) uncached;
     // Single-span worker reads (stage_rest / pool_threads) target files already memory-mapped by Shards (views_):
     // keep these on a zero-allocation thread-local HANDLE + synchronous ReadFile rather than spawning per-worker
     // FILE_FLAG_NO_BUFFERING IOCP pools against an active MapViewOfFile (which NTFS serializes via Cc/Mm).
@@ -12498,7 +12649,7 @@ bool Engine::read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy) co
     // a cgroup's limit too.  Through it, the copy's pages were charged twice while it was made: on an RTX 5090 pod held
     // to 90 GiB, DeepSeek V4 Flash's 56.8 GiB copy took the container to its limit and the pod ended the engine with
     // SIGKILL at each of four starts (no OOM kill counted), where with no copy it started.
-    if ((pool_ || copy) && pool_uncached_) {
+    if (((pool_ || copy) && pool_uncached_) || uncached) {
         thread_local Fds raw;
         auto it = raw.fd.find(v->path);
         if (it == raw.fd.end()) it = raw.fd.emplace(v->path, open_uncached(v->path.c_str())).first;
@@ -16220,6 +16371,12 @@ bool Engine::mapped_expert(int il, size_t e) const {
            (!kept_.empty() && kept_[(size_t) il * n_expert_ + e]);
 }
 
+bool Engine::stage_expert_uncached(int il, size_t e) const noexcept {
+    if (!stage_uncached_) return false;
+    const size_t x = (size_t) il * (size_t) n_expert_ + e;
+    return !(x < kept_.size() && kept_[x]);
+}
+
 bool Engine::prefill_bias_active(int n) const {
     return opt_.prefill_cache_bias > 0.f && !all_cached() && !block_pass_ && !in_step_ &&
            n >= moe_stage_min_rows() && prefill_request_tokens_ > 0 &&
@@ -16233,7 +16390,7 @@ bool Engine::moe_rows_ahead(int n) const {
 
 bool Engine::read_cross_layer_prefetch(int all) const {
     const bool suppress_prefetch = prefill_bias_active(all) && opt_.cache_bias_from_rank <= 0;
-    return opt_.prefill_prefetch && !host_pages_dropped_ && !suppress_prefetch;
+    return opt_.prefill_prefetch && !host_pages_dropped_ && !stage_uncached_ && !suppress_prefetch;
 }
 
 void Engine::sync_prefill_bias() {
@@ -16341,7 +16498,9 @@ void Engine::prefetch_expert_pages(const Layer& L, const int32_t* experts, int m
     (void) experts;
     (void) m;
 #else
-    if (!experts || m <= 0 || !L.exp_gate || !L.exp_up || !L.exp_down || pool_uncached_ || views_.empty()) return;
+    if (!experts || m <= 0 || !L.exp_gate || !L.exp_up || !L.exp_down || pool_uncached_ || stage_uncached_ ||
+        views_.empty())
+        return;
     const int il = (!layers_.empty() && &L >= layers_.data() && &L < layers_.data() + layers_.size())
                        ? (int) (&L - layers_.data())
                        : -1;
@@ -16410,7 +16569,7 @@ void Engine::prefetch_expert_pages(const Layer& L, const int32_t* experts, int m
 }
 
 void Engine::prefetch_layer_cold_experts(int il) const {
-    if (!opt_.prefill_prefetch || host_pages_dropped_ || pool_uncached_ || views_.empty()) return;
+    if (!opt_.prefill_prefetch || host_pages_dropped_ || pool_uncached_ || stage_uncached_ || views_.empty()) return;
     if (il < 0 || il >= n_layer_ || (size_t) il >= layers_.size()) return;
     const Layer& L = layers_[(size_t) il];
     if (!L.moe || L.slot.empty() || !L.exp_gate || !L.exp_up || !L.exp_down) return;
@@ -16532,10 +16691,15 @@ void Engine::metal_stage_copy(const Layer& L, int il, const int32_t* experts, in
     };
     const auto copy_piece = [&](size_t j, size_t e, int phase) {
         const uint8_t* in = pool_has(il, (int) e);
+        const bool use_uncached = stage_expert_uncached(il, e);
         const bool mapped = mapped_expert(il, e);
         const auto get = [&](uint8_t* to, const uint8_t* src, size_t n, size_t off) {
             if (in) put(to, in + off, n);
-            else if (mapped || !read_file(to, src, n)) put(to, src, n);
+            else if (use_uncached) {
+                if (!read_file(to, src, n, /*copy=*/false, /*uncached=*/true)) put(to, src, n);
+            } else if (mapped || !read_file(to, src, n)) {
+                put(to, src, n);
+            }
         };
         if (phase == 0) get(dst + j * step, L.exp_gate + e * L.gu_stride, L.gu_bytes, 0);
         else if (phase == 1) get(dst + j * step + L.gu_bytes, L.exp_up + e * L.u_stride, L.u_bytes, L.gu_bytes);
@@ -16684,10 +16848,15 @@ void Engine::stage(const Layer& L, const int32_t* experts, int m, void* stream, 
         const auto copy = [&](int i) {
             const size_t j = (size_t) i / 3, e = (size_t) experts[(size_t) j0 + j];
             const uint8_t* in = pool_has(il, (int) e);
+            const bool use_uncached = stage_expert_uncached(il, e);
             const bool mapped = mapped_expert(il, e);
             const auto get = [&](uint8_t* dst, const uint8_t* src, size_t n, size_t at) {
                 if (in) put(dst, in + at, n);
-                else if (mapped || !read_file(dst, src, n)) put(dst, src, n);
+                else if (use_uncached) {
+                    if (!read_file(dst, src, n, /*copy=*/false, /*uncached=*/true)) put(dst, src, n);
+                } else if (mapped || !read_file(dst, src, n)) {
+                    put(dst, src, n);
+                }
             };
             if (i % 3 == 0) get(h + j * step, L.exp_gate + e * L.gu_stride, L.gu_bytes, 0);
             else if (i % 3 == 1) get(h + j * step + L.gu_bytes, L.exp_up + e * L.u_stride, L.u_bytes, L.gu_bytes);
@@ -17918,10 +18087,15 @@ void Engine::next_gather(int b, int il) {
             const auto one = [&](int j) {   // (as stage()'s copy)
                 const size_t e = (size_t) ex[(size_t) j];
                 const uint8_t* in = pool_has(il, (int) e);
+                const bool use_uncached = stage_expert_uncached(il, e);
                 const bool mapped = mapped_expert(il, e);
                 const auto get = [&](uint8_t* dst, const uint8_t* src, size_t bytes, size_t at) {
                     if (in) put(dst, in + at, bytes);
-                    else if (mapped || !read_file(dst, src, bytes)) put(dst, src, bytes);
+                    else if (use_uncached) {
+                        if (!read_file(dst, src, bytes, /*copy=*/false, /*uncached=*/true)) put(dst, src, bytes);
+                    } else if (mapped || !read_file(dst, src, bytes)) {
+                        put(dst, src, bytes);
+                    }
                 };
                 get(h + (size_t) j * step, LL.exp_gate + e * LL.gu_stride, LL.gu_bytes, 0);
                 get(h + (size_t) j * step + LL.gu_bytes, LL.exp_up + e * LL.u_stride, LL.u_bytes, LL.gu_bytes);
@@ -18355,7 +18529,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
         const uint8_t* kept = kept_.empty() ? nullptr : kept_.data() + (size_t) il * n_expert_;
         for (int e = 0; e < n_expert_; ++e)
             if (count_[(size_t) e] > 0 && !L.slot[(size_t) e] &&
-                ((!pool_ && opt_.ram_experts_mib < 0 && !bounded_pinned_) || (kept && kept[e]) ||
+                ((!stage_uncached_ && !pool_ && opt_.ram_experts_mib < 0 && !bounded_pinned_) || (kept && kept[e]) ||
                  pool_has(il, e) || has_cold_lut(il, e)))
                 spare_.push_back(e);
         std::stable_sort(spare_.begin(), spare_.end(),
@@ -18553,7 +18727,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                 wg = m;
                 wu = m + L.gu_bytes;
                 wd = m + L.gu2();
-            } else if ((!pool_ && opt_.ram_experts_mib < 0 && !bounded_pinned_) ||
+            } else if ((!stage_uncached_ && !pool_ && opt_.ram_experts_mib < 0 && !bounded_pinned_) ||
                        (!kept_.empty() && kept_[(size_t) il * n_expert_ + ue])) {
                 wg = L.exp_gate + ue * L.gu_stride;
                 wu = L.exp_up + ue * L.u_stride;
@@ -19334,10 +19508,11 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                 if (!job.w_gate) {
                     if (sme_expert_buf_.size() < expert_buf_need) sme_expert_buf_.resize(expert_buf_need);
                     const size_t ue = (size_t) job.expert_id;
+                    const bool use_uncached = stage_expert_uncached(il, ue);
                     uint8_t* const buf = sme_expert_buf_.data();
                     bool touched_mmap = false;
                     const auto load_mat = [&](uint8_t* dst, const uint8_t* src, size_t bytes) {
-                        if (!read_file(dst, src, bytes)) {
+                        if (!read_file(dst, src, bytes, /*copy=*/false, /*uncached=*/use_uncached)) {
                             std::memcpy(dst, src, bytes);
                             touched_mmap = true;
                         }
@@ -20554,7 +20729,7 @@ void Engine::moe_rows_agg(Layer& L, int il, int n, int next_moe_il) {
         const size_t u_row_b = L.u_bytes / (size_t) n_ff_exp_;
         const size_t d_row_b = L.d_bytes / (size_t) n_embd_;
         const uint8_t* kept_row = kept_.empty() ? nullptr : kept_.data() + (size_t) il * n_expert_;
-        const bool allow_mapped_all = (!pool_ && opt_.ram_experts_mib < 0 && !bounded_pinned_);
+        const bool allow_mapped_all = (!stage_uncached_ && !pool_ && opt_.ram_experts_mib < 0 && !bounded_pinned_);
         for (const int32_t e : sme_experts_) {
             const size_t ue = (size_t) e;
             const uint8_t *wg = nullptr, *wu = nullptr, *wd = nullptr;
@@ -20610,10 +20785,11 @@ void Engine::moe_rows_agg(Layer& L, int il, int n, int next_moe_il) {
             if (!job.w_gate) {
                 if (sme_expert_buf_.size() < expert_buf_need) sme_expert_buf_.resize(expert_buf_need);
                 const size_t ue = (size_t) job.expert_id;
+                const bool use_uncached = stage_expert_uncached(il, ue);
                 uint8_t* const buf = sme_expert_buf_.data();
                 bool touched_mmap = false;
                 const auto load_mat = [&](uint8_t* dst, const uint8_t* src, size_t bytes) {
-                    if (!read_file(dst, src, bytes)) {
+                    if (!read_file(dst, src, bytes, /*copy=*/false, /*uncached=*/use_uncached)) {
                         std::memcpy(dst, src, bytes);
                         touched_mmap = true;
                     }
@@ -24903,9 +25079,10 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
 #else
     constexpr bool allow_agg_all_cached = false;
 #endif
-    // Co-reads always go through the layers in packs.
+    // Co-reads always go through the layers in packs. When read_rows_ <= rows_, shared_scratch() allocates only
+    // one r_ buffer (no ping-pong half(1)), so single-sequence reads with marks must route through eval().
     if (n_co == 0 &&
-        (n_calls == 1 || !mmq_ || (all_cached() && !allow_agg_all_cached) ||
+        (n_calls == 1 || read_rows_ <= rows_ || !mmq_ || (all_cached() && !allow_agg_all_cached) ||
          (!allow_agg_all_cached && all < opt_.stage_ahead) || !(reads_by_layer() || groups))) {
         turn = share_to(n_layer_);   // eval() takes the calls through the cards after this one
         // On several cards the next one takes a call on a thread of its own, while this one runs the call after

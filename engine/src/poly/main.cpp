@@ -1312,6 +1312,10 @@ struct Session {
                 shown = Clock::now();
             }
             maybe_shrink_host_ram(false);
+            if (engine.rebalance_memory(/*allow_grow=*/false, /*mid_gen=*/true)) {
+                sync_policy_all_cached();
+                if (on_cache_change && *on_cache_change) (*on_cache_change)();
+            }
             if (between && i < n - 1 && !(*between)(i)) {
                 r.gave_way = i;
                 r.finish = "cancel";

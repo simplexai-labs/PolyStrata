@@ -492,7 +492,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_WDDM_BUDGET` | number | AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_WDDM_MARGIN_MIB` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 
-## Switches that go back to earlier behaviour (257)
+## Switches that go back to earlier behaviour (259)
 
 These behaviours are on by default. Setting the switch returns the earlier behaviour; the notes in the register say which
 version made it the default.
@@ -572,6 +572,7 @@ version made it the default.
 | `STRATA_METAL_K09` | on / off | Mac | - | - |
 | `STRATA_METAL_K1` | text | Mac | - | - |
 | `STRATA_METAL_LDB` | on / off | Mac | v0.2.16 | - |
+| `STRATA_METAL_MAX_READ_MIB` | text | Mac | - | [MAC.md](MAC.md) |
 | `STRATA_METAL_MM_16X32` | on / off | Mac | - | [MAC.md](MAC.md) |
 | `STRATA_METAL_MOE_AGG` | on / off | Mac | - | [MAC.md](MAC.md) |
 | `STRATA_METAL_MOE_MPP` | on / off | Mac | - | [MAC.md](MAC.md) |
@@ -669,6 +670,7 @@ version made it the default.
 | `STRATA_POLY_SHEXP_FUSED` | number | NVIDIA and AMD | - | - |
 | `STRATA_POLY_SPLIT_ELASTIC` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_POLY_STAGE_FIT` | on / off | NVIDIA and AMD | - | - |
+| `STRATA_POLY_STAGE_UNCACHED` | text | NVIDIA and AMD | - | [MAC.md](MAC.md) |
 | `STRATA_POLY_TREE` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_POLY_TRIM_STACK` | on / off | NVIDIA | - | - |
 | `STRATA_POLY_WARMUP` | on / off | AMD | - | [AMD_HIP.md](AMD_HIP.md) |

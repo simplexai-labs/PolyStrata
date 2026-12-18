@@ -411,7 +411,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 37;
+constexpr uint32_t kPolyEngineAbiRev = 38;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -625,6 +625,14 @@ public:
                                         size_t min_bytes, size_t cap_bytes) noexcept;
     static size_t metal_ring_half_bytes(size_t stage_bytes) noexcept;
     static int metal_ring_half_for_layer(size_t half_bytes, size_t step, size_t down) noexcept;
+    static constexpr size_t kDefaultReadBytes = size_t(2048) << 20;   ///< matches runtime.hpp's kReadBytes
+    static size_t compute_metal_read_bytes_cap(const char* env_raw, uint64_t total_ram_bytes,
+                                               size_t default_read_bytes = kDefaultReadBytes);
+    static int compute_read_rows(int rows, int max_context, size_t r_bytes, size_t read_bytes_cap) noexcept;
+    static int parse_stage_uncached_env(const char* raw);
+    static bool compute_stage_uncached(int env_mode, bool has_nocache, bool is_unified_metal, bool all_cached,
+                                       bool lock_experts, bool has_ram_pool, size_t outside_bytes,
+                                       size_t ram_avail, size_t ram_headroom) noexcept;
 #if defined(STRATA_GPU_METAL)
     static uint64_t metal_system_ram_bytes();
     static bool parse_metal_bool_env(const char* raw, const char* name);
@@ -886,6 +894,10 @@ public:
     /// Idle-window preemptible cache recovery: on Metal, loads up to max_slabs per call while should_yield() is false
     /// (rate-limited to 1 s); no-op returning false on non-Metal backends.
     bool mind_vram_idle(const std::function<bool()>& should_yield, int max_slabs = 1);
+    /// Mid-operation emergency unified-memory rebalance: on balanced Metal, forwards to
+    /// metal_mind_memory(allow_grow, mid_gen) (throttled and emergency-only when mid_gen=true);
+    /// no-op returning false on non-Metal backends.
+    bool rebalance_memory(bool allow_grow = false, bool mid_gen = true);
     /// At a request's start, the engine at the furthest point of its `end` tokens it could come back to: the
     /// attention caches give back the rows past `end` that the request before did not reach either.  One long
     /// request leaves them grown, and the expert cache would stay that much smaller for every request after it.
@@ -1839,7 +1851,7 @@ protected:
     void alloc_h_res(int need_rows, size_t r_bytes);
     void free_h_res() noexcept;
     std::vector<uint8_t> ram_keep(const std::vector<float>* lately = nullptr) const;
-    bool read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy = false) const;
+    bool read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy = false, bool uncached = false) const;
     /// A write into VRAM, on st_.  Every one of them goes through these two or is an async call on a stream of
     /// its own: see the note on h2d() in engine.cpp.
     void h2d(void* dst, const void* src, size_t bytes);
@@ -2891,6 +2903,7 @@ protected:
     size_t outside_bytes_ = 0;   ///< the routed experts the card does not have, after load()
     bool soft_mmap_ = false;   ///< Windows budget for mapped hot experts. The cold tail can leave the working set.
     bool mapped_expert(int il, size_t e) const;
+    bool stage_expert_uncached(int il, size_t e) const noexcept;
     void trim_mapped_experts(bool hot, uint64_t target_free);
     void trim_soft_budget(uint64_t target_free);
     bool bounded_pinned_ = false;   ///< --lock-experts combined with --ram-experts-mib >= 0
@@ -2947,6 +2960,8 @@ protected:
     bool ram_experts_all_asked_ = false;  ///< --ram-experts-mib -1 given, not settled by the automatic pool
     size_t pool_bytes_ = 0;               ///< of Options::ram_experts_mib, what the GGUF slots take
     bool pool_uncached_ = false;          ///< cgroup limit or opt-in --pool-uncached: read_file() bypasses OS file cache
+    bool stage_uncached_ = false;         ///< cyclic-scan uncached cold-expert prefill staging (F_NOCACHE / O_DIRECT)
+    int stage_uncached_env_ = -1;         ///< STRATA_POLY_STAGE_UNCACHED (-1=auto, 0=off, 1=on)
     uint8_t* pool_at(size_t v) const;
     size_t pool_slot_of(int il, const uint8_t* p) const;
     std::vector<uint8_t> pool_pin_;     ///< per slot: an upload to the card copies it (follow_loop())
@@ -3102,6 +3117,8 @@ protected:
     const Engine* stage_at(int stage) const;
 
 private:
+    void recompute_outside_bytes() noexcept;
+    void refresh_stage_uncached(size_t ram_avail = 0, size_t ram_headroom = 0);
     void activate_cold_pool(size_t slots, size_t alloc_bytes,
                             const std::vector<PoolClassPlan>* commit_classes = nullptr);
     bool init_unbounded_cold_pool(bool lazy);

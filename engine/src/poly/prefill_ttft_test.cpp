@@ -55,6 +55,9 @@ public:
     void set_stage_ahead(int v) { opt_.stage_ahead = v; }
     void set_shared_ahead(bool v) { shared_ahead_ = v; }
     void set_host_pages_dropped(bool v) { host_pages_dropped_ = v; }
+    void set_stage_uncached(bool v) { stage_uncached_ = v; }
+    void set_kept(std::vector<uint8_t> v) { kept_ = std::move(v); }
+    bool test_stage_expert_uncached(int il, size_t e) const noexcept { return stage_expert_uncached(il, e); }
 
     bool test_pbias_active(int n) const { return prefill_bias_active(n); }
     bool test_moe_rows_ahead(int n) const { return moe_rows_ahead(n); }
@@ -713,6 +716,178 @@ int main() {
 
         require(PrefillTestEngine::test_adaptive_swap_trade_cap(64, UINT64_MAX - 1, UINT64_MAX, 0) == 0, "huge floor saturates cleanly");
         require(PrefillTestEngine::test_adaptive_swap_trade_cap(64, UINT64_MAX, UINT64_MAX, 0) == 64, "huge avail==UINT64_MAX");
+    }
+
+    // 8. Universal memory-proportional Metal read_rows cap and cyclic-scan uncached cold-expert staging
+    {
+        constexpr size_t MiB = size_t(1) << 20;
+        constexpr uint64_t GiB = uint64_t(1) << 30;
+        constexpr size_t kLegacyRead = size_t(2048) << 20;
+
+        // 8a. compute_metal_read_bytes_cap: auto proportional scaling + floor/ceiling clamp + explicit overrides
+        for (const char* auto_v : {static_cast<const char*>(nullptr), "", "auto", "AUTO", "Auto"}) {
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 0) == kLegacyRead,
+                    "auto with unknown total RAM keeps legacy 2048 MiB");
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 2 * GiB) == 64 * MiB,
+                    "auto clamps tiny RAM to 64 MiB floor");
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 8 * GiB) == 128 * MiB,
+                    "auto on 8 GiB -> 128 MiB");
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 16 * GiB) == 256 * MiB,
+                    "auto on 16 GiB -> 256 MiB");
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 24 * GiB) == 384 * MiB,
+                    "auto on 24 GiB -> 384 MiB");
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 32 * GiB) == 512 * MiB,
+                    "auto on 32 GiB -> 512 MiB");
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 64 * GiB) == 1024 * MiB,
+                    "auto on 64 GiB -> 1024 MiB");
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 128 * GiB) == kLegacyRead,
+                    "auto on 128 GiB -> 2048 MiB");
+            require(Engine::compute_metal_read_bytes_cap(auto_v, 256 * GiB) == kLegacyRead,
+                    "auto on 256 GiB clamps to 2048 MiB");
+        }
+        require(Engine::compute_metal_read_bytes_cap("0", 16 * GiB) == kLegacyRead,
+                "STRATA_METAL_MAX_READ_MIB=0 rolls back to full 2048 MiB");
+        require(Engine::compute_metal_read_bytes_cap("64", 16 * GiB) == 64 * MiB,
+                "explicit 64 MiB cap");
+        require(Engine::compute_metal_read_bytes_cap("128", 64 * GiB) == 128 * MiB,
+                "explicit 128 MiB cap");
+        require(Engine::compute_metal_read_bytes_cap("2048", 16 * GiB) == 2048 * MiB,
+                "explicit 2048 MiB cap");
+        for (const char* bad_cap :
+             {"32", "4096", "-1", "abc", "256m", " 128", "+128", "00", "99999999999999999999999"}) {
+            bool threw = false;
+            try {
+                (void) Engine::compute_metal_read_bytes_cap(bad_cap, 16 * GiB);
+            } catch (const std::runtime_error&) {
+                threw = true;
+            }
+            require(threw, "invalid STRATA_METAL_MAX_READ_MIB must throw std::runtime_error");
+        }
+
+        // 8b. compute_read_rows invariants
+        const int r_q4_256 = Engine::compute_read_rows(256, 65536, 32768, 256 * MiB);
+        require(r_q4_256 == 8192 && r_q4_256 > 256, "4-stream 32 KiB/tok rows=256 under 256 MiB -> 8192 (co_reads ok)");
+        require(Engine::compute_read_rows(1024, 65536, 32768, 256 * MiB) == 8192,
+                "4-stream 32 KiB/tok rows=1024 under 256 MiB -> 8192");
+        // Single-buffer invariant: when read_rows_ == rows_ (e.g. STRATA_METAL_MAX_READ_MIB=64 with rows=2048),
+        // shared_scratch() allocates only one r_ buffer and Engine::read() routes n_marks >= 1 through eval().
+        require(Engine::compute_read_rows(2048, 65536, 32768, 64 * MiB) == 2048,
+                "STRATA_METAL_MAX_READ_MIB=64 with rows=2048 r_bytes=32768 max_context=65536 -> read_rows == 2048 == rows");
+        require(Engine::compute_read_rows(4096, 65536, 32768, 64 * MiB) == 4096,
+                "rows=4096 under 64 MiB cap clamps safely to >= rows");
+        require(Engine::compute_read_rows(16, 65536, 32768, 256 * MiB) == 16,
+                "rows < kStageRows returns rows");
+        require(Engine::compute_read_rows(256, 512, 32768, 256 * MiB) == 512,
+                "max_context=512 bounds read_rows");
+        require(Engine::compute_read_rows(256, 65536, 8192, 256 * MiB) == 32768,
+                "1-stream 8 KiB/tok rows=256 under 256 MiB -> 32768");
+        require(Engine::compute_read_rows(1024, 65536, 32768, kLegacyRead) == 65536,
+                "256 GiB host (2048 MiB cap) preserves 65536 read_rows");
+        require(Engine::compute_read_rows(0, 65536, 32768, 256 * MiB) == 1,
+                "rows <= 0 returns 1");
+        require(Engine::compute_read_rows(256, 0, 32768, 256 * MiB) == 256,
+                "max_context <= 0 returns rows");
+        require(Engine::compute_read_rows(256, 65536, 0, 256 * MiB) == 256,
+                "r_bytes == 0 returns rows");
+
+        // 8c. parse_stage_uncached_env
+        require(Engine::parse_stage_uncached_env(nullptr) == -1, "null -> auto (-1)");
+        require(Engine::parse_stage_uncached_env("") == -1, "empty -> auto (-1)");
+        require(Engine::parse_stage_uncached_env("auto") == -1, "auto -> -1");
+        require(Engine::parse_stage_uncached_env("AUTO") == -1, "AUTO -> -1");
+        require(Engine::parse_stage_uncached_env("0") == 0, "0 -> 0");
+        require(Engine::parse_stage_uncached_env("false") == 0, "false -> 0");
+        require(Engine::parse_stage_uncached_env("FALSE") == 0, "FALSE -> 0");
+        require(Engine::parse_stage_uncached_env("off") == 0, "off -> 0");
+        require(Engine::parse_stage_uncached_env("OFF") == 0, "OFF -> 0");
+        require(Engine::parse_stage_uncached_env("1") == 1, "1 -> 1");
+        require(Engine::parse_stage_uncached_env("true") == 1, "true -> 1");
+        require(Engine::parse_stage_uncached_env("TRUE") == 1, "TRUE -> 1");
+        require(Engine::parse_stage_uncached_env("on") == 1, "on -> 1");
+        require(Engine::parse_stage_uncached_env("ON") == 1, "ON -> 1");
+        for (const char* bad_su : {"2", "-1", "yes", "no", " 1", "auto1"}) {
+            bool threw = false;
+            try {
+                (void) Engine::parse_stage_uncached_env(bad_su);
+            } catch (const std::runtime_error&) {
+                threw = true;
+            }
+            require(threw, "invalid STRATA_POLY_STAGE_UNCACHED must throw std::runtime_error");
+        }
+
+        // 8d. compute_stage_uncached
+        constexpr size_t kHeadroom = size_t(4) << 30;
+        constexpr size_t kOutside14G = size_t(14) << 30;
+        constexpr size_t kAvail8G = size_t(8) << 30;
+        constexpr size_t kAvail32G = size_t(32) << 30;
+
+        // No OS uncached support -> always false even when forced on
+        require(!Engine::compute_stage_uncached(1, /*has_nocache=*/false, true, false, false, true, kOutside14G,
+                                                kAvail8G, kHeadroom),
+                "!has_nocache must return false even when forced 1");
+        // Explicit disable (0) -> always false
+        require(!Engine::compute_stage_uncached(0, true, true, false, false, true, kOutside14G, kAvail8G, kHeadroom),
+                "mode=0 must disable uncached staging");
+        // Explicit force (1) -> true iff !all_cached && outside_bytes > 0 (works on non-Metal too)
+        require(Engine::compute_stage_uncached(1, true, /*is_unified_metal=*/false, false, false, false, kOutside14G,
+                                               kAvail32G, kHeadroom),
+                "mode=1 enables uncached staging whenever !all_cached && outside_bytes > 0");
+        require(!Engine::compute_stage_uncached(1, true, true, /*all_cached=*/true, false, false, kOutside14G,
+                                                kAvail8G, kHeadroom),
+                "mode=1 returns false when all_cached");
+        require(!Engine::compute_stage_uncached(1, true, true, false, false, false, /*outside_bytes=*/0, kAvail8G,
+                                                kHeadroom),
+                "mode=1 returns false when outside_bytes == 0");
+        // Auto (-1) invariants
+        require(!Engine::compute_stage_uncached(-1, true, /*is_unified_metal=*/false, false, false, true, kOutside14G,
+                                                kAvail8G, kHeadroom),
+                "auto returns false on non-Metal");
+        require(!Engine::compute_stage_uncached(-1, true, true, /*all_cached=*/true, false, true, kOutside14G,
+                                                kAvail8G, kHeadroom),
+                "auto returns false when all_cached");
+        require(!Engine::compute_stage_uncached(-1, true, true, false, /*lock_experts=*/true, true, kOutside14G,
+                                                kAvail8G, kHeadroom),
+                "auto returns false when lock_experts");
+        require(!Engine::compute_stage_uncached(-1, true, true, false, false, true, /*outside_bytes=*/0, kAvail8G,
+                                                kHeadroom),
+                "auto returns false when outside_bytes == 0");
+        require(!Engine::compute_stage_uncached(-1, true, true, false, false, /*has_ram_pool=*/false, kOutside14G,
+                                                kAvail32G, kHeadroom),
+                "auto returns false when !has_ram_pool and outside + headroom <= ram_avail");
+        require(!Engine::compute_stage_uncached(-1, true, true, false, false, /*has_ram_pool=*/false, kOutside14G,
+                                                /*ram_avail=*/0, kHeadroom),
+                "auto returns false when !has_ram_pool and ram_avail == 0");
+        require(Engine::compute_stage_uncached(-1, true, true, false, false, /*has_ram_pool=*/true, kOutside14G,
+                                               kAvail32G, kHeadroom),
+                "auto returns true on Metal UMA when !all_cached and bounded RAM pool active");
+        require(Engine::compute_stage_uncached(-1, true, true, false, false, /*has_ram_pool=*/false, kOutside14G,
+                                               kAvail8G, kHeadroom),
+                "auto returns true on Metal UMA when !all_cached and outside + headroom > ram_avail");
+        require(Engine::compute_stage_uncached(-1, true, true, false, false, /*has_ram_pool=*/false, SIZE_MAX,
+                                               kAvail32G, kHeadroom),
+                "auto handles outside_bytes == SIZE_MAX without overflow");
+
+        // 8e. read_cross_layer_prefetch gated by stage_uncached_
+        PrefillTestEngine su_eng;
+        su_eng.set_opts(0.f, 2048, 0.f, -1.f, false);
+        su_eng.set_prefill_prefetch(true);
+        su_eng.set_host_pages_dropped(false);
+        su_eng.set_stage_uncached(false);
+        require(su_eng.test_read_cross_layer_prefetch(4096),
+                "read_cross_layer_prefetch must be true when stage_uncached_ is false");
+        su_eng.set_stage_uncached(true);
+        require(!su_eng.test_read_cross_layer_prefetch(4096),
+                "read_cross_layer_prefetch must be false when stage_uncached_ is true");
+        su_eng.call_prefetch_layer(0);
+
+        // 8f. stage_expert_uncached respects stage_uncached_ and kept_
+        su_eng.set_kept({0, 1, 0, 0, 0, 0, 0, 0});
+        su_eng.set_stage_uncached(false);
+        require(!su_eng.test_stage_expert_uncached(0, 0), "stage_uncached=false -> never uncached");
+        require(!su_eng.test_stage_expert_uncached(0, 1), "stage_uncached=false -> kept never uncached");
+        su_eng.set_stage_uncached(true);
+        require(su_eng.test_stage_expert_uncached(0, 0), "stage_uncached=true -> unkept expert uses uncached I/O");
+        require(!su_eng.test_stage_expert_uncached(0, 1), "stage_uncached=true -> kept expert stays cached/mapped");
     }
 
     std::puts("prefill_ttft_test: ALL PASSED");

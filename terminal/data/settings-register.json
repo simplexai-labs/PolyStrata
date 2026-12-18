@@ -24814,6 +24814,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_METAL_MAX_READ_MIB",
+   "backends": [
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/engine.cpp",
+     "line": 11152,
+     "backend": "metal",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/MAC.md:735"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "rollback",
+   "owner": "metal/poly",
+   "note": "Cap Metal Engine::read() host residual buffer in MiB: auto scales as total_ram / 64 clamped to 64..2048 MiB (128+ GiB stays 2048 MiB); 0 rolls back to full 2048 MiB; explicit integer in 64..2048.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_METAL_MAX_THREADS_CAP",
    "backends": [
     "metal"
@@ -43673,6 +43708,41 @@
    "status": "opt-in",
    "owner": "poly",
    "note": "Split the prompt staging buffer into two halves to overlap expert copies with computation. Metal uses this setting only when --stage-ring and STRATA_METAL_STAGE_RING are unset. By default it follows Metal optimization.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_STAGE_UNCACHED",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/engine.cpp",
+     "line": 10045,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/MAC.md:738"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "rollback",
+   "owner": "poly/metal",
+   "note": "Use uncached reads (F_NOCACHE on macOS, O_DIRECT on Linux) for unkept cold experts during prompt staging. Auto enables on Metal unified memory when cold experts exceed free RAM; 0 disables and rolls back to file-cache reads; 1 forces on supported platforms.",
    "retire_after": "",
    "retired_in": ""
   },
