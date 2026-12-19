@@ -15,6 +15,9 @@
 
 #include "deepseek4.hpp"
 #include "gemma4.hpp"
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#include "nemochonk.hpp"
+#endif
 #include "glm5next.hpp"
 #include "kolibri1.hpp"
 #include "lfm2moe.hpp"
@@ -87,6 +90,7 @@
 #include "strata/platform/cpu_relax.hpp"
 #include <exception>
 #include <filesystem>
+#include <initializer_list>
 #include <new>
 #include <numeric>
 #include <stdexcept>
@@ -121,6 +125,18 @@
 
 namespace strata::poly {
 namespace {
+
+// Some GGUF writers store every tensor with four dimensions and pad the unused ones with 1 (AtomicChat's
+// NemoChonk file does): compare the leading dimensions and allow trailing 1s.
+inline bool shape_is(const TensorInfo& t, std::initializer_list<int64_t> dims) {
+    if (t.shape.size() < dims.size()) return false;
+    size_t i = 0;
+    for (int64_t d : dims)
+        if ((int64_t) t.shape[i++] != d) return false;
+    for (; i < t.shape.size(); ++i)
+        if (t.shape[i] != 1) return false;
+    return true;
+}
 
 #if defined(_WIN32) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
 #define STRATA_POLY_VRAM_NVML 1
@@ -951,7 +967,7 @@ void drop_images() {
 template <class F> void expert_bytes(const Layer& L, int e0, int e1, F&& f) {
     const size_t n = (size_t) (e1 - e0);
     f(L.exp_gate + (size_t) e0 * L.gu_stride, n * L.gu_stride);
-    if (L.gu_stride == L.gu_bytes) f(L.exp_up + (size_t) e0 * L.u_stride, n * L.u_stride);
+    if (L.u_bytes > 0 && L.gu_stride == L.gu_bytes) f(L.exp_up + (size_t) e0 * L.u_stride, n * L.u_stride);
     f(L.exp_down + (size_t) e0 * L.d_bytes, n * L.d_bytes);
 }
 
@@ -5318,7 +5334,7 @@ void Engine::load_shape() {
     // a file without the key has as many tokens as its token table
     const MetaValue* vocab = meta_in(*gg_, "vocab_size");
     const TensorInfo* te = gg_->find("token_embd.weight");
-    n_vocab_ = vocab ? (int) vocab->u : te && te->shape.size() == 2 ? (int) te->shape[1] : 0;
+    n_vocab_ = vocab ? (int) vocab->u : te && te->shape.size() >= 2 ? (int) te->shape[1] : 0;
     rms_eps_ = shape_f("attention.layer_norm_rms_epsilon");
     n_expert_ = shape_i("expert_count");
     n_used_ = shape_i("expert_used_count");
@@ -5335,8 +5351,7 @@ void Engine::load_shape() {
     // a block from another file must be this model's: a pruned model's has fewer experts to choose among
     if (block_ && block_ != gg_.get()) {
         const TensorInfo* gate = tensor(n_layer_, "ffn_gate_inp.weight");
-        if (!gate || gate->shape.size() != 2 || (int64_t) gate->shape[0] != n_embd_ ||
-            (int64_t) gate->shape[1] != n_expert_)
+        if (!gate || !shape_is(*gate, {n_embd_, n_expert_}))
             throw std::runtime_error(opt_.draft_model + " is not a file of this model: its block's router is " +
                                      (gate ? shape_of(*gate) : std::string("missing")) + ", the model's layers have [" +
                                      std::to_string(n_embd_) + ", " + std::to_string(n_expert_) + "]");
@@ -5347,17 +5362,28 @@ void Engine::read_expert_weights(const Shards& g, int il, Layer& L) const {
     auto exps = [&](const char* n, int64_t n_in, int64_t rows) -> const TensorInfo& {
         const TensorInfo* t = tensor_in(g, il, n);
         if (!t) throw std::runtime_error("the GGUF has no tensor " + blk(il, n));
-        if (t->shape.size() != 3 || (int64_t) t->shape[0] != n_in || (int64_t) t->shape[1] != rows ||
-            (int64_t) t->shape[2] != n_expert_)
+        if (!shape_is(*t, {n_in, rows, n_expert_}))
             throw std::runtime_error(t->name + " is " + shape_of(*t) + ", expected [" + std::to_string(n_in) + ", " +
                                      std::to_string(rows) + ", " + std::to_string(n_expert_) + "]");
         return *t;
     };
-    const TensorInfo& td = exps("ffn_down_exps.weight", n_ff_exp_, n_embd_);
+    const int64_t ee = L.exp_embd > 0 ? L.exp_embd : n_embd_;
+    const TensorInfo& td = exps("ffn_down_exps.weight", n_ff_exp_, ee);
     L.d_type = td.type;
     L.d_bytes = g.payload(td) / (size_t) n_expert_;
     L.exp_down = g.data(td);
-    if (tensor_in(g, il, "ffn_gate_up_exps.weight")) {
+    if (L.ungated) {
+        // Ungated FFN: ffn_up_exps is the only operand before ffn_down_exps.  Treat it as the layer's "gate" span with
+        // zero up bytes, so the generic slot cache/sizing copies up+down exactly.
+        const TensorInfo& tu = exps("ffn_up_exps.weight", ee, n_ff_exp_);
+        L.gu_type = tu.type;
+        L.gu_stride = L.gu_bytes = g.payload(tu) / (size_t) n_expert_;
+        L.exp_gate = g.data(tu);
+        L.exp_up = L.exp_gate;
+        L.u_type = tu.type;
+        L.u_bytes = 0;
+        L.u_stride = L.gu_bytes;
+    } else if (tensor_in(g, il, "ffn_gate_up_exps.weight")) {
         const TensorInfo& gu = exps("ffn_gate_up_exps.weight", n_embd_, 2 * n_ff_exp_);
         L.gu_type = gu.type;
         L.gu_stride = g.payload(gu) / (size_t) n_expert_;
@@ -5394,7 +5420,8 @@ void Engine::load_moe(int il, bool shared) {
     L.gate_inp = upload(tensor(il, "ffn_gate_inp.weight"), blk(il, "ffn_gate_inp.weight"), n_embd_, n_expert_,
                         router_bf16() ? kExactBF16 : kAnyMat);
     if (shared) {
-        L.sh_gate = mat("ffn_gate_shexp.weight", n_embd_, n_ff_shexp_);
+        if (tensor(il, "ffn_gate_shexp.weight"))
+            L.sh_gate = mat("ffn_gate_shexp.weight", n_embd_, n_ff_shexp_);
         L.sh_up = mat("ffn_up_shexp.weight", n_embd_, n_ff_shexp_);
         L.sh_down = mat("ffn_down_shexp.weight", n_ff_shexp_, n_embd_);
     }
@@ -5433,8 +5460,9 @@ void Engine::load_moe(int il, bool shared) {
     }
     one("ffn_down_exps.scale", L.d_type, L.s_down, L.h_s_down);
     std::string err;
-    if (!cpu_expert_types_ok((int) L.gu_type, (int) L.d_type, n_embd_, n_ff_exp_, err) ||
-        !cpu_expert_types_ok((int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_, err))
+    const int ewidth = L.exp_embd > 0 ? L.exp_embd : n_embd_;
+    if (!cpu_expert_types_ok((int) L.gu_type, (int) L.d_type, ewidth, n_ff_exp_, err) ||
+        !cpu_expert_types_ok((int) L.u_type, (int) L.d_type, ewidth, n_ff_exp_, err))
         throw std::runtime_error(blk(il, "ffn_*_exps.weight: ") + err);
     L.slot.assign((size_t) n_expert_, nullptr);
     ++n_moe_;
@@ -5553,9 +5581,10 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
 #endif
     // Inkling 2: the inkling2_loop files llama.cpp runs, or Unsloth's own layout of the same weights ("inkling2")
     const bool inkling = name == "inkling2_loop" || name == "inkling2";
+    const bool nemochonk = name == "nemochonk";
     if (o.basinkv) {
-        if (!qwen35 && !qwen4 && !inkling)
-            throw std::runtime_error("--basinkv is supported for qwen35moe / clover_moe / qwen4exp / inkling2 models in v1; this is a '" +
+        if (!qwen35 && !qwen4 && !inkling && !nemochonk)
+            throw std::runtime_error("--basinkv is supported for qwen35moe / clover_moe / qwen4exp / inkling2 / nemochonk models in v1; this is a '" +
                                      name + "' model");
         if (!basinkv_gpu_available())
             throw std::runtime_error("--basinkv is not supported on this backend (requires CUDA, HIP, or Metal)");
@@ -5575,8 +5604,8 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
         (void) basinkv_parse_index_mode(o.basinkv_index);
         (void) basinkv_parse_host_quant(o.basinkv_kv_quant);
         const BasinHotQuant hot_q = basinkv_parse_hot_quant(o.basinkv_hot_quant);
-        if (inkling && hot_q == BasinHotQuant::kQ8_0)
-            throw std::runtime_error("--basinkv-hot-quant q8_0 is not yet supported on Inkling 2");
+        if ((inkling || nemochonk) && hot_q == BasinHotQuant::kQ8_0)
+            throw std::runtime_error("--basinkv-hot-quant q8_0 is not yet supported on " + name);
         if (!std::isfinite(o.basinkv_alpha) || (o.basinkv_alpha >= 0.f && o.basinkv_alpha > 1.f))
             throw std::runtime_error("--basinkv-alpha must be < 0 (auto) or in [0, 1]");
         if (!std::isfinite(o.basinkv_beta) || o.basinkv_beta < 0.f)
@@ -5677,6 +5706,9 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
         if (name == "glm5-next" || name == "glm5next") return std::make_unique<Glm5Next>();   // Unsloth: no hyphen
         if (qwen35) return std::make_unique<Qwen35>();
         if (name == "gemma4") return std::make_unique<Gemma4>();
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        if (name == "nemochonk") return std::make_unique<Nemochonk>();
+#endif
         if (name == "deepseek4") return std::make_unique<DeepSeek4>();
         if (name == "lfm2moe") return std::make_unique<Lfm2Moe>();
         if (name == "flint") return std::make_unique<Flint>();
@@ -8048,13 +8080,15 @@ size_t Engine::layout_prompt_buffers(int cap_rows, bool assign) {
         if (!assign && prev_scratch != nullptr) use_scratch(was_batch);
     }
     const size_t rr = (size_t) cap_rows * (size_t) n_used_;
+    const bool custom_moe = custom_moe_in_head();
+    const size_t rr_buf = custom_moe ? 0 : rr;
     const size_t sizes[] = {
-        rr * 2 * (size_t) n_ff_exp_ * sizeof(float),
-        rr * (size_t) n_ff_exp_ * sizeof(float),
-        rr * (size_t) n_embd_ * sizeof(float),
+        rr_buf * 2 * (size_t) n_ff_exp_ * sizeof(float),
+        rr_buf * (size_t) n_ff_exp_ * sizeof(float),
+        rr_buf * (size_t) n_embd_ * sizeof(float),
         rr * sizeof(float),
-        Mmq::q8_bytes((int64_t) rr, n_embd_),
-        Mmq::q8_bytes((int64_t) rr, n_ff_exp_),
+        custom_moe ? 0 : Mmq::q8_bytes((int64_t) rr, n_embd_),
+        custom_moe ? 0 : Mmq::q8_bytes((int64_t) rr, n_ff_exp_),
         prompt_mixed_tiles_ ? Mmq::q8_bytes((int64_t) rr, n_embd_) : 0,
         Mmq::q8_bytes(cap_rows, prompt_q_max_),
         two_scratch_ ? cap_batch_floats * sizeof(float) : 0,
@@ -10556,7 +10590,7 @@ void Engine::load(const Options& o) {
 
     // the token table stays in the file, a row a token, and embed() reads a row in whatever type it has
     const TensorInfo* te = gg_->find("token_embd.weight");
-    if (!te || te->shape.size() != 2 || (int64_t) te->shape[0] != n_embd_ || (int64_t) te->shape[1] != n_vocab_ ||
+    if (!te || !shape_is(*te, {n_embd_, n_vocab_}) ||
         type_block_values(te->type) <= 0 || n_embd_ % type_block_values(te->type) != 0 ||
         (te->type != kTypeF32 && !type_converts(te->type)))
         throw std::runtime_error("token_embd.weight must be [" + std::to_string(n_embd_) + ", " +
@@ -11452,6 +11486,10 @@ void Engine::alloc() {
     for (int il = 0; il < n_layer_; ++il) {
         Layer& L = layers_[(size_t) il];
         if (!L.moe) continue;
+        if (custom_moe_in_head()) {   // the architecture runs its experts; only lin()'s prompt products take mmq_
+            if (opt_.gpu_experts && rows_ >= kStageRows) tiles = true;
+            continue;
+        }
         // a mixed layer multiplies gate and up apart (moe_rows()), each a matrix of n_ff rows
         const bool gu_fits = L.mixed() ? Mmq::fits((int) L.gu_type, n_ff_exp_, n_embd_) &&
                                              Mmq::fits((int) L.u_type, n_ff_exp_, n_embd_)
@@ -11587,9 +11625,12 @@ void Engine::alloc() {
         prompt_lends_ = lends;
         prompt_mixed_tiles_ = mixed_tiles;
         prompt_q_max_ = q_max;
-        const size_t sizes[] = {rr * 2 * n_ff_exp_ * sizeof(float), rr * n_ff_exp_ * sizeof(float),
-                                rr * n_embd_ * sizeof(float), rr * sizeof(float),
-                                Mmq::q8_bytes((int64_t) rr, n_embd_), Mmq::q8_bytes((int64_t) rr, n_ff_exp_),
+        const bool custom_moe = custom_moe_in_head();
+        const size_t rr_buf = custom_moe ? 0 : rr;   // the base MoE prompt buffers are unused by custom_moe_in_head()
+        const size_t sizes[] = {rr_buf * 2 * n_ff_exp_ * sizeof(float), rr_buf * n_ff_exp_ * sizeof(float),
+                                rr_buf * n_embd_ * sizeof(float), rr * sizeof(float),
+                                custom_moe ? 0 : Mmq::q8_bytes((int64_t) rr, n_embd_),
+                                custom_moe ? 0 : Mmq::q8_bytes((int64_t) rr, n_ff_exp_),
                                 mixed_tiles ? Mmq::q8_bytes((int64_t) rr, n_embd_) : 0, Mmq::q8_bytes(rows_, q_max),
                                 two_scratch_ ? batch_floats * sizeof(float) : 0, prompt_lends_ ? 0 : work};
         size_t at[10], total = 0;
