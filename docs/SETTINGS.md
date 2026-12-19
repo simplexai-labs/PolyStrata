@@ -11,7 +11,7 @@ A number or a word is set like any environment variable, for example `STRATA_KVA
 (`terminal/strata-<model>.json`), which the server passes to the engine. The Strata project's Terminal writes it there with
 `strata launch --set NAME=value`.
 
-## Switches you can turn on (477)
+## Switches you can turn on (478)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -312,6 +312,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_POLY_BATCH_MTP_CAP` | number | NVIDIA and AMD | - |
 | `STRATA_POLY_BELL_CAP` | number | NVIDIA and AMD | - |
 | `STRATA_POLY_CHAIN_THRESH` | number | NVIDIA and AMD | - |
+| `STRATA_POLY_COLD_EXPERT_PREFETCH` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_CONV_DISK_DIR` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_CONV_DISK_MIB` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_CONV_DISK_MIN_TOKENS` | on / off | NVIDIA and AMD | - |
@@ -495,7 +496,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_WDDM_BUDGET` | number | AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_WDDM_MARGIN_MIB` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 
-## Switches that go back to earlier behaviour (266)
+## Switches that go back to earlier behaviour (267)
 
 These behaviours are on by default. Setting the switch returns the earlier behaviour; the notes in the register say which
 version made it the default.
@@ -550,6 +551,7 @@ version made it the default.
 | `STRATA_KEEP_MAPPING` | on / off | NVIDIA and AMD | v0.2.16 | - |
 | `STRATA_KV_HOST_DMA` | on / off | NVIDIA and AMD, Intel Arc | v0.2.16 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md), [README.md](bench-results/2026-12-01-community-rx-7900-xtx-flash-next-ista-mtp/README.md), [README.md](bench-results/2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp/README.md) |
 | `STRATA_MEM_CREDIT_INACTIVE` | text | NVIDIA and AMD | v0.2.16 | - |
+| `STRATA_METAL_AGG_DEFER_GR` | on / off | Mac | - | - |
 | `STRATA_METAL_AGG_MPP_TG` | on / off | Mac | - | - |
 | `STRATA_METAL_AUTOTUNE` | text | Mac | - | [MAC.md](MAC.md) |
 | `STRATA_METAL_BASINKV_QSA_PREFILL` | on / off | Mac | - | [MAC.md](MAC.md) |
