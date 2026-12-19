@@ -19,6 +19,9 @@
 #include "kolibri1.hpp"
 #include "lfm2moe.hpp"
 #include "flint.hpp"
+#if defined(STRATA_POLY_MUSE_GLIMMER)
+#include "muse_glimmer.hpp"
+#endif
 #include "inkling2.hpp" // its kernels: inkling2.cu, and metal/src/poly/inkling.cpp on Metal
 #include "qwen4.hpp"
 #include "qwen4_loop.hpp"    // its kernels: qwen4.cu, and metal/src/poly/qwen4.cpp on Metal
@@ -5570,6 +5573,19 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     // Clover is a qwen35moe model trained to also guess a block of tokens at once (Qwen35)
     const bool qwen35 = name == "qwen35moe" || name == "clover_moe";
     const bool qwen4 = name == "qwen4exp";
+    if (name == "muse-glimmer") {
+#if defined(STRATA_POLY_MUSE_GLIMMER)
+        if (!o.layer_split.empty()) throw std::runtime_error("Muse Glimmer supports a single GPU");
+        if (o.batch > 0 || !o.draft_model.empty() || !o.dmtp_dir.empty())
+            throw std::runtime_error("Muse Glimmer supports one sequence and no draft model");
+        // The ordinary lookup window (up to eight rows) runs without a draft model.
+        o.draft = false;
+        o.gpu_experts = false;
+        o.ram_experts_mib = -1;
+#else
+        throw std::runtime_error("Muse Glimmer requires a CUDA build of strata-poly");
+#endif
+    }
     if (!o.ple_gguf.empty() && !qwen4)
         throw std::runtime_error("--ple-gguf is supported only for qwen4exp; this is a '" + name + "' model");
     if (o.kv_format == KvFmt::kQ8_0 && !qwen35 && !qwen4 && name != "kolibri1" && name != "flint" && name != "lfm2moe" &&
@@ -5729,6 +5745,9 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
         if (name == "deepseek4") return std::make_unique<DeepSeek4>();
         if (name == "lfm2moe") return std::make_unique<Lfm2Moe>();
         if (name == "flint") return std::make_unique<Flint>();
+#if defined(STRATA_POLY_MUSE_GLIMMER)
+        if (name == "muse-glimmer") return std::make_unique<MuseGlimmer>();
+#endif
         if (name == "kolibri1") return std::make_unique<Kolibri1>();
         if (inkling) return std::make_unique<Inkling2>();
         if (qwen4) return std::make_unique<Qwen4>();
@@ -11501,7 +11520,8 @@ void Engine::alloc() {
         mixed_tiles = mixed_tiles || (L.mmq && L.mixed());
         one_expert = std::max(one_expert, L.gu_step + L.d_bytes);
     }
-    if (tiles) mmq_ = std::make_unique<Mmq>();
+    // A fully dense model also batches its projections in lin_raw().
+    if (tiles || (!n_expert_ && rows_ >= kStageRows)) mmq_ = std::make_unique<Mmq>();
 
     buf_rows_ = rows_;
     shared_scratch();   // the first pass only counts
@@ -11679,6 +11699,7 @@ void Engine::alloc() {
                    need.halves, blas_);
         if (blas_ws_ && blas_ws_bytes_ > 0) mmq_->set_blas_workspace(blas_ws_, blas_ws_bytes_);
 #endif
+        if (!n_expert_) return;   // the rest of the buffers are for routed experts
         const size_t card_rr = std::max(rr, (size_t) card_rows());
         d_ids_ = (int32_t*) dmalloc(card_rr * sizeof(int32_t), "scratch");
         d_wts_ = (float*) dmalloc(card_rr * sizeof(float), "scratch");
@@ -13247,7 +13268,9 @@ void Engine::lin_raw(const Dev& w, const float* x, float* y, int n, const void* 
         xq = q8_;
     }
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
-    if (wide_mmvq::enabled() && wide_mmvq::run((int) w.type, w.p, xq, y, w.n_in, w.n_out, n, st_))
+    // window() clears windowed_ before projecting the verified rows into wlogits_.
+    const bool exact = exact_window_mmvq_ && (windowed_ || y == wlogits_);
+    if (!exact && wide_mmvq::enabled() && wide_mmvq::run((int) w.type, w.p, xq, y, w.n_in, w.n_out, n, st_))
         return;
 #endif
     // a launch takes up to 8 tokens (16 where Apple10's 16-row kernels take the matrix), and each comes out as it
