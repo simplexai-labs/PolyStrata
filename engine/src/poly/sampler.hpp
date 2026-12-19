@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <random>
 #include <unordered_map>
 #include <utility>
@@ -69,11 +71,39 @@ inline bool parse_logit_bias(const char* s, std::vector<std::pair<int32_t, float
     return true;
 }
 
+/// NaN-safe greedy argmax returning the lowest index achieving the maximum non-NaN value, or 0 if empty/all-NaN.
+inline int most_likely_finite(const float* logits, int n) noexcept {
+    if (!logits || n <= 0) return 0;
+    int best = -1;
+    float bv = -INFINITY;
+    for (int i = 0; i < n; ++i) {
+        const float v = logits[i];
+        if (std::isnan(v)) continue;
+        if (best < 0 || v > bv) {
+            bv = v;
+            best = i;
+        }
+    }
+    return best >= 0 ? best : 0;
+}
+
 // llama.cpp's sampler chain in its default order: logit_bias, penalties, top-k, top-p, min-p, temperature, then the draw.
 class Sampler {
 public:
     /// pick() is most_likely() of the logits as they are: no temperature, no penalty, and no logit_bias.
     static bool greedy(const Sampling& s) { return s.temperature <= 0.f && !penalizes(s) && s.logit_bias.empty(); }
+
+    void reset_diagnostics() noexcept {
+        total_steps_ = 0;
+        nonfinite_steps_ = 0;
+        nonfinite_values_ = 0;
+        first_nonfinite_step_ = -1;
+    }
+    uint64_t total_steps() const noexcept { return total_steps_; }
+    uint64_t nonfinite_steps() const noexcept { return nonfinite_steps_; }
+    uint64_t nonfinite_values() const noexcept { return nonfinite_values_; }
+    int64_t first_nonfinite_step() const noexcept { return first_nonfinite_step_; }
+    const std::vector<double>& last_probs() const noexcept { return p_; }
 
     int pick(const float* logits, int n_vocab, const Sampling& s, const std::vector<int32_t>& history,
              std::mt19937_64& rng, const int32_t* grammar_mask = nullptr) {
@@ -291,10 +321,38 @@ private:
     /// Returns false when `s.temperature <= 0.f` (writing greedy argmax into `greedy_tok`).
     bool build_target_dist(const float* logits, int n_vocab, const Sampling& s, const std::vector<int32_t>& history,
                            int32_t& greedy_tok, const int32_t* grammar_mask = nullptr) {
+        if (!logits || n_vocab <= 0) {
+            greedy_tok = 0;
+            return false;
+        }
+        ++total_steps_;
+        // Inspect raw engine logits before logit_bias and grammar masking (which exclude tokens with -INFINITY)
+        // so strict-weak-ordering in top-k/sort never sees NaN and non-finite outputs are diagnosed (#734).
+        size_t bad = 0;
+        for (int i = 0; i < n_vocab; ++i) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, logits + i, sizeof(bits));
+            if ((bits & 0x7f800000u) == 0x7f800000u) ++bad;
+        }
+        if (bad > 0) {
+            ++nonfinite_steps_;
+            nonfinite_values_ += bad;
+            if (first_nonfinite_step_ < 0) first_nonfinite_step_ = (int64_t) (total_steps_ - 1);
+        }
         const bool biased = !s.logit_bias.empty();
         const bool pen = penalizes(s);
-        if (biased || pen) {
+        if (bad > 0 || biased || pen) {
             pen_.assign(logits, logits + n_vocab);
+            if (bad > 0) {
+                for (int i = 0; i < n_vocab; ++i) {
+                    uint32_t bits = 0;
+                    std::memcpy(&bits, &pen_[(size_t) i], sizeof(bits));
+                    if ((bits & 0x7f800000u) == 0x7f800000u) {
+                        // +Inf -> FLT_MAX so it dominates finite logits without Inf - Inf = NaN; -Inf/NaN -> -INFINITY.
+                        pen_[(size_t) i] = (bits == 0x7f800000u) ? std::numeric_limits<float>::max() : -INFINITY;
+                    }
+                }
+            }
             if (biased) apply_logit_bias(s);
             if (pen) penalize(s, history);
             logits = pen_.data();
@@ -302,7 +360,8 @@ private:
         auto by_logit = [](const Cand& a, const Cand& b) { return a.logit != b.logit ? a.logit > b.logit : a.id < b.id; };
         if (grammar_mask == nullptr) {
             if (s.temperature <= 0.f) {
-                greedy_tok = (int32_t) most_likely(logits, n_vocab);
+                greedy_tok = (!biased && !pen && bad == 0) ? (int32_t) most_likely(logits, n_vocab)
+                                                          : (int32_t) most_likely_finite(logits, n_vocab);
                 return false;
             }
 
@@ -554,6 +613,7 @@ private:
         }
         for (const auto& [id, count] : seen_) {
             float& l = pen_[(size_t) id];
+            if (!std::isfinite(l)) continue;
             l = l <= 0.f ? l * s.penalty_repeat : l / s.penalty_repeat;
             l -= (float) count * s.penalty_freq + s.penalty_present;
         }
@@ -563,6 +623,19 @@ private:
         p_.resize(cand_.size());
         float mx = cand_[0].logit;
         for (const Cand& c : cand_) mx = std::max(mx, c.logit);
+        if (mx == INFINITY) {
+            size_t inf_n = 0;
+            for (size_t i = 0; i < cand_.size(); ++i) {
+                const bool is_pinf = (cand_[i].logit == INFINITY);
+                p_[i] = is_pinf ? 1.0 : 0.0;
+                if (is_pinf) ++inf_n;
+            }
+            if (inf_n > 0) {
+                const double inv = 1.0 / (double) inf_n;
+                for (double& p : p_) p *= inv;
+                return;
+            }
+        }
         double sum = 0.0;
         if (std::isfinite(mx)) {
             for (size_t i = 0; i < cand_.size(); ++i) sum += p_[i] = std::exp((double) (cand_[i].logit - mx));
@@ -581,6 +654,10 @@ private:
     std::vector<double> res_;
     std::unordered_map<int32_t, int> seen_;
     std::unordered_map<int32_t, double> q_map_;
+    uint64_t total_steps_ = 0;
+    uint64_t nonfinite_steps_ = 0;
+    uint64_t nonfinite_values_ = 0;
+    int64_t first_nonfinite_step_ = -1;
 };
 
 }  // namespace strata::poly

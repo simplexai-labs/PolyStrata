@@ -27489,8 +27489,23 @@ int32_t Engine::draft(int32_t token, int i, float* prob) {
 }
 
 int most_likely(const float* logits, int n) {
-    const float* at = std::find(logits, logits + n, largest(logits, n));
-    return at == logits + n ? 0 : (int) (at - logits);
+    if (!logits || n <= 0) return 0;
+    const float best = largest(logits, n);
+    if (std::isfinite(best)) {
+        const float* at = std::find(logits, logits + n, best);
+        if (at != logits + n) return (int) (at - logits);
+    }
+    int idx = -1;
+    float bv = -INFINITY;
+    for (int i = 0; i < n; ++i) {
+        const float v = logits[i];
+        if (std::isnan(v)) continue;
+        if (idx < 0 || v > bv) {
+            bv = v;
+            idx = i;
+        }
+    }
+    return idx >= 0 ? idx : 0;
 }
 
 }  // namespace strata::poly

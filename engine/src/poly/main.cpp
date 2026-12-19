@@ -1246,6 +1246,7 @@ struct Session {
         reused += r.resume;
         on_progress(r.resume, n, 0.0, true);
         if (s.seed != 0) rng.seed(s.seed);
+        sampler.reset_diagnostics();
 
         // The last token goes in alone, for the logits that come with it.  The tokens before it go in as many at
         // a time as the engine takes.  A stretch of prompt without pictures goes in several calls' worth at once,
@@ -2352,6 +2353,15 @@ struct Session {
             }
         }
         flush_decode_window(true);
+        if (sampler.nonfinite_steps() > 0) {
+            std::fprintf(stderr,
+                         "strata-poly: warning: sampler sanitized non-finite logits on %llu/%llu CPU-sampled step(s) "
+                         "(%llu non-finite value(s), first at step %lld)\n",
+                         (unsigned long long) sampler.nonfinite_steps(),
+                         (unsigned long long) sampler.total_steps(),
+                         (unsigned long long) sampler.nonfinite_values(),
+                         (long long) sampler.first_nonfinite_step());
+        }
         r.decode_ms = ms_since(t0);
         return r;
     }

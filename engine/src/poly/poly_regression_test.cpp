@@ -5966,6 +5966,18 @@ int main() {
         }
     }
 
+    // 22. #734: verify engine.cpp's most_likely() skips NaNs and resolves +Inf / -Inf cleanly.
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        const float v1[12] = {nan, -inf, 1.0f, nan, 9.5f, 2.0f, nan, -3.0f, 4.0f, 5.0f, 6.0f, 7.0f};
+        expect(most_likely(v1, 12) == 4, "#734: most_likely picks finite max across NaN lanes");
+        const float v2[4] = {nan, inf, 50.0f, inf};
+        expect(most_likely(v2, 4) == 1, "#734: most_likely picks lowest +Inf index");
+        const float v3[4] = {nan, nan, nan, nan};
+        expect(most_likely(v3, 4) == 0, "#734: most_likely all-NaN falls back to 0");
+    }
+
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }
