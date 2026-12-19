@@ -2676,8 +2676,23 @@ void Qwen4::alloc_caches() {
     if (k8v4_kv() && !axes_) {
         const size_t k_row_bytes = (size_t) n_kv_ * head_dim_ + (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t);
         const size_t v_row_bytes = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(block_q4_0);
-        std::fprintf(stderr, "strata-poly: Qwen4 k8v4 KV cache: %zu bytes a row (%zu K + %zu V)\n",
-                     k_row_bytes + v_row_bytes, k_row_bytes, v_row_bytes);
+        const size_t host_row_bytes = k_row_bytes + v_row_bytes;
+        if (ring == 0 || kv_staged_) {
+            const size_t v_shadow_bytes = k_row_bytes;
+            const size_t vram_row_bytes = host_row_bytes + v_shadow_bytes;
+            std::fprintf(stderr,
+                         "strata-poly: Qwen4 k8v4 KV cache: %zu bytes a row in host/PCIe (%zu K + %zu V), "
+                         "%zu bytes a row in %s VRAM (%zu K + %zu V q4_0 + %zu Q8_0 V shadow; "
+                         "k8v4 targets --kv-resident / --kv-block-cache, not dense VRAM savings)\n",
+                         host_row_bytes, k_row_bytes, v_row_bytes,
+                         vram_row_bytes, kv_staged_ ? "staged" : "dense",
+                         k_row_bytes, v_row_bytes, v_shadow_bytes);
+        } else {
+            std::fprintf(stderr,
+                         "strata-poly: Qwen4 k8v4 KV cache: %zu bytes a row in host/PCIe (%zu K + %zu V), "
+                         "%zu bytes a ring cell in VRAM\n",
+                         host_row_bytes, k_row_bytes, v_row_bytes, 2 * k_row_bytes);
+        }
     }
     if (nvfp4_kv() && !axes_) {
         const size_t r = nvfp4_row_bytes();

@@ -382,7 +382,7 @@ whole again from RAM. Below N nothing differs from the default path.
 
 `--kv-block-cache` is the setting to start from (add `--kv q8_0` for the format the tables below were measured with). After the cut VRAM holds the ring (45 MB), the block cache and
 its bypass (512 slots, fixed: about 200 MB with 4,096 blocks), and the indexer pool (1.3 KB a token). RAM: the pinned rows are
-allocated for the whole `--max-context` at load: per token 20.5 KB for `fp16`, 10.9 KB for `q8_0`, 8.3 KB for `k8v4` (`Q8_0` keys + `Q4_0` values), 5.8 KB for `q4_0` and `nvfp4` (5.4, 2.85, 2.2, 1.5 and 1.5 GB at 262,144).
+allocated for the whole `--max-context` at load: per token 20.5 KB for `fp16`, 10.9 KB for `q8_0`, 8.3 KB for `k8v4` (`Q8_0` keys + `Q4_0` values, 832 B/row per attention layer, ~24% smaller host RAM and PCIe traffic than `q8_0`), 5.8 KB for `q4_0` and `nvfp4` (5.4, 2.85, 2.2, 1.5 and 1.5 GB at 262,144). Note that `k8v4` targets `--kv-resident` and `--kv-block-cache` (especially with `--kv-block-stage-above 0`): in plain dense VRAM mode, or while a prompt is staged whole in VRAM before the cut, `k8v4` also allocates a 544 B/row `Q8_0` V shadow for attention kernels (1,376 B/row per attention layer in VRAM, ~26% larger than `q8_0`'s 1,088 B/row), so it does not save dense VRAM.
 
 **Where the defaults come from.** One card: an RTX 4060 8 GB, UD-IQ4_XS, draft on, `--kv q8_0`, 1,024 generated tokens, two
 runs per row, decode in tokens/s (runs of the same row differ by 3 to 8, so small gaps are noise). Block-cache size, with the
@@ -543,7 +543,11 @@ matters most; use this where every selected block must be exact. The quality los
 
 - **KV formats.** `fp16`, `q8_0`, `k8v4`, `q4_0` and `nvfp4`. The tables in this section were measured with `q8_0`; `fp16`, `q4_0` and `nvfp4`
   are in "Other KV formats" below (`k8v4` was not yet benchmarked on real weights). The pinned rows cost RAM and PCIe traffic in
-  proportion to the format's row size, so `fp16` moves about twice the bytes of `q8_0` for a block that misses the cache.
+  proportion to the format's row size, so `fp16` moves about twice the bytes of `q8_0` for a block that misses the cache, while
+  `k8v4` (`544 B` Q8_0 K + `288 B` Q4_0 V = `832 B/row` per attention layer) cuts host RAM and PCIe traffic by ~24% vs `q8_0`
+  (`1,088 B/row`). In plain dense VRAM mode or during whole-cache staging (`--kv-block-stage-above > 0`), `k8v4` also holds a
+  `544 B/row` Q8_0 V shadow in VRAM (`1,376 B/row`, ~26% larger than `q8_0`), so use `k8v4` for `--kv-resident` / `--kv-block-cache`
+  host/PCIe savings rather than dense VRAM reduction.
   Bit identity with plain `--kv` is shown with the default-on fused kernels rolled back (see "What was checked"); with them
   on, the plain path's fused attention epilogue and the cut path's separate gate round differently in the last bit.
   Other KV formats (`int8`, `fp8`) are refused.
