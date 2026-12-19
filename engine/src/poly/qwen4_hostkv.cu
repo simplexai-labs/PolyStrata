@@ -240,8 +240,11 @@ __global__ void hk_q4_store_kernel(const block_q4_0* __restrict__ stage_k, const
     const int nb = kvw / 32;
     const size_t q4row = (size_t) nb * sizeof(block_q4_0);
     for (int w = 0; w < 2; ++w) {
-        const uint8_t* src = reinterpret_cast<const uint8_t*>(w == 0 ? stage_k : stage_v) + (size_t) blockIdx.x * q4row;
-        uint8_t* host = (w == 0 ? h_k_q4 : h_v_q4) + (size_t) cell * q4row;
+        const block_q4_0* st_base = (w == 0 ? stage_k : stage_v);
+        uint8_t* const host_base = (w == 0 ? h_k_q4 : h_v_q4);
+        if (!st_base || !host_base) continue;
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(st_base) + (size_t) blockIdx.x * q4row;
+        uint8_t* host = host_base + (size_t) cell * q4row;
         int8_t* codes = (w == 0 ? k_codes : v_codes) + r * kvw;
         uint16_t* scales = (w == 0 ? k_scales : v_scales) + r * nb;
         for (int i = threadIdx.x; i < (int) q4row; i += blockDim.x) host[i] = src[i];

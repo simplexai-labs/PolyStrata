@@ -36,7 +36,7 @@ const char* const kUsage =
     "  --chunk-size N           eval chunk size for eval_all_logits (default min(prompt_batch, 512))\n"
     "  --eval-from N            feed [0, N) via read() without logits, evaluate starting at position N (default 0)\n"
     "  --eval-count N           number of positions to evaluate from --eval-from (default: all remaining)\n"
-    "  --kv FMT                 fp16|fp8|q8_0|q4_0|int8|int8k|auto\n"
+    "  --kv FMT                 fp16|fp8|q8_0|k8v4|q4_0|nvfp4|int8|int8k|auto\n"
     "  --tail-skip N            skip cold experts ranked >= N (requires --chunk-size < 32)\n"
     "  --skip-weight F          skip cold experts below router weight share F (requires --chunk-size < 32)\n"
     "  --route-top N            drop routed experts from rank N onward (requires --chunk-size < 32)\n"
@@ -265,12 +265,13 @@ int main(int argc, char** argv) {
                 if (f == "fp16") o.kv_format = strata::poly::KvFmt::kFp16;
                 else if (f == "fp8") o.kv_format = strata::poly::KvFmt::kFp8;
                 else if (f == "q8_0") o.kv_format = strata::poly::KvFmt::kQ8_0;
+                else if (f == "k8v4") o.kv_format = strata::poly::KvFmt::kK8V4;
                 else if (f == "q4_0") o.kv_format = strata::poly::KvFmt::kQ4_0;
                 else if (f == "nvfp4" || f == "fp4") o.kv_format = strata::poly::KvFmt::kNvfp4;
                 else if (f == "int8") o.kv_format = strata::poly::KvFmt::kInt8;
                 else if (f == "int8k") o.kv_format = strata::poly::KvFmt::kInt8K;
                 else if (f == "auto") o.kv_format = strata::poly::KvFmt::kAuto;
-                else throw std::runtime_error("--kv must be fp16, fp8, q8_0, q4_0, nvfp4, int8, int8k, or auto");
+                else throw std::runtime_error("--kv must be fp16, fp8, q8_0, k8v4, q4_0, nvfp4, int8, int8k, or auto");
             }
             else if (a == "--tail-skip") o.tail_skip = number(a, val(), 0);
             else if (a == "--skip-weight") o.skip_weight = real_num(a, val(), 0.f, 1.f);

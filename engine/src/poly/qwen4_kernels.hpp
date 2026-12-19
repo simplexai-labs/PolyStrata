@@ -144,7 +144,7 @@ void q4_tree_build_dense_sel(const PolyTreeSpec* d_tree, int32_t* sel_ids, int s
                              int64_t pos, int rows, void* stream, const long long* at = nullptr);
 
 /// Single-launch KV compaction across all attention layers for accepted tree branch `path.idx[0..n_keep-1]`.
-/// kv_mode: 0=FP16, 1=Q8_0, 2=NVFP4, 3=Q4_0.
+/// kv_mode: 0=FP16, 1=Q8_0, 2=NVFP4, 3=Q4_0 (or K8V4 when k_q4 is nullptr).
 void q4_kv_compact_all_layers(const Q4KvCompactLayer* d_layers, int n_layers, int kv_mode,
                               int n_kv, int head_dim, size_t q8_rs, int64_t pos0, int n_keep,
                               Q4CommitPath path, void* stream);
@@ -212,10 +212,11 @@ struct KvRows {
 };
 /// The bytes of each plane of a row of the rows gathered into (and of the VRAM ring), and q4: > 0 where pinned RAM
 /// holds Q4_0 rows of q4 bytes (K in plane 0, V in plane 2) for a Q8_0 ring; a cell read from there is written as the
-/// Q8_0 codes and scales dequant_q4_to_q8() makes of it.
+/// Q8_0 codes and scales dequant_q4_to_q8() makes of it.  q4_mask bits: 1 = K is Q4_0, 2 = V is Q4_0 (0 = both).
 struct KvRowSize {
     int rb[4] = {};
     int q4 = 0;
+    int q4_mask = 0;
 };
 /// The cells sel_ids [rows, sel_cap] select (sel_count [rows] each) copied into row `cell` of `dst` (its pointers are
 /// written to): from `dev`, a ring of `ring` rows, for cells >= ring_lo, else from `host` (device pointers to pinned
@@ -722,6 +723,7 @@ enum QsaSegKvMode : int {
     kQsaSegQ8_0  = 1,
     kQsaSegNvfp4 = 2,
     kQsaSegQ4_0  = 3,
+    kQsaSegK8V4  = 4,
 };
 
 /// Per-sequence device descriptor for one attention layer's KV & QSA indexer pools.
@@ -945,8 +947,8 @@ struct Q4HkLayer {
     int n_planes = 0;
 };
 
-/// A recorded Q4_0 step: the `rows` Q4_0 rows of K and V in `stage_k` / `stage_v` (row i is the cell *at + i, or pos + i) go to the pinned
-/// Q4_0 mirror at their cell and, as Q8_0, into the ring at cell % ring.  `kvw` = n_kv * head_dim.
+/// A recorded Q4_0 / K8V4 step: the `rows` Q4_0 rows in `stage_k` / `stage_v` (either side may be null when stored as
+/// Q8_0 via hk_mirror) go to the pinned Q4_0 mirror at their cell and, as Q8_0, into the ring at cell % ring.
 void q4_hk_q4_store(const block_q4_0* stage_k, const block_q4_0* stage_v, const long long* at, long long pos, int rows, int ring,
                     int kvw, int8_t* k_codes, uint16_t* k_scales, int8_t* v_codes, uint16_t* v_scales, uint8_t* h_k_q4,
                     uint8_t* h_v_q4, void* stream);

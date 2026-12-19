@@ -5595,6 +5595,8 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     if (o.kv_format == KvFmt::kQ4_0 && !qwen35 && !qwen4 && name != "inkling2_loop" && name != "inkling2")
         throw std::runtime_error("--kv q4_0 is supported for qwen35moe, qwen4exp and Inkling 2 models in v1; this is a '" +
                                  name + "' model");
+    if (o.kv_format == KvFmt::kK8V4 && !qwen4)
+        throw std::runtime_error("--kv k8v4 is supported for qwen4exp models in v1; this is a '" + name + "' model");
     // --kv-resident streams the attention caches from host RAM: Qwen35's and Qwen4's (kv_stage_, the pinned rows)
     if (o.kv_resident > 0 && !qwen35 && !qwen4)
         throw std::runtime_error("--kv-resident is supported for qwen35moe and qwen4exp models in v1; this is a '" +
@@ -5605,8 +5607,9 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
 #if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
         throw std::runtime_error("--kv-block-cache is supported on CUDA and HIP builds only in v1");
 #endif
-        if (o.kv_format != KvFmt::kQ8_0 && o.kv_format != KvFmt::kQ4_0 && o.kv_format != KvFmt::kFp16 && o.kv_format != KvFmt::kNvfp4)
-            throw std::runtime_error("--kv-block-cache needs --kv fp16, q8_0, q4_0 or nvfp4 in v1");
+        if (o.kv_format != KvFmt::kQ8_0 && o.kv_format != KvFmt::kK8V4 && o.kv_format != KvFmt::kQ4_0 &&
+            o.kv_format != KvFmt::kFp16 && o.kv_format != KvFmt::kNvfp4)
+            throw std::runtime_error("--kv-block-cache needs --kv fp16, q8_0, k8v4, q4_0 or nvfp4 in v1");
     }
 #if defined(STRATA_GPU_METAL)
     // --kv-resident host-PCIe cache streaming is for discrete GPUs (UMA shares host/GPU memory)

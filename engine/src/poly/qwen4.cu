@@ -922,14 +922,14 @@ q4_kv_compact_all_layers_kernel(const Q4KvCompactLayer* __restrict__ layers, int
                 ks[(size_t) (pos0 + step) * ss + tid] = ks[(size_t) (pos0 + src) * ss + tid];
                 vs[(size_t) (pos0 + step) * ss + tid] = vs[(size_t) (pos0 + src) * ss + tid];
             }
-            if (kv_mode == 3 && L.k_q4 && L.v_q4) {
+            if (kv_mode == 3 && (L.k_q4 || L.v_q4)) {
                 block_q4_0* kq = static_cast<block_q4_0*>(L.k_q4);
                 block_q4_0* vq = static_cast<block_q4_0*>(L.v_q4);
                 for (int step = 1; step < n_keep; ++step) {
                     const int src = (int) path.idx[step];
                     if (src == step) continue;
-                    kq[(size_t) (pos0 + step) * nb + tid] = kq[(size_t) (pos0 + src) * nb + tid];
-                    vq[(size_t) (pos0 + step) * nb + tid] = vq[(size_t) (pos0 + src) * nb + tid];
+                    if (kq) kq[(size_t) (pos0 + step) * nb + tid] = kq[(size_t) (pos0 + src) * nb + tid];
+                    if (vq) vq[(size_t) (pos0 + step) * nb + tid] = vq[(size_t) (pos0 + src) * nb + tid];
                 }
             }
         }
@@ -4374,8 +4374,9 @@ __device__ __forceinline__ void qsa_copy_row(uint8_t* dst, const uint8_t* src, i
     }
 }
 
-// Row r of `src` into row k of `dst`, by a warp.  q4: src holds Q4_0 rows (K in plane 0, V in plane 2), each written
-// as Q8_0 codes and scales exactly as dequant_q4_to_q8_kernel writes them (one Q4_0 block a lane).
+// Row r of `src` into row k of `dst`, by a warp.  q4: `q4_mask` bits select which sides hold Q4_0 rows in `src`
+// (bit 0 = K in plane 0, bit 1 = V in plane 2; 0 means both); each selected Q4_0 side is unpacked to Q8_0 codes and
+// scales as dequant_q4_to_q8_kernel writes them (one Q4_0 block a lane), while non-Q4_0 sides copy raw bytes.
 __device__ __forceinline__ void qsa_copy_cell(const KvRows& dst, long long k, const KvRows& src, long long r,
                                               const KvRowSize& sz, bool q4, int lane) {
     if (!q4) {
@@ -4384,8 +4385,16 @@ __device__ __forceinline__ void qsa_copy_cell(const KvRows& dst, long long k, co
             if (sz.rb[i] > 0) qsa_copy_row((uint8_t*) dst.p[i] + k * sz.rb[i], src.p[i] + r * sz.rb[i], sz.rb[i], lane);
         return;
     }
+    const int q4m = sz.q4_mask ? sz.q4_mask : 3;
 #pragma unroll
     for (int h = 0; h < 4; h += 2) {
+        if ((q4m & (1 << (h >> 1))) == 0) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i)
+                if (sz.rb[h + i] > 0)
+                    qsa_copy_row((uint8_t*) dst.p[h + i] + k * sz.rb[h + i], src.p[h + i] + r * sz.rb[h + i], sz.rb[h + i], lane);
+            continue;
+        }
         const uint8_t* in = src.p[h] + r * sz.q4;
         int8_t* codes = (int8_t*) dst.p[h] + k * sz.rb[h];
         uint16_t* scales = (uint16_t*) (dst.p[h + 1] + k * sz.rb[h + 1]);
@@ -7434,16 +7443,9 @@ q4_kv_store_seg_f16_kernel(const float* __restrict__ k, const float* __restrict_
     dst[(size_t) pos * (size_t) kv_dim + (size_t) i] = *reinterpret_cast<const uint16_t*>(&hv);
 }
 
-__global__ void __launch_bounds__(64)
-q4_kv_store_seg_q8_kernel(const float* __restrict__ k, const float* __restrict__ v,
-                          const QsaSegSlot* __restrict__ d_slots, QsaSegRowMap row_map,
-                          const long long* __restrict__ at, int kv_dim, int nb, size_t rs) {
-    const int blk = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
-    if (blk >= nb) return;
-    const int r = (int) blockIdx.y;
-    const bool is_v = blockIdx.z != 0u;
-    const QsaSegSlot sl = d_slots[row_map.slot[r]];
-    const long long pos = at[2 * r];
+__device__ __forceinline__ void q4_seg_store_q8_block(
+        const float* __restrict__ k, const float* __restrict__ v, const QsaSegSlot& sl, bool is_v,
+        int r, long long pos, int kv_dim, int blk, size_t rs) {
     const float* xr = (is_v ? v : k) + (size_t) r * (size_t) kv_dim + (size_t) blk * 32;
     float amax = 0.0f;
 #pragma unroll
@@ -7459,16 +7461,9 @@ q4_kv_store_seg_q8_kernel(const float* __restrict__ k, const float* __restrict__
     for (int j = 0; j < 32; ++j) cr[j] = q4_seg_q8_quant_rint(xr[j], id);
 }
 
-__global__ void __launch_bounds__(64)
-q4_kv_store_seg_q4_kernel(const float* __restrict__ k, const float* __restrict__ v,
-                          const QsaSegSlot* __restrict__ d_slots, QsaSegRowMap row_map,
-                          const long long* __restrict__ at, int kv_dim, int nb) {
-    const int blk = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
-    if (blk >= nb) return;
-    const int r = (int) blockIdx.y;
-    const bool is_v = blockIdx.z != 0u;
-    const QsaSegSlot sl = d_slots[row_map.slot[r]];
-    const long long pos = at[2 * r];
+__device__ __forceinline__ void q4_seg_store_q4_block(
+        const float* __restrict__ k, const float* __restrict__ v, const QsaSegSlot& sl, bool is_v,
+        int r, long long pos, int kv_dim, int nb, int blk) {
     const float* xr = (is_v ? v : k) + (size_t) r * (size_t) kv_dim + (size_t) blk * 32;
     float amax = 0.0f, mval = 0.0f;
 #pragma unroll
@@ -7505,6 +7500,42 @@ q4_kv_store_seg_q4_kernel(const float* __restrict__ k, const float* __restrict__
             cr[j + 16] = (int8_t) ((int) c1 - 8);
         }
     }
+}
+
+__global__ void __launch_bounds__(64)
+q4_kv_store_seg_q8_kernel(const float* __restrict__ k, const float* __restrict__ v,
+                          const QsaSegSlot* __restrict__ d_slots, QsaSegRowMap row_map,
+                          const long long* __restrict__ at, int kv_dim, int nb, size_t rs) {
+    const int blk = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
+    if (blk >= nb) return;
+    const int r = (int) blockIdx.y;
+    const QsaSegSlot sl = d_slots[row_map.slot[r]];
+    q4_seg_store_q8_block(k, v, sl, blockIdx.z != 0u, r, at[2 * r], kv_dim, blk, rs);
+}
+
+__global__ void __launch_bounds__(64)
+q4_kv_store_seg_q4_kernel(const float* __restrict__ k, const float* __restrict__ v,
+                          const QsaSegSlot* __restrict__ d_slots, QsaSegRowMap row_map,
+                          const long long* __restrict__ at, int kv_dim, int nb) {
+    const int blk = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
+    if (blk >= nb) return;
+    const int r = (int) blockIdx.y;
+    const QsaSegSlot sl = d_slots[row_map.slot[r]];
+    q4_seg_store_q4_block(k, v, sl, blockIdx.z != 0u, r, at[2 * r], kv_dim, nb, blk);
+}
+
+__global__ void __launch_bounds__(64)
+q4_kv_store_seg_k8v4_kernel(const float* __restrict__ k, const float* __restrict__ v,
+                            const QsaSegSlot* __restrict__ d_slots, QsaSegRowMap row_map,
+                            const long long* __restrict__ at, int kv_dim, int nb, size_t rs) {
+    const int blk = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
+    if (blk >= nb) return;
+    const int r = (int) blockIdx.y;
+    const bool is_v = blockIdx.z != 0u;
+    const QsaSegSlot sl = d_slots[row_map.slot[r]];
+    const long long pos = at[2 * r];
+    if (!is_v) q4_seg_store_q8_block(k, v, sl, false, r, pos, kv_dim, blk, rs);
+    else q4_seg_store_q4_block(k, v, sl, true, r, pos, kv_dim, nb, blk);
 }
 
 __global__ void q4_kv_store_seg_nvfp4_kernel(const float* __restrict__ k, const float* __restrict__ v,
@@ -7836,6 +7867,9 @@ __device__ __forceinline__ float seg_load_kv_elem(const QsaSegSlot& sl, bool is_
     } else if constexpr (KV_MODE == kQsaSegNvfp4) {
         const uint8_t* p = static_cast<const uint8_t*>(is_v ? sl.v_primary : sl.k_primary);
         return load_v1_nvfp4(p, cell, kvh, n_kv, dim, d);
+    } else if constexpr (KV_MODE == kQsaSegK8V4) {
+        return !is_v ? seg_load_kv_elem<kQsaSegQ8_0>(sl, false, cell, kvh, n_kv, dim, q8_rs, d)
+                     : seg_load_kv_elem<kQsaSegQ4_0>(sl, true, cell, kvh, n_kv, dim, q8_rs, d);
     } else {
         const int nb_head = dim >> 5;
         const int nb_row = n_kv * nb_head;
@@ -7948,6 +7982,12 @@ void q4_kv_store_seg(const float* k, const float* v, const QsaSegSlot* d_slots, 
         const int nb = kv_dim >> 5;
         q4_kv_store_seg_q4_kernel<<<dim3(grid_div(nb, 64), rows, 2), 64, 0, cs(stream)>>>(
             k, v, d_slots, row_map, at, kv_dim, nb);
+    } else if (kv_mode == kQsaSegK8V4) {
+        if ((kv_dim & 31) != 0) throw std::invalid_argument("q4_kv_store_seg(k8v4): kv_dim must be multiple of 32");
+        const int nb = kv_dim >> 5;
+        const size_t rs = q8_rs ? q8_rs : (size_t) kv_dim;
+        q4_kv_store_seg_k8v4_kernel<<<dim3(grid_div(nb, 64), rows, 2), 64, 0, cs(stream)>>>(
+            k, v, d_slots, row_map, at, kv_dim, nb, rs);
     } else if (kv_mode == kQsaSegNvfp4) {
         if ((head_dim & 15) != 0 || head_dim > 1024)
             throw std::invalid_argument("q4_kv_store_seg(nvfp4): head_dim must be multiple of 16 up to 1024");
@@ -8373,6 +8413,7 @@ bool q4_seg_attend_generic(const float* q, const QsaSegSlot* d_slots, QsaSegRowM
     else if (kv_mode == kQsaSegQ8_0) go(std::integral_constant<int, kQsaSegQ8_0>{});
     else if (kv_mode == kQsaSegNvfp4) go(std::integral_constant<int, kQsaSegNvfp4>{});
     else if (kv_mode == kQsaSegQ4_0) go(std::integral_constant<int, kQsaSegQ4_0>{});
+    else if (kv_mode == kQsaSegK8V4) go(std::integral_constant<int, kQsaSegK8V4>{});
     else return false;
     launched("q4_seg_attend_generic");
     return true;

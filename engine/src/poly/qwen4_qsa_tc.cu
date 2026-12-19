@@ -2801,7 +2801,7 @@ attn_chunk_v2_seg_kernel(SegDecArgs a) {
         } else {
             const size_t off = (size_t) r * a.q8_cs + (size_t) kvh * HD;
             const int8_t* kq = static_cast<const int8_t*>(sl.k_primary);
-            const int8_t* vq = static_cast<const int8_t*>(sl.v_primary);
+            const int8_t* vq = static_cast<const int8_t*>(sl.v_q8_shadow ? sl.v_q8_shadow : sl.v_primary);
             cp_async16(&sm.k[c][j * 16], kq + off + j * 16);
             cp_async16(&sm.v[c][j * 16], vq + off + j * 16);
         }
@@ -3023,7 +3023,7 @@ verify_attn_seg_kernel(SegDecArgs a) {
         } else if constexpr (KV_MODE == 1) {
             int8_t(*dst)[HD] = key ? sm.kc[i % STG] : sm.vc[i % STG];
             uint16_t(*dsc)[NSC_Q8] = key ? sm.ks[i % STG] : sm.vs[i % STG];
-            const int8_t* src = static_cast<const int8_t*>(key ? sl.k_primary : sl.v_primary);
+            const int8_t* src = static_cast<const int8_t*>(key ? sl.k_primary : (sl.v_q8_shadow ? sl.v_q8_shadow : sl.v_primary));
             const uint16_t* ssc = static_cast<const uint16_t*>(key ? sl.k_aux : sl.v_aux);
             for (int j = t; j < VT * (HD / 16); j += NT) {
                 const int c = j / (HD / 16), o = j % (HD / 16);
@@ -3490,7 +3490,7 @@ bool q4_seg_attend(const float* q, const QsaSegSlot* d_slots, QsaSegRowMap row_m
     if (rows <= 0 || rows > kQsaSegMaxRows || !q || !d_slots) return false;
     if (!sparse && !at) return false;
     if (sparse && (!sel_ids || !sel_count || sel_cap <= 0)) return false;
-    if (kv_mode < kQsaSegFp16 || kv_mode > kQsaSegQ4_0) return false;
+    if (kv_mode < kQsaSegFp16 || kv_mode > kQsaSegK8V4) return false;
     if (n_kv <= 0 || n_head <= 0 || (n_head % n_kv) != 0) return false;
     const int G = n_head / n_kv;
     int dev = 0;
@@ -3503,7 +3503,8 @@ bool q4_seg_attend(const float* q, const QsaSegSlot* d_slots, QsaSegRowMap row_m
 
     const size_t q8_cs = q8_rs ? q8_rs : (size_t) n_kv * HD;
     const size_t q8_ss = q8_cs >> 5;
-    if (kv_mode == kQsaSegQ8_0 && ((q8_cs & 15u) != 0 || ((q8_ss * sizeof(uint16_t)) & 15u) != 0)) {
+    if ((kv_mode == kQsaSegQ8_0 || kv_mode == kQsaSegK8V4) &&
+        ((q8_cs & 15u) != 0 || ((q8_ss * sizeof(uint16_t)) & 15u) != 0)) {
         return q4_seg_attend_generic(q, d_slots, row_map, at, sel_ids, sel_cap, sel_count,
                                      out, kv_mode, sparse, dim, n_head, n_kv, q8_rs, rows, scale, stream, qg, q8_out);
     }
@@ -3551,23 +3552,23 @@ bool q4_seg_attend(const float* q, const QsaSegSlot* d_slots, QsaSegRowMap row_m
         if (use_tc_verify) {
             if (sparse) {
                 if (kv_mode == kQsaSegFp16) ok = launch_seg_verify<0, true>(da, nr, dev, st);
-                else if (kv_mode == kQsaSegQ8_0) ok = launch_seg_verify<1, true>(da, nr, dev, st);
+                else if (kv_mode == kQsaSegQ8_0 || kv_mode == kQsaSegK8V4) ok = launch_seg_verify<1, true>(da, nr, dev, st);
                 else if (kv_mode == kQsaSegNvfp4) ok = launch_seg_verify<2, true>(da, nr, dev, st);
                 else ok = launch_seg_verify<3, true>(da, nr, dev, st);
             } else {
                 if (kv_mode == kQsaSegFp16) ok = launch_seg_verify<0, false>(da, nr, dev, st);
-                else if (kv_mode == kQsaSegQ8_0) ok = launch_seg_verify<1, false>(da, nr, dev, st);
+                else if (kv_mode == kQsaSegQ8_0 || kv_mode == kQsaSegK8V4) ok = launch_seg_verify<1, false>(da, nr, dev, st);
                 else if (kv_mode == kQsaSegNvfp4) ok = launch_seg_verify<2, false>(da, nr, dev, st);
                 else ok = launch_seg_verify<3, false>(da, nr, dev, st);
             }
         } else if (sparse) {
             if (kv_mode == kQsaSegFp16) ok = dispatch_seg_chunk_g<0, true>(da, nr, dev, st);
-            else if (kv_mode == kQsaSegQ8_0) ok = dispatch_seg_chunk_g<1, true>(da, nr, dev, st);
+            else if (kv_mode == kQsaSegQ8_0 || kv_mode == kQsaSegK8V4) ok = dispatch_seg_chunk_g<1, true>(da, nr, dev, st);
             else if (kv_mode == kQsaSegNvfp4) ok = dispatch_seg_chunk_g<2, true>(da, nr, dev, st);
             else ok = dispatch_seg_chunk_g<3, true>(da, nr, dev, st);
         } else {
             if (kv_mode == kQsaSegFp16) ok = dispatch_seg_chunk_g<0, false>(da, nr, dev, st);
-            else if (kv_mode == kQsaSegQ8_0) ok = dispatch_seg_chunk_g<1, false>(da, nr, dev, st);
+            else if (kv_mode == kQsaSegQ8_0 || kv_mode == kQsaSegK8V4) ok = dispatch_seg_chunk_g<1, false>(da, nr, dev, st);
             else if (kv_mode == kQsaSegNvfp4) ok = dispatch_seg_chunk_g<2, false>(da, nr, dev, st);
             else ok = dispatch_seg_chunk_g<3, false>(da, nr, dev, st);
         }

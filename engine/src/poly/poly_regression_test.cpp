@@ -1962,20 +1962,37 @@ int main() {
             expect(rejected, (std::string("NVFP4 KV: non-Qwen4 model rejected cleanly (") + label + ")").c_str());
         }
 
-        // Fail-fast: --basinkv combined with --kv nvfp4 must be rejected clearly.
-        {
+        // Fail-fast: non-Qwen4 models must reject --kv k8v4 clearly.
+        for (const auto& [label, path] : std::vector<std::pair<const char*, fs::path>>{
+                 {"Gemma 4", gemma_path}, {"Inkling 2", inkling_path}}) {
+            Options o;
+            o.model = path.string();
+            o.max_context = 64;
+            o.kv_format = KvFmt::kK8V4;
+            bool rejected = false;
+            try {
+                (void) Engine::open(o);
+            } catch (const std::exception& e) {
+                rejected = std::string(e.what()).find("--kv k8v4") != std::string::npos;
+            }
+            expect(rejected, (std::string("K8V4 KV: non-Qwen4 model rejected cleanly (") + label + ")").c_str());
+        }
+
+        // Fail-fast: --basinkv combined with --kv nvfp4 or --kv k8v4 must be rejected clearly.
+        for (const auto& [fmt, label] : std::vector<std::pair<KvFmt, const char*>>{
+                 {KvFmt::kNvfp4, "nvfp4"}, {KvFmt::kK8V4, "k8v4"}}) {
             Options o;
             o.model = qwen4_path.string();
             o.max_context = 64;
             o.basinkv = true;
-            o.kv_format = KvFmt::kNvfp4;
+            o.kv_format = fmt;
             bool rejected = false;
             try {
                 (void) Engine::open(o);
             } catch (const std::exception& e) {
                 rejected = std::string(e.what()).find("--basinkv") != std::string::npos;
             }
-            expect(rejected, "NVFP4 KV: --basinkv + --kv nvfp4 rejected cleanly");
+            expect(rejected, (std::string("KV: --basinkv + --kv ") + label + " rejected cleanly").c_str());
         }
 
 #if defined(STRATA_GPU_METAL)
@@ -2243,7 +2260,8 @@ int main() {
                         return md;
                     };
                     const std::pair<KvFmt, const char*> fmts[] = {
-                        {KvFmt::kQ8_0, "Q8_0"}, {KvFmt::kQ4_0, "Q4_0"}, {KvFmt::kFp16, "FP16"}, {KvFmt::kNvfp4, "NVFP4"}};
+                        {KvFmt::kQ8_0, "Q8_0"}, {KvFmt::kK8V4, "K8V4"}, {KvFmt::kQ4_0, "Q4_0"},
+                        {KvFmt::kFp16, "FP16"}, {KvFmt::kNvfp4, "NVFP4"}};
                     for (const auto& [fmt, name] : fmts) {
                         std::vector<float> rm, re, gm, ge;
                         bool ran = false;
@@ -2323,7 +2341,9 @@ int main() {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
                 q4_qsa_v3_override(0);
 #endif
-                for (const HkFmt& F : {HkFmt{KvFmt::kQ8_0, "q8_0"}, HkFmt{KvFmt::kFp16, "fp16"}, HkFmt{KvFmt::kNvfp4, "nvfp4"}, HkFmt{KvFmt::kQ4_0, "q4_0"}}) {
+                for (const HkFmt& F : {HkFmt{KvFmt::kQ8_0, "q8_0"}, HkFmt{KvFmt::kK8V4, "k8v4"},
+                                       HkFmt{KvFmt::kFp16, "fp16"}, HkFmt{KvFmt::kNvfp4, "nvfp4"},
+                                       HkFmt{KvFmt::kQ4_0, "q4_0"}}) {
                 const std::string P = std::string("Host-KV cache (") + F.name + "): ";
                 std::vector<float> ref_prompt, ref_5, ref_12;
                 bool ref_ok = false;
@@ -2502,6 +2522,126 @@ int main() {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
                 q4_qsa_v3_override(-1);
 #endif
+            }
+
+            // 8d. #718: Asymmetric --kv k8v4 (K in Q8_0, V in Q4_0): exact row_bytes ladder, E2E + snapshot round-trip,
+            //     --batch 2 (multi-seg and per-slot fallback), --kv-resident ring streaming, and parity vs FP16 reference.
+            {
+                auto make_k8v4_opts = [&](KvFmt fmt, int batch = 0, int resident = 0, bool graphs = true) {
+                    Options o;
+                    o.model = qwen4_path.string();
+                    o.max_context = 128;
+                    o.prompt_batch = 64;
+                    o.graphs = graphs;
+                    o.kv_grow = (resident == 0);
+                    o.kv_resident = resident;
+                    o.batch = batch;
+                    o.kv_format = fmt;
+                    return o;
+                };
+                std::vector<int32_t> prompt(23);
+                for (int i = 0; i < 23; ++i) prompt[(size_t) i] = (i * 7 + 3) % 64;
+                std::vector<int32_t> turn2(11);
+                for (int i = 0; i < 11; ++i) turn2[(size_t) i] = (i * 5 + 11) % 64;
+                const int32_t dec_toks[3] = {17, 29, 41};
+
+                std::vector<float> fp16_end, k8v4_end;
+                size_t rb_q4 = 0, rb_k8v4 = 0, rb_q8 = 0;
+                bool single_ok = false;
+                try {
+                    {
+                        auto eq4 = Engine::open(make_k8v4_opts(KvFmt::kQ4_0));
+                        rb_q4 = eq4->row_bytes();
+                        auto eq8 = Engine::open(make_k8v4_opts(KvFmt::kQ8_0));
+                        rb_q8 = eq8->row_bytes();
+                        auto ef16 = Engine::open(make_k8v4_opts(KvFmt::kFp16));
+                        ef16->eval(prompt.data(), (int) prompt.size(), true);
+                        ef16->eval(turn2.data(), (int) turn2.size(), true);
+                        for (int32_t tok : dec_toks) ef16->eval(&tok, 1, true);
+                        fp16_end.assign(ef16->logits(), ef16->logits() + ef16->n_vocab());
+                    }
+                    auto eng = Engine::open(make_k8v4_opts(KvFmt::kK8V4, 0, 0, true));
+                    rb_k8v4 = eng->row_bytes();
+                    // 1 QSA attention layer (n_kv=2, head_dim=256): 544 K (Q8_0) + 288 V (Q4_0) + 256 idx_pool = 1088 B/row
+                    const bool row_ok = eng->kv_format() == (int) KvFmt::kK8V4 &&
+                                        rb_q4 == 832 && rb_k8v4 == 1088 && rb_q8 == 1344 &&
+                                        rb_q4 < rb_k8v4 && rb_k8v4 < rb_q8;
+                    eng->eval(prompt.data(), (int) prompt.size(), true);
+                    std::vector<uint8_t> snap_rows((size_t) 23 * eng->row_bytes());
+                    std::vector<uint8_t> snap_state(eng->state_bytes());
+                    eng->save_rows(0, 23, snap_rows.data());
+                    eng->save_state(snap_state.data());
+                    eng->eval(turn2.data(), (int) turn2.size(), true);
+                    for (int32_t tok : dec_toks) eng->eval(&tok, 1, true);
+                    k8v4_end.assign(eng->logits(), eng->logits() + eng->n_vocab());
+                    bool finite = !k8v4_end.empty();
+                    for (float v : k8v4_end) finite = finite && std::isfinite(v);
+                    eng->reset();
+                    eng->load_rows(snap_rows.data(), 0, 23, 0, 23);
+                    eng->load_state(snap_state.data(), 23);
+                    eng->eval(turn2.data(), (int) turn2.size(), true);
+                    for (int32_t tok : dec_toks) eng->eval(&tok, 1, true);
+                    double snap_md = 0.0, fp16_md = 0.0;
+                    for (int v = 0; v < eng->n_vocab(); ++v) {
+                        snap_md = std::max(snap_md, std::fabs((double) eng->logits()[v] - (double) k8v4_end[(size_t) v]));
+                        fp16_md = std::max(fp16_md, std::fabs((double) fp16_end[(size_t) v] - (double) k8v4_end[(size_t) v]));
+                    }
+                    single_ok = row_ok && finite && snap_md < 1e-4 && fp16_md < 0.1;
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "  Qwen4 --kv k8v4 single/snapshot failed: %s\n", e.what());
+                }
+                expect(single_ok, "#718: --kv k8v4 Qwen4 E2E (1088 B/row < q8_0 1344 B/row, QSA+graphs+snapshot+FP16 parity)");
+
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+                for (const int seg_mode : {1, 0}) {
+                    q4_multi_seg_attn_override(seg_mode);
+                    bool batch_ok = false;
+                    try {
+                        auto eng = Engine::open(make_k8v4_opts(KvFmt::kK8V4, 2, 0, false));
+                        for (int s : {0, 1}) {
+                            eng->bind(s);
+                            eng->eval(prompt.data(), (int) prompt.size(), true);
+                            eng->eval(turn2.data(), (int) turn2.size(), true);
+                        }
+                        for (int32_t tok : dec_toks) {
+                            const int seqs[2] = {0, 1};
+                            const int32_t toks[2] = {tok, tok};
+                            eng->step(seqs, toks, 2);
+                        }
+                        double md = 0.0;
+                        const float* l0 = eng->logits_of(0);
+                        const float* l1 = eng->logits_of(1);
+                        for (int v = 0; v < eng->n_vocab(); ++v) {
+                            md = std::max(md, std::fabs((double) l0[v] - (double) k8v4_end[(size_t) v]));
+                            md = std::max(md, std::fabs((double) l1[v] - (double) k8v4_end[(size_t) v]));
+                        }
+                        batch_ok = eng->sequences() == 3 && std::isfinite(md) && md < 1e-3;
+                        if (!batch_ok)
+                            std::fprintf(stderr, "  Qwen4 --kv k8v4 --batch 2 (seg=%d) md=%g\n", seg_mode, md);
+                    } catch (const std::exception& e) {
+                        std::fprintf(stderr, "  Qwen4 --kv k8v4 --batch 2 (seg=%d) failed: %s\n", seg_mode, e.what());
+                    }
+                    expect(batch_ok,
+                           seg_mode ? "#718: --kv k8v4 --batch 2 multi-seg matches single-seq logits"
+                                    : "#718: --kv k8v4 --batch 2 fallback matches single-seq logits");
+                }
+                q4_multi_seg_attn_override(-1);
+#endif
+
+                bool stream_ok = false;
+                try {
+                    auto eng = Engine::open(make_k8v4_opts(KvFmt::kK8V4, 0, 24, false));
+                    eng->eval(prompt.data(), (int) prompt.size(), true);
+                    eng->eval(turn2.data(), (int) turn2.size(), true);
+                    for (int32_t tok : dec_toks) eng->eval(&tok, 1, true);
+                    double md = 0.0;
+                    for (int v = 0; v < eng->n_vocab(); ++v)
+                        md = std::max(md, std::fabs((double) eng->logits()[v] - (double) k8v4_end[(size_t) v]));
+                    stream_ok = std::isfinite(md) && md < 1e-3;
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "  Qwen4 --kv k8v4 --kv-resident 24 failed: %s\n", e.what());
+                }
+                expect(stream_ok, "#718: --kv k8v4 --kv-resident 24 ring streaming matches resident logits");
             }
         }
     }

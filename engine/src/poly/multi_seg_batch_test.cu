@@ -91,6 +91,7 @@ const char* kv_mode_name(int mode) {
     case kQsaSegQ8_0:  return "q8_0";
     case kQsaSegNvfp4: return "nvfp4";
     case kQsaSegQ4_0:  return "q4_0";
+    case kQsaSegK8V4:  return "k8v4";
     default:           return "unknown";
     }
 }
@@ -186,6 +187,12 @@ void run_kv_and_attn_case(cudaStream_t st, int kv_mode, int n_slots, const std::
                 p.v_q8.alloc((size_t) s_cap * kv_dim);
                 p.k_sc.alloc((size_t) s_cap * nb_kv);
                 p.v_sc.alloc((size_t) s_cap * nb_kv);
+            } else if (kv_mode == kQsaSegK8V4) {
+                p.v_q4.alloc((size_t) s_cap * nb_kv);
+                p.k_q8.alloc((size_t) s_cap * kv_dim);
+                p.v_q8.alloc((size_t) s_cap * kv_dim);
+                p.k_sc.alloc((size_t) s_cap * nb_kv);
+                p.v_sc.alloc((size_t) s_cap * nb_kv);
             } else {
                 p.k_nv4.alloc((size_t) s_cap * nv4_row_b);
                 p.v_nv4.alloc((size_t) s_cap * nv4_row_b);
@@ -216,6 +223,10 @@ void run_kv_and_attn_case(cudaStream_t st, int kv_mode, int n_slots, const std::
                     store_q4(d_hist_k.ptr, p.k_q4.ptr, kv_dim, 0, plen, st);
                     store_q4(d_hist_v.ptr, p.v_q4.ptr, kv_dim, 0, plen, st);
                     dequant_q4_to_q8(p.k_q4.ptr, p.k_q8.ptr, p.k_sc.ptr, kv_dim, plen, st);
+                    dequant_q4_to_q8(p.v_q4.ptr, p.v_q8.ptr, p.v_sc.ptr, kv_dim, plen, st);
+                } else if (kv_mode == kQsaSegK8V4) {
+                    store_q8(d_hist_k.ptr, p.k_q8.ptr, p.k_sc.ptr, kv_dim, 0, plen, st, 0);
+                    store_q4(d_hist_v.ptr, p.v_q4.ptr, kv_dim, 0, plen, st);
                     dequant_q4_to_q8(p.v_q4.ptr, p.v_q8.ptr, p.v_sc.ptr, kv_dim, plen, st);
                 } else {
                     q4_kv_store_nvfp4(d_hist_k.ptr, d_hist_v.ptr, p.k_nv4.ptr, p.v_nv4.ptr, n_kv, hd, 0, plen, st, 0);
@@ -254,6 +265,12 @@ void run_kv_and_attn_case(cudaStream_t st, int kv_mode, int n_slots, const std::
             sl.k_aux = sp.k_sc.ptr;
             sl.v_aux = sp.v_sc.ptr;
             sl.k_q8_shadow = sp.k_q8.ptr;
+            sl.v_q8_shadow = sp.v_q8.ptr;
+        } else if (kv_mode == kQsaSegK8V4) {
+            sl.k_primary = sp.k_q8.ptr;
+            sl.v_primary = sp.v_q4.ptr;
+            sl.k_aux = sp.k_sc.ptr;
+            sl.v_aux = sp.v_sc.ptr;
             sl.v_q8_shadow = sp.v_q8.ptr;
         } else {
             sl.k_primary = sp.k_nv4.ptr;
@@ -341,6 +358,12 @@ void run_kv_and_attn_case(cudaStream_t st, int kv_mode, int n_slots, const std::
             store_q4_at(ks, rp.k_q4.ptr, kv_dim, ai, m, 0, st);
             store_q4_at(vs, rp.v_q4.ptr, kv_dim, ai, m, 0, st);
             dequant_q4_to_q8(rp.k_q4.ptr, rp.k_q8.ptr, rp.k_sc.ptr, kv_dim, m, st, ai);
+            dequant_q4_to_q8(rp.v_q4.ptr, rp.v_q8.ptr, rp.v_sc.ptr, kv_dim, m, st, ai);
+            kq = {rp.k_q8.ptr, rp.k_sc.ptr, 0};
+            vq = {rp.v_q8.ptr, rp.v_sc.ptr, 0};
+        } else if (kv_mode == kQsaSegK8V4) {
+            store_q8_at(ks, rp.k_q8.ptr, rp.k_sc.ptr, kv_dim, ai, m, 0, st, 0);
+            store_q4_at(vs, rp.v_q4.ptr, kv_dim, ai, m, 0, st);
             dequant_q4_to_q8(rp.v_q4.ptr, rp.v_q8.ptr, rp.v_sc.ptr, kv_dim, m, st, ai);
             kq = {rp.k_q8.ptr, rp.k_sc.ptr, 0};
             vq = {rp.v_q8.ptr, rp.v_sc.ptr, 0};
@@ -450,6 +473,12 @@ void run_kv_and_attn_case(cudaStream_t st, int kv_mode, int n_slots, const std::
             check_eq(rp.k_q8.download(rp.k_q8.count), sp.k_q8.download(sp.k_q8.count), "k_q8_shadow");
             check_eq(rp.v_q8.download(rp.v_q8.count), sp.v_q8.download(sp.v_q8.count), "v_q8_shadow");
             check_eq(rp.k_sc.download(rp.k_sc.count), sp.k_sc.download(sp.k_sc.count), "k_sc_shadow");
+            check_eq(rp.v_sc.download(rp.v_sc.count), sp.v_sc.download(sp.v_sc.count), "v_sc_shadow");
+        } else if (kv_mode == kQsaSegK8V4) {
+            check_eq(rp.k_q8.download(rp.k_q8.count), sp.k_q8.download(sp.k_q8.count), "k_q8");
+            check_eq(rp.k_sc.download(rp.k_sc.count), sp.k_sc.download(sp.k_sc.count), "k_sc");
+            check_eq(rp.v_q4.download(rp.v_q4.count), sp.v_q4.download(sp.v_q4.count), "v_q4");
+            check_eq(rp.v_q8.download(rp.v_q8.count), sp.v_q8.download(sp.v_q8.count), "v_q8_shadow");
             check_eq(rp.v_sc.download(rp.v_sc.count), sp.v_sc.download(sp.v_sc.count), "v_sc_shadow");
         } else {
             check_eq(rp.k_nv4.download(rp.k_nv4.count), sp.k_nv4.download(sp.k_nv4.count), "k_nv4");
@@ -721,7 +750,7 @@ int main() {
     // 1. All 4 KV formats across heterogeneous lengths {64, 512, 2048, 8192} + mixed 1..4 token windows + CUDA Graph.
     // Test FP32 attn_chunk_v2_seg path (<= 1e-5 parity vs exact FP32 stock reference) AND TC verify_attn_seg path!
     q4_qsa_v3_override(2);
-    for (int mode : {kQsaSegFp16, kQsaSegQ8_0, kQsaSegQ4_0, kQsaSegNvfp4}) {
+    for (int mode : {kQsaSegFp16, kQsaSegQ8_0, kQsaSegQ4_0, kQsaSegK8V4, kQsaSegNvfp4}) {
         // Dense single-slot & 4-slot heterogeneous (64, 512, 1024, 1920) with mixed 1..4 tokens/slot + Graph
         run_kv_and_attn_case(st, mode, 1, {64}, {1}, false, false, n_head, n_kv, hd, idx_heads, idx_dim, idx_block, top_blocks);
         run_kv_and_attn_case(st, mode, 2, {64, 512}, {2, 3}, false, false, n_head, n_kv, hd, idx_heads, idx_dim, idx_block, top_blocks);
@@ -739,14 +768,14 @@ int main() {
                              true, false, n_head, n_kv, hd, idx_heads, idx_dim, idx_block, top_blocks);
     }
 
-    // 1b. Tensor Core verify_attn_seg (STRATA_QSA_V3=1, G == 8) + CUDA Graph bit-exactness across all 4 KV formats.
-    for (int mode : {kQsaSegFp16, kQsaSegQ8_0, kQsaSegQ4_0, kQsaSegNvfp4}) {
+    // 1b. Tensor Core verify_attn_seg (STRATA_QSA_V3=1, G == 8) + CUDA Graph bit-exactness across all 5 KV formats.
+    for (int mode : {kQsaSegFp16, kQsaSegQ8_0, kQsaSegQ4_0, kQsaSegK8V4, kQsaSegNvfp4}) {
         run_kv_and_attn_case(st, mode, 4, {64, 512, 2048, 8192}, {1, 2, 3, 4}, true, true,
                              n_head, n_kv, hd, idx_heads, idx_dim, idx_block, top_blocks, true);
     }
 
-    // 2. Non-256 head_dim generic fallback parity (hd=128, all 4 KV formats).
-    for (int mode : {kQsaSegFp16, kQsaSegQ8_0, kQsaSegQ4_0, kQsaSegNvfp4}) {
+    // 2. Non-256 head_dim generic fallback parity (hd=128, all 5 KV formats).
+    for (int mode : {kQsaSegFp16, kQsaSegQ8_0, kQsaSegQ4_0, kQsaSegK8V4, kQsaSegNvfp4}) {
         run_kv_and_attn_case(st, mode, 4, {32, 96, 160, 320}, {1, 2, 1, 2}, true, false,
                              16, 2, 128, 2, 64, 4, 32);
     }

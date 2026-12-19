@@ -7331,7 +7331,7 @@ kernel void q4_kv_compact_all_layers_kernel(constant Q4Args& a [[buffer(0)]],
                 ks[ulong(pos0 + step) * ss + tid] = ks[ulong(pos0 + src) * ss + tid];
                 vs[ulong(pos0 + step) * ss + tid] = vs[ulong(pos0 + src) * ss + tid];
             }
-            if (kv_mode == 3 && L.k_q4 && L.v_q4) {
+            if (kv_mode == 3 && (L.k_q4 || L.v_q4)) {
                 device uchar* kq = static_cast<device uchar*>(L.k_q4);
                 device uchar* vq = static_cast<device uchar*>(L.v_q4);
                 for (int step = 1; step < n_keep; ++step) {
@@ -7340,8 +7340,8 @@ kernel void q4_kv_compact_all_layers_kernel(constant Q4Args& a [[buffer(0)]],
                     const ulong dst_off = (ulong(pos0 + step) * nb + tid) * 18ul;
                     const ulong src_off = (ulong(pos0 + src) * nb + tid) * 18ul;
                     for (ulong b = 0; b < 18ul; ++b) {
-                        kq[dst_off + b] = kq[src_off + b];
-                        vq[dst_off + b] = vq[src_off + b];
+                        if (kq) kq[dst_off + b] = kq[src_off + b];
+                        if (vq) vq[dst_off + b] = vq[src_off + b];
                     }
                 }
             }
