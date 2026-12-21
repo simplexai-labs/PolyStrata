@@ -4253,6 +4253,60 @@ void flush_to_disk_and_bound_batch_slot_cases() {
         check(pe.save_rows_calls == saves_before, "legacy stale guard: never calls save_rows on stale VRAM");
     }
 
+    // 4. Non-.bcs path (exercised when STRATA_POLY_HAVE_DISK_STORE == 0): evict_persisted_parked_ram()
+    //    evicts a parked RAM slot persisted in legacy disk_convs_ while keeping unpersisted parked slots and cur_.
+    {
+        Fake e4;
+        Conversations<Fake> kept(e4, make_opts(e4));
+        auto ask_simple = [&](const std::vector<int32_t>& ids) {
+            const int64_t n = (int64_t) ids.size(), from = kept.resume(ids);
+            for (int64_t i = from; i < n; ++i) {
+                kept.before(i, i + 1 == n);
+                e4.eval(&ids[(size_t) i], 1);
+                kept.read(&ids[(size_t) i], 1);
+            }
+            kept.prompt_was(n);
+        };
+        const std::vector<int32_t> persisted = seq_of(1100, 128);
+        const std::vector<int32_t> unpersisted = seq_of(1400, 96);
+        const std::vector<int32_t> live = seq_of(1700, 80);
+
+        ask_simple(persisted);
+        ask_simple(unpersisted);   // parks persisted
+        ask_simple(live);          // parks unpersisted; live is cur_
+        check(kept.parked() == 2, "legacy evict_ram setup: persisted and unpersisted are parked in RAM");
+        const size_t bytes_before = kept.parked_bytes();
+        check(bytes_before > 0, "legacy evict_ram setup: parked RAM bytes > 0");
+
+        const uint64_t persisted_key =
+            strata::poly::conv_file_key<TestHasher>(binds, persisted.data(), (int64_t) persisted.size());
+        const uint64_t live_key =
+            strata::poly::conv_file_key<TestHasher>(binds, live.data(), (int64_t) live.size());
+        check(kept.register_disk_conv(persisted_key, persisted, (int64_t) persisted.size(),
+                                      {(int64_t) persisted.size()}, (tmp / "persisted_legacy.bin").string()),
+              "legacy evict_ram: registers persisted slot in disk_convs_");
+        check(kept.register_disk_conv(live_key, live, (int64_t) live.size(),
+                                      {(int64_t) live.size()}, (tmp / "live_legacy.bin").string()),
+              "legacy evict_ram: registers cur_ slot in disk_convs_");
+
+        const auto er = kept.evict_persisted_parked_ram();
+        check(er.evicted == 1 && er.freed_bytes > 0,
+              "legacy evict_ram: evicts persisted parked slot from RAM");
+        check(kept.parked() == 1 && kept.parked_bytes() < bytes_before && kept.evictions() == 1,
+              "legacy evict_ram: keeps unpersisted parked slot and reduces RAM usage");
+        check(kept.current_is_prefix_of(live),
+              "legacy evict_ram: cur_ stays intact even when present in disk_convs_");
+
+        const auto er2 = kept.evict_persisted_parked_ram();
+        check(er2.evicted == 0 && er2.freed_bytes == 0,
+              "legacy evict_ram: second call is a no-op");
+
+        std::vector<int32_t> unpersisted_next = unpersisted;
+        unpersisted_next.push_back(9999);
+        check(kept.resume(unpersisted_next) == (int64_t) unpersisted.size() - 1,
+              "legacy evict_ram: unpersisted parked slot still hits in RAM");
+    }
+
     fs::remove_all(tmp, ec);
 }
 
