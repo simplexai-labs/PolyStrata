@@ -1769,6 +1769,16 @@ __global__ void geglu_rows_kernel(const float* __restrict__ gate_up, float* __re
     out[size_t(blockIdx.y) * n + i] = gelu(row[i] * sc.x) * (row[n + i] * sc.y);
 }
 
+__global__ void relu2_rows_kernel(const float* __restrict__ gate_up, float* __restrict__ out, int n, ExpertScales s) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float* row = gate_up + size_t(blockIdx.y) * 2 * n;
+    const float2 sc = row_scales(s, blockIdx.y);
+    const float v = row[i] * sc.x;
+    const float r = v > 0.0f ? v : 0.0f;
+    out[size_t(blockIdx.y) * n + i] = r * r;
+}
+
 // A warp a token, a lane every 32nd expert.  The pick is the host's: the n_used largest of the probabilities plus
 // the bias, the lower expert first among equals, one after the other.
 constexpr int ROUTE_PER = 16;   // experts a lane: up to 512
@@ -5220,6 +5230,11 @@ void geglu(const float* gate, const float* up, float* out, int n, void* stream) 
 
 void geglu_rows(const float* gate_up, float* out, int n, int rows, void* stream, const ExpertScales* scales) {
     geglu_rows_kernel<<<dim3(grid(n, 256), rows), 256, 0, cs(stream)>>>(gate_up, out, n,
+                                                                        scales ? *scales : ExpertScales{});
+}
+
+void relu2_rows(const float* gate_up, float* out, int n, int rows, void* stream, const ExpertScales* scales) {
+    relu2_rows_kernel<<<dim3(grid(n, 256), rows), 256, 0, cs(stream)>>>(gate_up, out, n,
                                                                         scales ? *scales : ExpertScales{});
 }
 

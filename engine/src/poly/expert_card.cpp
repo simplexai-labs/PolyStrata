@@ -151,6 +151,7 @@ void ExpertCard::start(const Layer& L, int il, const float* x, int m, const Job*
         for (int j = 0; j < k && (es.gate || es.up); ++j) es.e[j] = jobs[i0 + j].e;
         const ExpertScales* esp = es.gate || es.up ? &es : nullptr;
         if (situ_beta > 0) situ_rows(g_, h_, n_ff_, k, situ_beta, situ_lb, st, nullptr, esp);
+        else if (situ_beta < 0) relu2_rows(g_, h_, n_ff_, k, st, esp);
         else if (gelu) geglu_rows(g_, h_, n_ff_, k, st, esp);
         else swiglu_clamp_rows(g_, h_, n_ff_, k, limit, st, esp);
         kernels::native_quantize_q8_1(h_, q8_, n_ff_, k, st);

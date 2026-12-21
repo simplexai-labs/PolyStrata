@@ -740,12 +740,18 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                         uout[k] = ubuf[k];
                     }
                     Q::tmac_gemv_tile(g_tile, n_embd, e.tmac_gu_fmt, gluts, gscs, gxss, m, gout, tmac_isa);
-                    Q::tmac_gemv_tile(u_tile, n_embd, e.tmac_u_fmt, uluts, uscs, uxss, m, uout, tmac_isa);
+                    if (situ_beta >= 0.f) Q::tmac_gemv_tile(u_tile, n_embd, e.tmac_u_fmt, uluts, uscs, uxss, m, uout, tmac_isa);
                     for (int k = 0; k < m; ++k, ++i) {
                         const int j = byp[i];
                         float* dst = hp + (size_t) j * n_ff + r;
                         for (int q = 0; q < nr; ++q) {
-                            float g = gbuf[k][q] * e.gate_scale, uv = ubuf[k][q] * e.up_scale;
+                            float g = gbuf[k][q] * e.gate_scale;
+                            if (situ_beta < 0.f) {
+                                float rv = g > 0.f ? g : 0.f;
+                                dst[q] = rv * rv;
+                                continue;
+                            }
+                            float uv = ubuf[k][q] * e.up_scale;
                             if (situ_beta > 0.f) {
                                 if (situ_lb > 0.f) uv = situ_lb * std::tanh(uv / situ_lb);
                                 dst[q] = situ_beta * std::tanh(g / situ_beta) / (1.f + std::exp(-g)) * uv;
@@ -780,15 +786,23 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                     products(tg, n_embd, nr, m, gs_tile + q, e.gate + (size_t) (r0 + q) * gu_row, gu_row, as);
                     q += nr;
                 }
-                for (int q = 0; q < span;) {
-                    const int nr = q + 4 <= span ? 4 : 1;
-                    products(tu, n_embd, nr, m, us_tile + q, e.up + (size_t) (r0 + q) * u_row, u_row, aus);
-                    q += nr;
+                if (situ_beta >= 0.f) {
+                    for (int q = 0; q < span;) {
+                        const int nr = q + 4 <= span ? 4 : 1;
+                        products(tu, n_embd, nr, m, us_tile + q, e.up + (size_t) (r0 + q) * u_row, u_row, aus);
+                        q += nr;
+                    }
                 }
                 for (int k = 0; k < m; ++k, ++i) {
                     const int j = byp[i];
                     float* dst = hp + (size_t) j * n_ff + r0;
-                    if (situ_beta > 0.f) {
+                    if (situ_beta < 0.f) {
+                        for (int q = 0; q < span; ++q) {
+                            const float g = gs_tile[q][k] * e.gate_scale;
+                            const float rv = g > 0.f ? g : 0.f;
+                            dst[q] = rv * rv;
+                        }
+                    } else if (situ_beta > 0.f) {
                         if (situ_lb > 0.f) {
                             for (int q = 0; q < span; ++q) {
                                 const float g = gs_tile[q][k] * e.gate_scale;

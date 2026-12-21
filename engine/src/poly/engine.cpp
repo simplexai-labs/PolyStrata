@@ -19,6 +19,7 @@
 #include "kolibri1.hpp"
 #include "spark25.hpp"
 #include "lfm2moe.hpp"
+#include "nemotron_h.hpp"
 #include "flint.hpp"
 #include "nanbeige.hpp"
 #include "inkling2.hpp" // its kernels: inkling2.cu, and metal/src/poly/inkling.cpp on Metal
@@ -5680,6 +5681,14 @@ void Engine::read_expert_weights(const Shards& g, int il, Layer& L) const {
         L.u_type = L.gu_type;
         L.u_bytes = L.gu_bytes;
         L.u_stride = L.gu_stride;
+    } else if (situ_beta_ < 0.f && !tensor(il, "ffn_gate_exps.weight")) {
+        const TensorInfo& tu = exps("ffn_up_exps.weight", n_embd_, n_ff_exp_);
+        L.gu_type = tu.type;
+        L.gu_stride = L.gu_bytes = home(tu).payload(tu) / (size_t) n_expert_;
+        L.u_type = tu.type;
+        L.u_stride = L.u_bytes = 0;
+        L.exp_gate = home(tu).data(tu);
+        L.exp_up = home(tu).data(tu);
     } else {
         const TensorInfo& tg = exps("ffn_gate_exps.weight", n_embd_, n_ff_exp_);
         const TensorInfo& tu = exps("ffn_up_exps.weight", n_embd_, n_ff_exp_);
@@ -5839,7 +5848,7 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     if (!o.ple_gguf.empty() && !qwen4)
         throw std::runtime_error("--ple-gguf is supported only for qwen4exp; this is a '" + name + "' model");
     if (o.kv_format == KvFmt::kQ8_0 && !qwen35 && !qwen4 && !nanbeige && name != "kolibri1" && name != "spark2_5" &&
-        name != "flint" && name != "lfm2moe" && name != "laguna" && name != "inkling2_loop" && name != "inkling2")
+        name != "flint" && name != "lfm2moe" && name != "nemotron_h_moe" && name != "laguna" && name != "inkling2_loop" && name != "inkling2")
         throw std::runtime_error("--kv q8_0 is supported for qwen35moe, qwen4exp, nanbeige, kolibri1, spark2_5, flint, "
                                  "lfm2moe, laguna and Inkling 2 models in v1; this is a '" + name + "' model");
     // q4_0 is Qwen35's, Qwen4's, Nanbeige's and Inkling 2's (the other architectures read a q8_0 cache, not this one,
@@ -5991,6 +6000,7 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
         if (name == "gemma4") return std::make_unique<Gemma4>();
         if (name == "deepseek4") return std::make_unique<DeepSeek4>();
         if (name == "lfm2moe") return std::make_unique<Lfm2Moe>();
+        if (name == "nemotron_h_moe") return std::make_unique<NemotronH>();
         if (name == "flint") return std::make_unique<Flint>();
         if (name == "kolibri1") return std::make_unique<Kolibri1>();
         if (name == "spark2_5") return std::make_unique<Spark25>();
@@ -16656,6 +16666,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
                 ExpertScales es = expert_scales(L);
                 for (int j = 0; j < m && (es.gate || es.up); ++j) es.e[j] = cached[i0 + j].e;
                 if (situ_beta_ > 0) situ_rows(g_, h_, n_ff_exp_, m, situ_beta_, situ_lb_, st_, nullptr, &es);
+                else if (situ_beta_ < 0) relu2_rows(g_, h_, n_ff_exp_, m, st_, &es);
                 else if (gelu_) geglu_rows(g_, h_, n_ff_exp_, m, st_, &es);
                 else swiglu_clamp_rows(g_, h_, n_ff_exp_, m, limit, st_, &es);
                 kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_, m, st_);
@@ -17153,6 +17164,7 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
             ExpertScales es = expert_scales(L);
             for (int j = 0; j < m && (es.gate || es.up); ++j) es.e[j] = cached[(size_t) (i0 + j)].e;
             if (situ_beta_ > 0) situ_rows(g_, h_, n_ff_exp_, m, situ_beta_, situ_lb_, st_, nullptr, &es);
+            else if (situ_beta_ < 0) relu2_rows(g_, h_, n_ff_exp_, m, st_, &es);
             else if (gelu_) geglu_rows(g_, h_, n_ff_exp_, m, st_, &es);
             else swiglu_clamp_rows(g_, h_, n_ff_exp_, m, limit, st_, &es);
             kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_, m, st_);
@@ -17565,7 +17577,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
 #endif
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
     bool fused_done = false;
-    if (L.mxfp8_slots && !(situ_beta_ > 0) && n >= 1 && n <= 16 && mxfp8_dec_x_ && mxfp8_dec_h_) {
+    if (L.mxfp8_slots && situ_beta_ == 0.f && n >= 1 && n <= 16 && mxfp8_dec_x_ && mxfp8_dec_h_) {
         moe_mxfp8::quantize_act_f32(xn_, n, n_embd_, n_embd_, mxfp8_dec_x_, st_);
         moe_mxfp8::DecodeArgs gu{};
         gu.table = table;
@@ -17604,7 +17616,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
             moe_left_scale_ = nullptr;
         }
     }
-    if (!fused_done && poly_moe_fused_enabled() && !L.mixed() && !(situ_beta_ > 0) && !gelu_ &&
+    if (!fused_done && poly_moe_fused_enabled() && !L.mixed() && situ_beta_ == 0.f && !gelu_ &&
         poly_moe_fused_supported((int) L.gu_type, (int) L.d_type, n_embd_, n_ff_exp_)) {
         const ExpertScales es = expert_scales(L, d_ids_);
         moe_left_scale_ = moe_sum_later(n) && !L.h_s_down.empty() ? fp(L.s_down) : nullptr;
@@ -17633,7 +17645,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     {
     const size_t xq_row = kernels::native_q8_1_bytes(n_embd_), ff = (size_t) n_ff_exp_;
 #if defined(STRATA_GPU_METAL)
-    if (!rings_metal && all_cached() && !L.mixed() && !gelu_ && situ_beta_ <= 0.f &&
+    if (!rings_metal && all_cached() && !L.mixed() && !gelu_ && situ_beta_ == 0.f &&
         L.h_s_gate.empty() && L.h_s_up.empty() && L.h_s_down.empty() &&
         opt_.gpu_route_top == 0 && opt_.gpu_skip_weight <= 0.f &&
         metal_moe_mpp_verify_run(table, (int) L.gu_type, (int) L.d_type, L.gu_bytes, L.gu2(),
@@ -17657,7 +17669,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
 #endif
     bool fused_q8 = false;
 #if defined(STRATA_GPU_METAL)
-    if (opt_.metal_optimize && !L.mixed() && !(situ_beta_ > 0) && !gelu_ &&
+    if (opt_.metal_optimize && !L.mixed() && situ_beta_ == 0.f && !gelu_ &&
         (!std::isfinite(clamp_exp_[(size_t) il]) || clamp_exp_[(size_t) il] <= 0.f) &&
         L.h_s_gate.empty() && L.h_s_up.empty() && (n_ff_exp_ % 32 == 0)) {
         const MmvqIdsGuSwiglu gu{table, mmvq_ids, 0, L.gu_bytes, xq_, xq_row, n_used_,
@@ -17681,7 +17693,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     if (!fused_q8) {
         // a mixed layer's gate and up are each a matrix of n_ff rows of its own type, up's into the second half
         const kernels::MmvqIds gate_up{table, mmvq_ids, 0, xq_, xq_row, n_used_, g_, 2 * ff, lane_slots_, grp, grp != nullptr};
-        kernels::native_mmvq_ids((int) L.gu_type, gate_up, rr, n_embd_, L.mixed() ? n_ff_exp_ : 2 * n_ff_exp_, st_);
+        kernels::native_mmvq_ids((int) L.gu_type, gate_up, rr, n_embd_, (L.mixed() || situ_beta_ < 0.f) ? n_ff_exp_ : 2 * n_ff_exp_, st_);
         if (L.mixed()) {
             const kernels::MmvqIds up{table, mmvq_ids, L.gu_bytes, xq_, xq_row, n_used_, g_ + ff, 2 * ff, lane_slots_, grp,
                                       grp != nullptr};
@@ -17689,7 +17701,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
         }
 
 #if !defined(STRATA_GPU_METAL)
-        const bool fused_swiglu_q8 = swiglu_q8_ && !(situ_beta_ > 0) && !gelu_ && (n_ff_exp_ % 32 == 0);
+        const bool fused_swiglu_q8 = swiglu_q8_ && situ_beta_ == 0.f && !gelu_ && (n_ff_exp_ % 32 == 0);
 #endif
         // SiTU's rows come out quantized too (situ_rows()), the bytes native_quantize_q8_1() gives them
         if (situ_beta_ > 0) {
@@ -17699,6 +17711,8 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
             situ_rows(g_, h_, n_ff_exp_, rr, situ_beta_, situ_lb_, st_, q8_, &es);
 #endif
             fused_q8 = true;
+        } else if (situ_beta_ < 0) {
+            relu2_rows(g_, h_, n_ff_exp_, rr, st_, &es);
         } else if (gelu_) {
             geglu_rows(g_, h_, n_ff_exp_, rr, st_, &es);
         } else {
@@ -20421,7 +20435,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     const bool on_card = route_card(il, n, d_ids_, d_wts_);
 #if defined(STRATA_GPU_METAL)
     bool shared_done = false;
-    if (all_cached() && on_card && d_slots_ && !opt_.dump && !L.mixed() && !gelu_ && situ_beta_ <= 0.f &&
+    if (all_cached() && on_card && d_slots_ && !opt_.dump && !L.mixed() && !gelu_ && situ_beta_ == 0.f &&
         L.h_s_gate.empty() && L.h_s_up.empty() && L.h_s_down.empty() &&
         metal_moe_mpp_ready_for((int) L.gu_type, (int) L.d_type, n_expert_, n_embd_, n_ff_exp_)) {
         const bool include_draft =
@@ -20976,7 +20990,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     const int64_t ff = n_ff_exp_, ff2 = 2 * ff;
     // swiglu's rows quantized for down as they are made, where down takes them as int8 (the same numbers, and
     // neither the floats between the two kernels nor a launch: a 2,048-token batch of LFM2.5 writes and reads 50 MB)
-    const bool fused = !gelu_ && situ_beta_ <= 0 && !guard && Mmq::int8(dt, ff);
+    const bool fused = !gelu_ && situ_beta_ == 0.f && !guard && Mmq::int8(dt, ff);
     // A mixed layer multiplies gate and up apart, n_ff rows each, up's into the second half of a row: its rows
     // quantized for up's type too, since quantize() writes them for the matrix type they meet.
     const int64_t gu_rows = L.mixed() ? ff : ff2;
@@ -21059,7 +21073,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     }
 #if defined(STRATA_POLY_HIP_F16_WMMA)
     bool f16_moe = by_at && d_f16_tiles_ && n_cpu == 0 && prefill_pruned == 0 && rg == rc && rc > 0 &&
-                   !L.mixed() && !gelu_ && situ_beta_ <= 0 && !es.gate && !es.up && !es.ids &&
+                   !L.mixed() && !gelu_ && situ_beta_ == 0.f && !es.gate && !es.up && !es.ids &&
                    hip_f16_wmma_moe_pair_takes(gt, n_embd_) && hip_f16_wmma_moe_down_takes(dt, (int) ff) &&
                    (size_t) n * (size_t) n_embd_ * sizeof(uint16_t) <= Mmq::q8_bytes((int64_t) rr, n_embd_);
     int n_f16_tiles = 0;
@@ -21125,7 +21139,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             ck(cudaMemsetAsync(dx_, 0, (size_t) rr * n_embd_ * sizeof(float), cs(st_)), "expert rows");
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
         const bool mxfp8_cached =
-            L.mxfp8_slots && n_cached > 0 && n_cached <= moe_mxfp8::kMaxExperts && !(situ_beta_ > 0) &&
+            L.mxfp8_slots && n_cached > 0 && n_cached <= moe_mxfp8::kMaxExperts && situ_beta_ == 0.f &&
             mxfp8_blk_off_ != nullptr && mxfp8_blobs_ != nullptr && h_mxfp8_blobs_ != nullptr;
         if (mxfp8_cached) {
             for (int g = 0; g < n_cached; ++g)
@@ -21269,13 +21283,14 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                 swiglu_clamp_i8_rows(gu_, mq2_, n_ff_exp_, rc, limit, st_, &es);
             } else {
                 bool act_half = false;
-                if (!guard) {
+                if (!guard && situ_beta_ >= 0.f) {
                     if (situ_beta_ > 0) act_half = situ_half_rows(gu_, mq2_, n_ff_exp_, rc, situ_beta_, situ_lb_, st_, &es);
                     else if (gelu_) act_half = geglu_half_rows(gu_, mq2_, n_ff_exp_, rc, st_, &es);
                     else act_half = swiglu_clamp_half_rows(gu_, mq2_, n_ff_exp_, rc, limit, st_, &es);
                 }
                 if (!act_half) {
                     if (situ_beta_ > 0) situ_rows(gu_, hx_, n_ff_exp_, rc, situ_beta_, situ_lb_, st_, nullptr, &es);
+                    else if (situ_beta_ < 0) relu2_rows(gu_, hx_, n_ff_exp_, rc, st_, &es);
                     else if (gelu_) geglu_rows(gu_, hx_, n_ff_exp_, rc, st_, &es);
                     else swiglu_clamp_rows(gu_, hx_, n_ff_exp_, rc, limit, st_, &es);
                     if (guard) guard_half_sums(hx_, ff, n_ff_exp_, rc, hf_, st_);
@@ -21410,7 +21425,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                     swiglu_clamp_i8_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, limit, st_, &er);
                 } else {
                     bool act_half = false;
-                    if (!guard) {
+                    if (!guard && situ_beta_ >= 0.f) {
                         if (situ_beta_ > 0)
                             act_half = situ_half_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, situ_beta_,
                                                       situ_lb_, st_, &er);
@@ -21424,6 +21439,8 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                         if (situ_beta_ > 0)
                             situ_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, situ_beta_,
                                       situ_lb_, st_, nullptr, &er);
+                        else if (situ_beta_ < 0)
+                            relu2_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, st_, &er);
                         else if (gelu_)
                             geglu_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, st_, &er);
                         else

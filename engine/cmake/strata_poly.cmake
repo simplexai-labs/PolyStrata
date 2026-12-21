@@ -447,7 +447,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   add_library(strata_poly_kernels STATIC src/poly/basinkv.cu src/poly/qwen4.cu src/poly/qwen4_hostkv.cu src/poly/qwen4_gr_fused.cu
                                          src/poly/qwen4_lm_head_sm120.cu src/poly/dense_tc.cu src/poly/inkling2.cu
                                          src/poly/dflash2_poly.cu src/poly/kernels.cu src/poly/kernels_dsv4.cu
-                                         src/poly/wide_mmvq.cu)
+                                         src/poly/wide_mmvq.cu src/poly/nemotron_h_mamba2.cu)
   if(STRATA_ENABLE_CUDA)
     target_sources(strata_poly_kernels PRIVATE $<TARGET_OBJECTS:strata_poly_fp8_mxfp8_obj>)
   else()
@@ -550,7 +550,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     set_tests_properties(poly_gdn_mma_test PROPERTIES SKIP_RETURN_CODE 77)
     # Optional model/state check; run by hand with an MTP GGUF and frozen prompt IDs.
     add_executable(poly_gdn_mma_state_test src/poly/gdn_mma_state_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp src/poly/expert_card.cpp src/poly/glm5next.cpp
-                   src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp src/poly/lfm2moe.cpp
+                   src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp
                    src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp src/poly/cpu_experts.cpp
                    src/core/conversation_memory.cpp)
     target_include_directories(poly_gdn_mma_state_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
@@ -560,7 +560,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   endif()
 
   add_executable(strata-poly src/poly/main.cpp src/poly/grammar.cpp src/poly/engine.cpp src/poly/basinkv.cpp src/poly/expert_card.cpp src/poly/glm5next.cpp src/poly/qwen35.cpp
-                            src/poly/gemma4.cpp src/poly/deepseek4.cpp src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp
+                            src/poly/gemma4.cpp src/poly/deepseek4.cpp src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp
                             src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp src/poly/cpu_experts.cpp
                             src/poly/spill.cpp src/core/conversation_memory.cpp)
   target_include_directories(strata-poly PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
@@ -587,7 +587,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   # poly_draft_race_test MODEL.gguf [RUNS] [LAYER_SPLIT]
   add_executable(poly_draft_race_test src/poly/draft_race_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp src/poly/expert_card.cpp src/poly/glm5next.cpp
                                       src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                      src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp
+                                      src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp
                                       src/poly/cpu_experts.cpp
                                       src/core/conversation_memory.cpp)
   target_include_directories(poly_draft_race_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -600,7 +600,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   # so it is run by hand: poly_layer_split_picks_test MODEL.gguf [LAYER_SPLIT] [TOKENS]
   add_executable(poly_layer_split_picks_test src/poly/layer_split_picks_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp src/poly/expert_card.cpp src/poly/glm5next.cpp
                                              src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                             src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp
+                                             src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp
                                              src/poly/cpu_experts.cpp
                                              src/core/conversation_memory.cpp)
   target_include_directories(poly_layer_split_picks_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -613,7 +613,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   # so it is run by hand: poly_logits_dump MODEL.gguf --tokens ID,ID,... (its usage says the rest)
   add_executable(poly_logits_dump src/poly/logits_dump.cpp src/poly/engine.cpp src/poly/basinkv.cpp src/poly/expert_card.cpp src/poly/glm5next.cpp
                                   src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                  src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp
+                                  src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp
                                   src/poly/cpu_experts.cpp
                                   src/core/conversation_memory.cpp)
   target_include_directories(poly_logits_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -978,7 +978,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_executable(poly_regression_test src/poly/poly_regression_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp
                                         src/poly/expert_card.cpp src/poly/glm5next.cpp
                                         src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                        src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp
+                                        src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp
                                         src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp
                                         src/poly/inkling2_pictures.cpp src/poly/cpu_experts.cpp
                                         src/core/conversation_memory.cpp)
@@ -995,7 +995,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_executable(poly_spark25_test src/poly/spark25_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp
                                      src/poly/expert_card.cpp src/poly/glm5next.cpp
                                      src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                     src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp
+                                     src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp
                                      src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp
                                      src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp src/poly/cpu_experts.cpp
                                      src/core/conversation_memory.cpp)
@@ -1011,7 +1011,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_executable(poly_nanbeige_test src/poly/nanbeige_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp
                                       src/poly/expert_card.cpp src/poly/glm5next.cpp
                                       src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                      src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp
+                                      src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp
                                       src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp
                                       src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp src/poly/cpu_experts.cpp
                                       src/core/conversation_memory.cpp)
@@ -1027,7 +1027,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_executable(poly_nanbeige_dflash2_test src/poly/nanbeige_dflash2_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp
                                               src/poly/expert_card.cpp src/poly/glm5next.cpp
                                               src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                              src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp
+                                              src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp
                                               src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp
                                               src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp src/poly/cpu_experts.cpp
                                               src/core/conversation_memory.cpp)
@@ -1044,7 +1044,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_executable(poly_qwen35_dense_test src/poly/qwen35_dense_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp
                                           src/poly/expert_card.cpp src/poly/glm5next.cpp
                                           src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                          src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp
+                                          src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp
                                           src/poly/kolibri1.cpp src/poly/spark25.cpp src/poly/laguna.cpp src/poly/qwen4.cpp
                                           src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp src/poly/cpu_experts.cpp
                                           src/core/conversation_memory.cpp)
@@ -1157,7 +1157,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_executable(split_elastic_test src/poly/split_elastic_test.cpp src/poly/engine.cpp src/poly/basinkv.cpp
                                       src/poly/expert_card.cpp src/poly/glm5next.cpp
                                       src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
-                                      src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp
+                                      src/poly/lfm2moe.cpp src/poly/nemotron_h.cpp src/poly/flint.cpp src/poly/nanbeige.cpp src/poly/kolibri1.cpp src/poly/spark25.cpp
                                       src/poly/laguna.cpp src/poly/qwen4.cpp src/poly/inkling2.cpp
                                       src/poly/inkling2_pictures.cpp src/poly/cpu_experts.cpp
                                       src/core/conversation_memory.cpp)
