@@ -207,14 +207,28 @@ GPT4O_PATTERN = (
     r"|\s+"
 )
 
+# The `tekken` pre-tokenizer (Mistral / Nemotron-H Cascade-3), llama.cpp's LLAMA_VOCAB_PRE_TYPE_TEKKEN:
+# word with capitals-first or lowercase-first, single digits, punctuation/symbols, newlines, whitespace.
+# Uses ignore_merges=True (tiktoken-derived vocabulary).
+TEKKEN_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+
 PRE_PATTERNS = {"glm4": GLM4_PATTERN, "glm5": GLM4_PATTERN,   # every other name: QWEN35_PATTERN, as before
                 "gemma4": GEMMA4_PATTERN, "lfm2": GLM4_PATTERN, "kolibri1": QWEN2_PATTERN,
-                "qwen2": QWEN2_PATTERN, "qwen4": QWEN35_PATTERN, "inkling2": GPT4O_PATTERN}
+                "qwen2": QWEN2_PATTERN, "qwen4": QWEN35_PATTERN, "inkling2": GPT4O_PATTERN,
+                "tekken": TEKKEN_PATTERN}
 PRE_SEQUENCES = {"joyai-llm": DEEPSEEK3_SEQUENCE, "deepseek-v3": DEEPSEEK3_SEQUENCE, "flint": FLINT_SEQUENCE,
                  "laguna": LAGUNA_SEQUENCE, "spark2_5": SPARK2_5_SEQUENCE}
 # Qwen4 (Qwen4-35B-A3B, llama.cpp PR #33626): QWEN35_PATTERN with ignore_merges=True (tiktoken-encoded vocabulary
 # where ~201 entries cannot be reached via BPE merge chains alone).
-IGNORE_MERGES = ("glm4", "glm5", "lfm2", "inkling2", "qwen4")
+IGNORE_MERGES = ("glm4", "glm5", "lfm2", "inkling2", "qwen4", "tekken")
 RAW = ("gemma4",)                      # vocabularies of UTF-8 pieces
 MODELS = {"gpt2": None, "gemma4": "gemma4", "llama": None}   # tokenizer.ggml.model -> the pre-tokenizer it implies, if any
 
@@ -502,7 +516,7 @@ class Tokenizer:
             raise ValueError("GGUF is missing tokenizer.ggml.merges; it does not carry a tokenizer")
         return cls(list(md["tokenizer.ggml.tokens"]), list(md["tokenizer.ggml.merges"]),
                    token_types, MODELS[model] or md.get("tokenizer.ggml.pre", "qwen35"), special,
-                   model=model)
+                   model=model, add_bos_token=bool(md.get("tokenizer.ggml.add_bos_token", False)))
 
     @classmethod
     def from_dir(cls, path) -> "Tokenizer":
@@ -1105,6 +1119,8 @@ def extract(gguf_path, out_dir) -> dict:
             "pre_pattern": tk.pre_pattern,
             "pre_sequence": list(tk.pre_sequence) if tk.pre_sequence else None,
             "pre_pattern_source": "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_GEMMA4)" if tk.raw
+                                  else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_TEKKEN)"
+                                  if tk.pre == "tekken"
                                   else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_SPARK2_5)"
                                   if tk.pre == "spark2_5"
                                   else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM)"

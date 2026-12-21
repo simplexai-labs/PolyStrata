@@ -16653,7 +16653,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
                     down.y[j] = d_ + (size_t) ((i0 + j) % kSumRows) * e_row;
                 }
                 // a mixed layer's gate and up are each a matrix of n_ff rows of its own type, up's into the second half
-                const int gu_rows = L.mixed() ? n_ff_exp_ : 2 * n_ff_exp_;
+                const int gu_rows = (L.mixed() || situ_beta_ < 0.f) ? n_ff_exp_ : 2 * n_ff_exp_;
                 const bool one = m > 1 && kernels::native_mmvq_slots((int) L.gu_type, gate_up, m, n_embd_, gu_rows, st_);
                 for (int j = 0; j < m && !one; ++j)
                     kernels::native_mmvq((int) L.gu_type, gate_up.w[j], gate_up.x[j], gate_up.y[j], n_embd_, gu_rows, 1,
@@ -17151,7 +17151,7 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
                 down.x[j] = (const uint8_t*) q8_ + (size_t) j * q8_row;
                 down.y[j] = d_ + (size_t) ((i0 + j) % kSumRows) * e_row;
             }
-            const int gu_rows = L.mixed() ? n_ff_exp_ : 2 * n_ff_exp_;
+            const int gu_rows = (L.mixed() || situ_beta_ < 0.f) ? n_ff_exp_ : 2 * n_ff_exp_;
             const bool one = m > 1 && kernels::native_mmvq_slots((int) L.gu_type, gate_up, m, n_embd_, gu_rows, st_);
             for (int j = 0; j < m && !one; ++j)
                 kernels::native_mmvq((int) L.gu_type, gate_up.w[j], gate_up.x[j], gate_up.y[j], n_embd_, gu_rows, 1,
@@ -20993,7 +20993,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     const bool fused = !gelu_ && situ_beta_ == 0.f && !guard && Mmq::int8(dt, ff);
     // A mixed layer multiplies gate and up apart, n_ff rows each, up's into the second half of a row: its rows
     // quantized for up's type too, since quantize() writes them for the matrix type they meet.
-    const int64_t gu_rows = L.mixed() ? ff : ff2;
+    const int64_t gu_rows = (L.mixed() || situ_beta_ < 0.f) ? ff : ff2;
     // Gate and up read each token's row once for every expert it chose: where the product can read rows by index,
     // the call's n rows are quantized once and each expert's rows read by token, where they were quantized once an
     // expert (rg rows), 8 times the work for Qwen3.6.
@@ -21625,7 +21625,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                 swiglu_clamp_i8_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, limit, st_, &er);
             } else {
                 bool act_half = false;
-                if (!guard) {
+                if (!guard && situ_beta_ >= 0.f) {
                     if (situ_beta_ > 0)
                         act_half = situ_half_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, situ_beta_, situ_lb_, st_, &er);
                     else if (gelu_)
@@ -21637,6 +21637,8 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                     if (situ_beta_ > 0)
                         situ_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, situ_beta_, situ_lb_, st_, nullptr,
                                   &er);
+                    else if (situ_beta_ < 0)
+                        relu2_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, st_, &er);
                     else if (gelu_) geglu_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, st_, &er);
                     else swiglu_clamp_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, limit, st_, &er);
                     if (guard) guard_half_sums(hx_ + (size_t) r0 * ff, ff, n_ff_exp_, rows, hf_ + r0, st_);
@@ -22135,7 +22137,7 @@ void Engine::moe_rows_agg(Layer& L, int il, int n, int next_moe_il, int mid_toke
     const int gt = (int) L.gu_type, ut = (int) L.u_type, dt = (int) L.d_type;
     const bool guard = half_sum_guard_ && Mmq::half_sums(dt);
     const int64_t ff = n_ff_exp_, ff2 = 2 * ff;
-    const int64_t gu_rows = L.mixed() ? ff : ff2;
+    const int64_t gu_rows = (L.mixed() || situ_beta_ < 0.f) ? ff : ff2;
     const size_t gu2 = L.gu2(), step = L.gu_step;
     const ExpertScales es = expert_scales(L, nullptr);
     const bool need_ex = (es.gate != nullptr || es.up != nullptr);
@@ -22198,7 +22200,7 @@ void Engine::moe_rows_agg(Layer& L, int il, int n, int next_moe_il, int mid_toke
         const bool dq = use_dq && moe_dq_min_rows > 0 && !L.mixed() &&
                         (!moe_i8_try || *std::max_element(slice_len, slice_len + m_sub) >= moe_dq_min_rows);
         const bool mpp_tg_try =
-            !moe_i8_try && !dq && !L.mixed() && !need_ex && !gelu_ && situ_beta_ <= 0.f && !guard &&
+            !moe_i8_try && !dq && !L.mixed() && !need_ex && !gelu_ && situ_beta_ == 0.f && !guard &&
             (!sub_w_gu || sub_w_down) && m_sub > 0 && m_sub <= 65535 &&
             metal_detail::metal_moe_mpp_tg_subbatch_ready(gt, dt, n_embd_, n_ff_exp_);
         int mpp_n_tiles = 0;
@@ -22504,14 +22506,14 @@ void Engine::moe_rows_agg(Layer& L, int il, int n, int next_moe_il, int mid_toke
                 dp.stream = st_;
                 return metal_detail::metal_moe_i8_down(dp);
             };
-            const bool fused_swiglu_down_ok = moe_i8_try && !need_ex && !gelu_ && situ_beta_ <= 0;
+            const bool fused_swiglu_down_ok = moe_i8_try && !need_ex && !gelu_ && situ_beta_ == 0.f;
             if (!fused_swiglu_down_ok || !try_i8_down(true)) {
                 metal_detail::ScopedSuppressDenseI8 suppress_i8(
                     moe_i8_try && metal_detail::metal_moe_i8_mode() == metal_detail::MoeI8Mode::GuOnly);
                 ExpertScales er = es;
                 er.ids = need_ex ? d_sub_ex : nullptr;
                 bool act_half = false;
-                if (!guard) {
+                if (!guard && situ_beta_ >= 0.f) {
                     if (situ_beta_ > 0)
                         act_half = situ_half_rows(sub_gu, sub_mq2, n_ff_exp_, sub_rows, situ_beta_, situ_lb_, st_, &er);
                     else if (gelu_)
@@ -22522,6 +22524,8 @@ void Engine::moe_rows_agg(Layer& L, int il, int n, int next_moe_il, int mid_toke
                 if (!act_half) {
                     if (situ_beta_ > 0)
                         situ_rows(sub_gu, sub_hx, n_ff_exp_, sub_rows, situ_beta_, situ_lb_, st_, nullptr, &er);
+                    else if (situ_beta_ < 0)
+                        relu2_rows(sub_gu, sub_hx, n_ff_exp_, sub_rows, st_, &er);
                     else if (gelu_)
                         geglu_rows(sub_gu, sub_hx, n_ff_exp_, sub_rows, st_, &er);
                     else

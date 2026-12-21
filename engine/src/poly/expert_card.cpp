@@ -122,7 +122,7 @@ void ExpertCard::start(const Layer& L, int il, const float* x, int m, const Job*
     ck(cudaMemsetAsync(acc_, 0, (size_t) m * row * sizeof(float), st), "--expert-gpu input");
     kernels::native_quantize_q8_1(xf_, xq_, n_embd_, m, st);
     const int per = kernels::native_mmvq_slots_wide() ? kSlots : 8;
-    const int gu_rows = L.mixed() ? n_ff_ : 2 * n_ff_;
+    const int gu_rows = (L.mixed() || situ_beta < 0.f) ? n_ff_ : 2 * n_ff_;
     ScaledRows sum{};
     for (int i0 = 0, k; i0 < n; i0 += k) {
         k = std::min({per, n - i0, kSumRows - i0 % kSumRows});
