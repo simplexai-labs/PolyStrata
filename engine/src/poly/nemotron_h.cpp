@@ -809,6 +809,9 @@ void NemotronH::output_rows(int first, int rows, float* h) {
 
 void NemotronH::route(int il, const float* logits, int32_t, int* ids, float* w, float* probs) const {
     const std::vector<float>& bias = blocks_[(size_t) il].probs_b;
+    const Layer& L = layers_[(size_t) il];
+    const bool use_cb = opt_.cache_bias > 0.f && !all_cached() && !L.slot.empty();
+    const int from_rank = use_cb ? std::clamp(opt_.cache_bias_from_rank, 0, n_used_) : n_used_;
     float* pick = probs + n_expert_;
     for (int e = 0; e < n_expert_; ++e) {
         probs[e] = 1.f / (1.f + std::exp(-logits[e]));
@@ -816,6 +819,11 @@ void NemotronH::route(int il, const float* logits, int32_t, int* ids, float* w, 
     }
     float sum = 0.f;
     for (int k = 0; k < n_used_; ++k) {
+        if (use_cb && k == from_rank) {
+            const size_t nslot = std::min((size_t) n_expert_, L.slot.size());
+            for (size_t e = 0; e < nslot; ++e)
+                if (L.slot[e] && pick[e] > -INFINITY) pick[e] += opt_.cache_bias;
+        }
         int best = 0;
         for (int e = 1; e < n_expert_; ++e)
             if (pick[e] > pick[best]) best = e;
@@ -831,9 +839,37 @@ void NemotronH::route(int il, const float* logits, int32_t, int* ids, float* w, 
     }
 }
 
+void NemotronH::slots_moved() {
+    if (opt_.cache_bias <= 0.f) return;
+    const size_t ne = (size_t) n_expert_;
+    const size_t total = layers_.size() * ne;
+    if (total == 0) return;
+    std::vector<float> b(total, 0.f);
+    for (size_t il = 0; il < layers_.size(); ++il) {
+        const Layer& L = layers_[il];
+        if (!L.moe) continue;
+        const std::vector<float>& pb = blocks_[il].probs_b;
+        const size_t nslot = std::min(ne, L.slot.size());
+        for (size_t e = 0; e < ne; ++e) {
+            float v = e < pb.size() ? pb[e] : 0.f;
+            if (e < nslot && L.slot[e]) v += opt_.cache_bias;
+            b[il * ne + e] = v;
+        }
+    }
+    if (!cache_b_) cache_b_ = (float*) dmalloc(b.size() * sizeof(float), "nemotron_h cache bias");
+    h2d(cache_b_, b.data(), b.size() * sizeof(float));
+    sync_st("nemotron_h cache bias");
+}
+
 bool NemotronH::route_card(int il, int n, int32_t* ids, float* w) {
     const Block& B = blocks_[(size_t) il];
-    route_rows(rl_, n_expert_, n_used_, n, 1, 1.f, fp(B.probs_b_dev), nullptr, w_norm_, w_scale_, ids, w, st_);
+    const bool is_batched = il >= 0 && (size_t) il < layers_.size() && batched(layers_[(size_t) il], n);
+    if (opt_.cache_bias > 0.f && cache_b_ && !all_cached() && !is_batched && n < kStageRows) {
+        route_rows_card(n, 1, 1.f, cache_b_ + (size_t) il * n_expert_, nullptr, w_norm_, w_scale_, ids, w,
+                        opt_.cache_bias_from_rank);
+        return true;
+    }
+    route_rows_card(n, 1, 1.f, fp(B.probs_b_dev), nullptr, w_norm_, w_scale_, ids, w, 0);
     return true;
 }
 

@@ -39,6 +39,7 @@ public:
     void save_card_rows(int64_t first, int64_t n, uint8_t* dst) override;
     void load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) override;
     bool can_burst_window() const override { return !df2_ && Engine::can_burst_window(); }
+    bool card_cache_bias() const override { return true; }
     bool df2_needs_seed() const override;
     int draft_block_cap() const override { return df2_ ? std::min(opt_.window, df2_->block_size()) : opt_.window; }
     void set_prompt_end_hint(int64_t end_pos) override { prompt_end_hint_ = end_pos; }
@@ -79,6 +80,7 @@ protected:
     void output_rows(int first, int rows, float* h) override;
     void route(int il, const float* logits, int32_t token, int* ids, float* w, float* tmp) const override;
     bool route_card(int il, int n, int32_t* ids, float* w) override;
+    void slots_moved() override;
     void moe_shared(const Layer& L, int il, int n) override;
     int head_key(int il, int n) const override;
     bool batch_heads() const override { return true; }
@@ -134,6 +136,7 @@ private:
     size_t score_n_ = 0;
     float* q8w_ = nullptr;
     size_t work_halves_ = 0;
+    float* cache_b_ = nullptr;   ///< per (layer, expert): probs_b + (resident ? cache_bias : 0)
 
     // Optional external DFlash2 speculative block drafter (--draft-model / --dflash2)
     static constexpr int kDf2Ring = DFlash2Drafter::kRing;

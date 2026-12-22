@@ -5950,12 +5950,16 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     if (name != "gemma4" && (o.kv_format == KvFmt::kInt8 || o.kv_format == KvFmt::kInt8K))
         throw std::runtime_error("--kv int8 and --kv int8k are Gemma 4's; for a qwen35moe or kolibri1 model use "
                                  "--kv q8_0 (this is a '" + name + "' model)");
-    // route_cached(): the engine's is qwen35moe's/qwen4exp's router (softmax weights); Inkling 2 has its own
-    if (o.cache_bias > 0.f && !qwen35_moe && !qwen4 && !inkling)
-        throw std::runtime_error("--cache-bias is supported for qwen35moe, qwen4exp and Inkling 2 models; this is a '" +
+    const bool nemotron_h = name == "nemotron_h_moe";
+    // route_cached(): the engine's is qwen35moe's/qwen4exp's router (softmax weights); Inkling 2 & Nemotron-H have their own
+    if (o.cache_bias > 0.f && !qwen35_moe && !qwen4 && !inkling && !nemotron_h)
+        throw std::runtime_error("--cache-bias is supported for qwen35moe, qwen4exp, nemotron_h_moe and Inkling 2 models; this is a '" +
                                  name + "' model");
-    if ((o.cache_bias_from_rank > 0 || o.consensus_bias > 0.f) && !qwen35_moe && !qwen4)
-        throw std::runtime_error("--cache-bias-from-rank and --consensus-bias are supported for qwen35moe and qwen4exp "
+    if (o.cache_bias_from_rank > 0 && !qwen35_moe && !qwen4 && !nemotron_h)
+        throw std::runtime_error("--cache-bias-from-rank is supported for qwen35moe, qwen4exp and nemotron_h_moe "
+                                 "models; this is a '" + name + "' model");
+    if (o.consensus_bias > 0.f && !qwen35_moe && !qwen4)
+        throw std::runtime_error("--consensus-bias is supported for qwen35moe and qwen4exp "
                                  "models; this is a '" + name + "' model");
     const bool gemma4 = name == "gemma4";
     if ((!o.attn_requant.empty() || o.loop_bf16) && !inkling)
