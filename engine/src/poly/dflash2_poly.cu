@@ -4881,8 +4881,8 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
               std::to_string(opts.target_n_vocab);
         return false;
     }
-    if (C.hidden_size <= 0 || C.hidden_size % 512 != 0 || C.hidden_size > 3072 ||
-        C.intermediate_size <= 0 || C.intermediate_size % 512 != 0 ||
+    if (C.hidden_size <= 0 || C.hidden_size % 64 != 0 || C.hidden_size > 3072 ||
+        C.intermediate_size <= 0 || C.intermediate_size % 64 != 0 ||
         C.num_layers < 1 || C.num_layers > 8 || C.head_dim != kHd ||
         C.num_kv_heads < 1 || C.num_kv_heads > 16 || C.num_heads < C.num_kv_heads ||
         C.num_heads % C.num_kv_heads != 0 || (C.num_heads % 4) != 0 ||
@@ -4913,6 +4913,11 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
             else if (std::strcmp(e, "q4_0") == 0 || std::strcmp(e, "Q4_0") == 0 || std::strcmp(e, "q4") == 0)
                 wq = WeightQuant::kQ4_0;
         }
+    }
+    // Tiled Q8_0 / Q4_0 GEMM kernels require 512-element super-tiles; fall back to native BF16 TC
+    // (which only requires n_in % 64 == 0) for non-512-aligned hidden/intermediate sizes (e.g. 2688).
+    if ((C.hidden_size % 512 != 0 || C.intermediate_size % 512 != 0) && wq != WeightQuant::kBF16) {
+        wq = WeightQuant::kBF16;
     }
     impl_->wquant = wq;
 #if !defined(__HIPCC__) && !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_USE_HIP)

@@ -7,7 +7,11 @@
 //   - MoE layers (n_ff > 0): sigmoid router + bias, top-k routed ReLU^2 experts (no gate proj) + 1 ReLU^2 shared expert.
 #pragma once
 
+#include "dflash2_poly.hpp"
 #include "engine.hpp"
+
+#include <memory>
+#include <vector>
 
 namespace strata::poly {
 
@@ -28,14 +32,41 @@ void relu2_vec(const float* in, float* out, int n, void* stream);
 
 class NemotronH final : public Engine {
 public:
+    ~NemotronH() override;
+    DFlash2Drafter* dflash2_drafter() noexcept { return df2_.get(); }
+    const DFlash2Drafter* dflash2_drafter() const noexcept { return df2_.get(); }
     size_t card_row_bytes() const override;
     void save_card_rows(int64_t first, int64_t n, uint8_t* dst) override;
     void load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) override;
+    bool can_burst_window() const override { return !df2_ && Engine::can_burst_window(); }
+    bool df2_needs_seed() const override;
+    int draft_block_cap() const override { return df2_ ? std::min(opt_.window, df2_->block_size()) : opt_.window; }
+    void set_prompt_end_hint(int64_t end_pos) override { prompt_end_hint_ = end_pos; }
 
 protected:
     void load_geometry() override;
     void load_layer(int il) override;
+    void load_block_drafter() override;
+    bool own_blocks() const override { return df2_ != nullptr; }
     void begin_pass() override;
+    void reset_call() override { df2_row_off_ = 0; }
+    void shift_rows(int64_t by) override;
+    void begin_step(const int32_t* tokens, int n) override;
+    bool prepare_step_host_only(const int32_t* tokens, int n, const void** h_extra, void** d_extra,
+                                int* extra_words) override;
+    void read_begins(const int32_t* tokens, int n) override;
+    void on_read_done(int64_t pos0, int n) override;
+    void on_end_read() override;
+    void on_keep_replay(bool active) override;
+    void on_keep(int64_t pos0, int n) override;
+    void on_eval_abort() override;
+    void on_before_step(const int* seqs, int n) override;
+    void on_burst_rollback() override;
+    void on_reset() override;
+    void on_copy_seq(int from, int to) override;
+    void load_extra(const uint8_t* src, int64_t pos) override;
+    bool can_record(int n) const override;
+    void guess_block(int32_t token) override;
     size_t recurrent_floats() const override;
     bool snaps_spread() const override { return true; }
     void save_layer(int il, int64_t pos, uint8_t* dst) override;
@@ -78,6 +109,12 @@ private:
     void attn(Block& B, int64_t pos, int n);
     void attn_rows(Block& B, int n);
     bool q8() const { return opt_.kv_format == KvFmt::kQ8_0; }
+    void record_df2_tap(int slot, int n);
+    void flush_df2_pending();
+    void flush_df2_ring();
+    void upload_df2_ring(int64_t pos0, int64_t n);
+    void ensure_df2_owner_for_pos(int64_t pos0);
+    void invalidate_df2(bool reset_to_zero);
 
     std::vector<Block> blocks_;
     std::vector<Kind> kinds_;
@@ -97,6 +134,26 @@ private:
     size_t score_n_ = 0;
     float* q8w_ = nullptr;
     size_t work_halves_ = 0;
+
+    // Optional external DFlash2 speculative block drafter (--draft-model / --dflash2)
+    static constexpr int kDf2Ring = DFlash2Drafter::kRing;
+    static constexpr int kDf2StageRows = 128;
+    std::unique_ptr<DFlash2Drafter> df2_;
+    std::vector<int> df2_tap_slot_;
+    float* h_df2_ring_ = nullptr;
+    float* d_df2_stage_ = nullptr;
+    void* ev_df2_tap_ = nullptr;
+    int64_t df2_pending_pos0_ = 0;
+    int df2_pending_n_ = 0;
+    int df2_row_off_ = 0;
+    bool df2_in_replay_ = false;
+    bool df2_ring_dirty_ = false;
+    int64_t prompt_end_hint_ = -1;
+    int64_t df2_ring_start_ = -1;
+    int64_t df2_ring_end_ = 0;
+    int df2_owner_seq_ = -1;
+    int64_t df2_synced_pos_ = -1;
+    int64_t df2_warm_tokens_ = 0;
 };
 
 }  // namespace strata::poly

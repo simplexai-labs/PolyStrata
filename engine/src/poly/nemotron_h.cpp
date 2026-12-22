@@ -2,6 +2,7 @@
 // Reference math: llama.cpp src/models/nemotron-h.cpp & src/models/mamba-base.cpp.
 #include "nemotron_h.hpp"
 
+#include "gguf_types.hpp"
 #include "runtime.hpp"
 #include "strata/poly/kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
@@ -21,9 +23,427 @@ constexpr size_t kQ8WorkRows = 2048;
 
 }  // namespace
 
+NemotronH::~NemotronH() {
+    if (df2_ && df2_->rounds > 0) {
+        if (df2_->ms_gpu > 0.0) {
+            std::fprintf(stderr,
+                         "strata-poly: nemotron_h dflash2: %lld rounds, %.2f ms/round wall (%.2f ms GPU), "
+                         "%.1f ms total ctx\n",
+                         (long long) df2_->rounds, df2_->ms_draft / (double) df2_->rounds,
+                         df2_->ms_gpu / (double) df2_->rounds, df2_->ms_ctx);
+        } else {
+            std::fprintf(stderr, "strata-poly: nemotron_h dflash2: %lld rounds, %.2f ms/round, %.1f ms total ctx\n",
+                         (long long) df2_->rounds, df2_->ms_draft / (double) df2_->rounds, df2_->ms_ctx);
+        }
+    }
+    if (ev_df2_tap_) {
+        cudaEventDestroy((cudaEvent_t) ev_df2_tap_);
+        ev_df2_tap_ = nullptr;
+    }
+    df2_.reset();
+}
+
 void NemotronH::begin_pass() {
     blocks_.assign(layers_.size(), Block{});
     n_mamba_ = n_attn_ = 0;
+}
+
+void NemotronH::shift_rows(int64_t by) {
+    Engine::shift_rows(by);
+    df2_row_off_ += (int) by;
+}
+
+void NemotronH::load_block_drafter() {
+    if (opt_.draft_model.empty() || !opt_.draft || opt_.window <= 1 || dg_) return;
+    if (split_ || next_) {
+        std::fprintf(stderr, "strata-poly: nemotron_h DFlash2 drafter disabled (--layer-split is active)\n");
+        return;
+    }
+    ck(cudaStreamSynchronize(cs(st_)), "nemotron_h dflash2 load sync");
+
+    DFlash2Drafter::LoadOptions opts;
+    opts.target_n_layer = n_layer_;
+    opts.target_n_embd = n_embd_;
+    opts.target_n_vocab = n_vocab_;
+    opts.ring_window_fallback = true;
+    opts.quant = DFlash2Drafter::WeightQuant::kAuto;
+
+    const char* quant_env = std::getenv("STRATA_POLY_DF2_QUANT");
+    const bool has_quant_env = quant_env && *quant_env;
+    const char* cb_env = std::getenv("STRATA_POLY_DF2_CB_Q4");
+    const bool has_cb_env = cb_env && *cb_env;
+    bool tight_gpu = false;
+    {
+        cudaDeviceProp prop{};
+        if (cudaGetDeviceProperties(&prop, device_) == cudaSuccess) {
+            tight_gpu = prop.totalGlobalMem > 0 && prop.totalGlobalMem <= (size_t(12) << 30);
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
+    if (tight_gpu) {
+        if (!has_quant_env) opts.quant = DFlash2Drafter::WeightQuant::kQ4_0;
+        if (!has_cb_env) opts.codebook_q4 = true;
+    }
+    if (has_cb_env) opts.codebook_q4 = (cb_env[0] == '1');
+
+    auto d = std::make_unique<DFlash2Drafter>();
+    std::string err;
+    if (!d->load(opt_.draft_model, device_, err, opts)) {
+        throw std::runtime_error("failed to load DFlash2 drafter (" + opt_.draft_model + "): " + err);
+    }
+
+    const uint8_t* te = tok_embd_;
+    const uint32_t tt = tok_type_;
+    const size_t trow = tok_row_;
+    const int ne = n_embd_;
+    const int nv = n_vocab_;
+    if (!d->bind_host_embed(
+            [te, tt, trow, ne, nv](int32_t tok, float* out) {
+                if (tok < 0 || tok >= nv) {
+                    std::memset(out, 0, (size_t) ne * sizeof(float));
+                    return;
+                }
+                const uint8_t* src = te + (size_t) tok * trow;
+                if (tt == kTypeF32) std::memcpy(out, src, (size_t) ne * sizeof(float));
+                else type_to_floats(tt, src, out, ne);
+            },
+            err)) {
+        throw std::runtime_error("failed to bind DFlash2 embeddings: " + err);
+    }
+
+    int64_t bind_rows = n_vocab_;
+    if (const char* dv = std::getenv("STRATA_POLY_DF2_VOCAB"); dv && *dv) {
+        const int v = std::atoi(dv);
+        if (v > 0 && v < n_vocab_) bind_rows = v;
+    } else if (opt_.draft_vocab > 0 && opt_.draft_vocab < n_vocab_) {
+        bind_rows = opt_.draft_vocab;
+    }
+    const std::vector<int32_t> no_vocab;
+    if (!d->bind_head(output_.p, output_.type, bind_rows, no_vocab, err, output_.scale)) {
+        throw std::runtime_error("failed to bind DFlash2 LM head: " + err);
+    }
+
+    opt_.window = std::min(opt_.window, d->block_size());
+    const int max_d = std::max(1, std::min(d->block_size() - 1, opt_.window - 1));
+    d->set_max_drafts(max_d);
+    if (!d->prepare(d->landing(), err)) {
+        throw std::runtime_error("failed to prepare DFlash2 graphs: " + err);
+    }
+
+    df2_tap_slot_.assign((size_t) n_layer_, -1);
+    const auto& taps = d->tap_layers();
+    // SpecForge / DFlash2 target_layer_ids index into HF output_hidden_states (1-indexed:
+    // hidden_states[k] is the residual output of 0-indexed layer k-1; e.g. 20,27,34,43 -> after attn blocks 19,26,33,42).
+    for (int s = 0; s < (int) taps.size(); ++s) {
+        const int il = taps[(size_t) s] - 1;
+        if (il >= 0 && il < n_layer_) df2_tap_slot_[(size_t) il] = s;
+    }
+
+    const size_t tap_floats = (size_t) d->n_taps() * (size_t) n_embd_;
+    h_df2_ring_ = (float*) hmalloc((size_t) kDf2Ring * tap_floats * sizeof(float), "nemotron_h DFlash2 prompt tap ring");
+    d_df2_stage_ = (float*) dmalloc((size_t) kDf2StageRows * tap_floats * sizeof(float), "nemotron_h DFlash2 prompt tap stage");
+    cudaEvent_t ev = nullptr;
+    ck(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming), "nemotron_h ev_df2_tap");
+    ev_df2_tap_ = ev;
+    df2_pending_pos0_ = 0;
+    df2_pending_n_ = 0;
+    df2_row_off_ = 0;
+    df2_in_replay_ = false;
+    df2_ring_dirty_ = false;
+    prompt_end_hint_ = -1;
+    df2_ring_start_ = -1;
+    df2_ring_end_ = 0;
+    df2_owner_seq_ = -1;
+    df2_synced_pos_ = -1;
+    df2_warm_tokens_ = 0;
+
+    std::fprintf(stderr,
+                 "strata-poly: nemotron_h DFlash2 drafter loaded (%s%s, %d layers, block=%d, taps=%d, "
+                 "head_vocab=%lld/%d, causal=%d, swa=%d/%d, %.1f MiB VRAM, capture=%.1f ms)\n",
+                 d->weight_quant_name(), d->codebook_q4() ? "+cb_q4" : "", d->config().num_layers, d->block_size(),
+                 d->n_taps(), (long long) bind_rows, n_vocab_, d->is_causal() ? 1 : 0,
+                 d->config().use_sliding_window ? 1 : 0, d->config().sliding_window,
+                 (double) d->vram_bytes() / 1048576.0, d->ms_capture);
+    df2_ = std::move(d);
+}
+
+bool NemotronH::can_record(int n) const {
+    if (df2_ && (in_read_ || df2_in_replay_ || n > DFlash2Drafter::kLandingRows)) return false;
+    return Engine::can_record(n);
+}
+
+void NemotronH::begin_step(const int32_t*, int) {
+    df2_row_off_ = 0;
+    if (!df2_) return;
+    if (df2_pending_n_ > 0 && !df2_in_replay_) {
+        if (df2_owner_seq_ == bound_) flush_df2_pending();
+        else invalidate_df2(/*reset_to_zero=*/false);
+    }
+    if (!in_read_ && df2_ring_dirty_) flush_df2_ring();
+}
+
+bool NemotronH::prepare_step_host_only(const int32_t* tokens, int n, const void** h_extra, void** d_extra,
+                                       int* extra_words) {
+    if (h_extra) *h_extra = nullptr;
+    if (d_extra) *d_extra = nullptr;
+    if (extra_words) *extra_words = 0;
+    begin_step(tokens, n);
+    return true;
+}
+
+void NemotronH::read_begins(const int32_t*, int) {
+    if (!df2_) return;
+    if (df2_pending_n_ > 0) {
+        if (df2_owner_seq_ == bound_) flush_df2_pending();
+        else invalidate_df2(/*reset_to_zero=*/false);
+    }
+    if (df2_ring_dirty_ && df2_owner_seq_ != bound_) {
+        invalidate_df2(/*reset_to_zero=*/false);
+    }
+}
+
+void NemotronH::invalidate_df2(bool reset_to_zero) {
+    if (!df2_) return;
+    std::string err;
+    (void) df2_->early_commit_sync(err);
+    (void) df2_->context_wait(err);
+    df2_->reset();
+    df2_pending_pos0_ = 0;
+    df2_pending_n_ = 0;
+    df2_ring_dirty_ = false;
+    df2_ring_start_ = -1;
+    df2_ring_end_ = 0;
+    prompt_end_hint_ = -1;
+    df2_warm_tokens_ = 0;
+    if (reset_to_zero) {
+        df2_owner_seq_ = bound_;
+        df2_synced_pos_ = 0;
+    } else {
+        df2_owner_seq_ = -1;
+        df2_synced_pos_ = -1;
+    }
+}
+
+void NemotronH::ensure_df2_owner_for_pos(int64_t pos0) {
+    if (!df2_) return;
+    if (df2_owner_seq_ == bound_ && df2_synced_pos_ == pos0) return;
+    std::string err;
+    (void) df2_->early_commit_sync(err);
+    (void) df2_->context_wait(err);
+    df2_pending_n_ = 0;
+    df2_->reset();
+    df2_owner_seq_ = bound_;
+    df2_synced_pos_ = pos0;
+    df2_warm_tokens_ = 0;
+}
+
+bool NemotronH::df2_needs_seed() const {
+    if (!df2_) return false;
+    return df2_owner_seq_ != bound_ || df2_synced_pos_ != pos_ || df2_warm_tokens_ <= 0;
+}
+
+void NemotronH::record_df2_tap(int slot, int n) {
+    const int nt = df2_->n_taps();
+    if (!in_read_ && !df2_in_replay_ && df2_row_off_ + n <= DFlash2Drafter::kLandingRows) {
+        float* dst = df2_->landing() + ((size_t) df2_row_off_ * (size_t) nt + (size_t) slot) * (size_t) n_embd_;
+        DFlash2Drafter::tap_copy_rows(r_, n_embd_, dst, (int64_t) nt * n_embd_, n_embd_, n, st_);
+        return;
+    }
+    if (recording_ || df2_in_replay_) return;
+
+    const int64_t keep = df2_->config().use_sliding_window
+                             ? std::min<int64_t>(df2_->config().sliding_window, kDf2Ring)
+                             : kDf2Ring;
+    const bool skip_early =
+        in_read_ && df2_->config().use_sliding_window && prompt_end_hint_ > 0 && (pos_ + n) <= (prompt_end_hint_ - keep);
+    if (skip_early) return;
+
+    const int64_t p0 = pos_;
+    int off = 0;
+    if (in_read_ && df2_->config().use_sliding_window && prompt_end_hint_ > 0) {
+        const int64_t need_from = prompt_end_hint_ - keep;
+        if (need_from > p0) off = (int) std::min<int64_t>(n, need_from - p0);
+    }
+    const int64_t p_start = p0 + off;
+    const size_t dpitch = (size_t) nt * (size_t) n_embd_ * sizeof(float);
+    const size_t spitch = (size_t) n_embd_ * sizeof(float);
+    while (off < n) {
+        const int rslot = (int) ((p0 + off) % kDf2Ring);
+        const int m = std::min(n - off, kDf2Ring - rslot);
+        float* dst = h_df2_ring_ + ((size_t) rslot * (size_t) nt + (size_t) slot) * (size_t) n_embd_;
+        const float* src = r_ + (size_t) off * (size_t) n_embd_;
+        ck(cudaMemcpy2DAsync(dst, dpitch, src, spitch, spitch, (size_t) m, cudaMemcpyDeviceToHost, cs(st_)),
+           "nemotron_h df2 tap d2h");
+        off += m;
+    }
+    if (p_start < p0 + n) {
+        df2_ring_dirty_ = true;
+        if (df2_ring_start_ < 0 || p_start < df2_ring_start_) df2_ring_start_ = p_start;
+        if (p0 + n > df2_ring_end_) df2_ring_end_ = p0 + n;
+    }
+}
+
+void NemotronH::flush_df2_pending() {
+    if (!df2_ || df2_pending_n_ <= 0) return;
+    ck(cudaStreamWaitEvent(cs(df2_->stream()), (cudaEvent_t) ev_df2_tap_, 0), "nemotron_h df2 wait tap");
+    std::string err;
+    if (!df2_->context(df2_->landing(), df2_pending_n_, df2_pending_pos0_, err)) {
+        throw std::runtime_error("nemotron_h DFlash2 context flush failed: " + err);
+    }
+    df2_pending_n_ = 0;
+}
+
+void NemotronH::flush_df2_ring() {
+    if (!df2_ || !df2_ring_dirty_) return;
+    if (df2_owner_seq_ == bound_) {
+        if (df2_ring_start_ >= 0 && df2_ring_end_ > df2_ring_start_) {
+            upload_df2_ring(df2_ring_start_, df2_ring_end_ - df2_ring_start_);
+        } else {
+            df2_ring_dirty_ = false;
+            df2_ring_start_ = -1;
+            df2_ring_end_ = 0;
+        }
+    } else {
+        invalidate_df2(/*reset_to_zero=*/false);
+    }
+}
+
+void NemotronH::upload_df2_ring(int64_t pos0, int64_t n) {
+    if (!df2_ || n <= 0) return;
+    const size_t tap_floats = (size_t) df2_->n_taps() * (size_t) n_embd_;
+    const int64_t keep = df2_->config().use_sliding_window ? df2_->config().sliding_window : kDf2Ring;
+    const int64_t end = pos0 + n;
+    int64_t cur = std::max(pos0, end - keep);
+    std::string err;
+    ck(cudaStreamSynchronize(cs(st_)), "nemotron_h df2 ring sync");
+    while (cur < end) {
+        const int rslot = (int) (cur % kDf2Ring);
+        const int m = (int) std::min<int64_t>({(int64_t) kDf2StageRows, end - cur, (int64_t) (kDf2Ring - rslot)});
+        ck(cudaMemcpy(d_df2_stage_, h_df2_ring_ + (size_t) rslot * tap_floats,
+                      (size_t) m * tap_floats * sizeof(float), cudaMemcpyHostToDevice),
+           "nemotron_h df2 stage h2d");
+        if (!df2_->context(d_df2_stage_, m, cur, err)) {
+            throw std::runtime_error("nemotron_h DFlash2 prefill context failed: " + err);
+        }
+        cur += m;
+    }
+    df2_ring_dirty_ = false;
+    df2_ring_start_ = -1;
+    df2_ring_end_ = 0;
+}
+
+void NemotronH::on_read_done(int64_t pos0, int n) {
+    if (!df2_ || n <= 0) return;
+    ensure_df2_owner_for_pos(pos0);
+    flush_df2_pending();
+    const bool defer_df2 = df2_->config().use_sliding_window && prompt_end_hint_ > 0 && (pos0 + n) < prompt_end_hint_;
+    if (!defer_df2 && df2_ring_dirty_) {
+        const int64_t p0 = df2_ring_start_ >= 0 ? df2_ring_start_ : pos0;
+        const int64_t pe = df2_ring_end_ > p0 ? df2_ring_end_ : (pos0 + n);
+        upload_df2_ring(p0, pe - p0);
+    }
+    df2_synced_pos_ = pos0 + n;
+    df2_warm_tokens_ += n;
+}
+
+void NemotronH::on_end_read() {
+    prompt_end_hint_ = -1;
+    if (df2_ && df2_ring_dirty_) {
+        if (df2_pending_n_ > 0) {
+            if (df2_owner_seq_ == bound_) flush_df2_pending();
+            else invalidate_df2(/*reset_to_zero=*/false);
+        }
+        flush_df2_ring();
+    }
+}
+
+void NemotronH::on_keep_replay(bool active) { df2_in_replay_ = active; }
+
+void NemotronH::on_keep(int64_t pos0, int n) {
+    if (!df2_ || n <= 0) return;
+    ensure_df2_owner_for_pos(pos0);
+    ck(cudaEventRecord((cudaEvent_t) ev_df2_tap_, cs(st_)), "nemotron_h ev_df2_tap");
+    df2_pending_pos0_ = pos0;
+    df2_pending_n_ = n;
+    df2_synced_pos_ = pos0 + n;
+    df2_warm_tokens_ += n;
+}
+
+void NemotronH::on_eval_abort() { invalidate_df2(/*reset_to_zero=*/false); }
+
+void NemotronH::on_before_step(const int* seqs, int n) {
+    if (!df2_) return;
+    for (int i = 0; i < n; ++i) {
+        if (seqs[i] == df2_owner_seq_) {
+            invalidate_df2(/*reset_to_zero=*/false);
+            return;
+        }
+    }
+}
+
+void NemotronH::on_burst_rollback() {
+    df2_ring_dirty_ = false;
+    df2_ring_start_ = -1;
+    df2_ring_end_ = 0;
+}
+
+void NemotronH::on_reset() {
+    if (df2_ && (df2_owner_seq_ == bound_ || df2_owner_seq_ < 0)) {
+        invalidate_df2(/*reset_to_zero=*/true);
+    }
+}
+
+void NemotronH::on_copy_seq(int from, int to) {
+    if (from == to) return;
+    if (df2_ && (df2_owner_seq_ == to || df2_owner_seq_ == from)) {
+        invalidate_df2(/*reset_to_zero=*/false);
+    }
+}
+
+void NemotronH::load_extra(const uint8_t*, int64_t) { invalidate_df2(/*reset_to_zero=*/false); }
+
+void NemotronH::guess_block(int32_t token) {
+    block_n_ = 0;
+    if (!df2_) return;
+    ensure_df2_owner_for_pos(pos_);
+    if (df2_ring_dirty_) flush_df2_ring();
+    const int room = (int) std::min<int64_t>(opt_.window - 1, opt_.max_context - pos_ - 1);
+    const int nd = std::min(room, df2_->block_size() - 1);
+    if (nd < 1) return;
+    if (nd != df2_->max_drafts()) df2_->set_max_drafts(nd);
+
+    int n_new = 0;
+    int64_t pos0 = pos_;
+    const float* taps = nullptr;
+    if (df2_pending_n_ > 0) {
+        if (df2_pending_pos0_ + df2_pending_n_ == pos_) {
+            ck(cudaStreamWaitEvent(cs(df2_->stream()), (cudaEvent_t) ev_df2_tap_, 0), "nemotron_h df2 wait tap");
+            if (df2_pending_n_ <= DFlash2Drafter::kMaxRows) {
+                n_new = df2_pending_n_;
+                pos0 = df2_pending_pos0_;
+                taps = df2_->landing();
+            } else {
+                std::string cerr;
+                if (!df2_->context_async(df2_->landing(), df2_pending_n_, df2_pending_pos0_, cerr)) {
+                    throw std::runtime_error("nemotron_h DFlash2 landing context failed: " + cerr);
+                }
+            }
+        }
+        df2_pending_n_ = 0;
+    }
+
+    int32_t toks[DFlash2Drafter::kMaxDrafts] = {};
+    float probs[DFlash2Drafter::kMaxDrafts] = {};
+    std::string err;
+    if (!df2_->draft(taps, n_new, pos0, token, toks, probs, err)) {
+        throw std::runtime_error("nemotron_h DFlash2 draft failed: " + err);
+    }
+    for (int i = 0; i < nd; ++i) {
+        h_block_[i].token = toks[i];
+        h_block_[i].prob = probs[i];
+    }
+    block_n_ = nd;
 }
 
 void NemotronH::load_geometry() {
@@ -359,16 +779,28 @@ void NemotronH::layer_head(Layer& L, int il, int n) {
     if (B.kind == Kind::kMamba2) {
         mamba2(B, n);
         axpy(ao_, 1.f, r_, n * n_embd_, true, st_);
+        if (df2_ && !rows_of_ && !in_step_ && il < (int) df2_tap_slot_.size()) {
+            const int slot = df2_tap_slot_[(size_t) il];
+            if (slot >= 0) record_df2_tap(slot, n);
+        }
     } else if (B.kind == Kind::kAttn) {
         attn(B, pos_, n);
         axpy(ao_, 1.f, r_, n * n_embd_, true, st_);
+        if (df2_ && !rows_of_ && !in_step_ && il < (int) df2_tap_slot_.size()) {
+            const int slot = df2_tap_slot_[(size_t) il];
+            if (slot >= 0) record_df2_tap(slot, n);
+        }
     } else {
         if (!batched(L, n)) moe_router(L, n);
     }
 }
 
-void NemotronH::layer_tail(Layer&, int, int n) {
+void NemotronH::layer_tail(Layer&, int il, int n) {
     axpy(fo_, 1.f, r_, n * n_embd_, true, st_);
+    if (df2_ && !rows_of_ && !in_step_ && il < (int) df2_tap_slot_.size()) {
+        const int slot = df2_tap_slot_[(size_t) il];
+        if (slot >= 0) record_df2_tap(slot, n);
+    }
 }
 
 void NemotronH::output_rows(int first, int rows, float* h) {
