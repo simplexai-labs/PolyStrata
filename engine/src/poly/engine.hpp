@@ -3301,4 +3301,7 @@ inline void Engine::check_tu_abi(const char* tu_name) const {
         this, layout, tu_name);
 }
 
+/// ReLU^2 on the first n values (up) of each 2*n-wide row; out has n values a row (Nemotron-H MoE, no gate proj).
+void relu2_rows(const float* gate_up, float* out, int n, int rows, void* stream, const ExpertScales* scales = nullptr);
+
 }  // namespace strata::poly

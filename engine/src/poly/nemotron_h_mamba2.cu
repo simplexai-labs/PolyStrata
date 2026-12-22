@@ -1,5 +1,6 @@
 // src/poly/nemotron_h_mamba2.cu - CUDA kernels for NVIDIA Nemotron-H Mamba-2 SSM and ReLU^2 activation.
 #include "nemotron_h.hpp"
+#include "strata/poly/kernels.hpp"
 
 #include <cuda_runtime.h>
 #include <cmath>
@@ -179,7 +180,26 @@ __global__ void relu2_vec_kernel(const float* __restrict__ in, float* __restrict
     }
 }
 
+__global__ void relu2_rows_kernel(const float* __restrict__ gate_up, float* __restrict__ out,
+                                  int n, int rows, ExpertScales scales) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const int r = blockIdx.y;
+    const float sc = scales.up ? scales.up[scales.ids ? scales.ids[r] : scales.e[r]] : 1.0f;
+    const float v = gate_up[(size_t) r * (size_t) (2 * n) + i] * sc;
+    const float pos = v > 0.0f ? v : 0.0f;
+    out[(size_t) r * (size_t) n + i] = pos * pos;
+}
+
 }  // namespace
+
+void relu2_rows(const float* gate_up, float* out, int n, int rows, void* stream, const ExpertScales* scales) {
+    if (n <= 0 || rows <= 0) return;
+    const ExpertScales s = scales ? *scales : ExpertScales{};
+    const int threads = 256;
+    relu2_rows_kernel<<<dim3((unsigned) ((n + threads - 1) / threads), (unsigned) rows), threads, 0, cs(stream)>>>(
+        gate_up, out, n, rows, s);
+}
 
 void mamba2_conv_silu(const float* zxBCdt, int d_in_proj, int d_inner, int d_xbc, int d_conv,
                       float* conv_state, const float* conv_w, const float* conv_b,

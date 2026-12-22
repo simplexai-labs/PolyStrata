@@ -5575,9 +5575,14 @@ void Engine::load_shape() {
     block_layer_ = draft_;
     n_embd_ = shape_i("embedding_length");
     // a file without the key has as many tokens as its token table
+    const auto eff_dims = [](const std::vector<uint64_t>& s) {
+        size_t n = s.size();
+        while (n > 1 && s[n - 1] == 1) --n;
+        return n;
+    };
     const MetaValue* vocab = meta_in(*gg_, "vocab_size");
     const TensorInfo* te = gg_->find("token_embd.weight");
-    n_vocab_ = vocab ? (int) vocab->u : te && te->shape.size() == 2 ? (int) te->shape[1] : 0;
+    n_vocab_ = vocab ? (int) vocab->u : te && eff_dims(te->shape) == 2 ? (int) te->shape[1] : 0;
     rms_eps_ = shape_f("attention.layer_norm_rms_epsilon");
     const MetaValue* arch = gg_->get("general.architecture");
     const bool dense_qwen35 = arch && arch->s == "qwen35";
@@ -12135,7 +12140,12 @@ void Engine::load(const Options& o) {
 
     // the token table stays in the file, a row a token, and embed() reads a row in whatever type it has
     const TensorInfo* te = gg_->find("token_embd.weight");
-    if (!te || te->shape.size() != 2 || (int64_t) te->shape[0] != n_embd_ || (int64_t) te->shape[1] != n_vocab_ ||
+    const auto eff_dims = [](const std::vector<uint64_t>& s) {
+        size_t n = s.size();
+        while (n > 1 && s[n - 1] == 1) --n;
+        return n;
+    };
+    if (!te || eff_dims(te->shape) != 2 || (int64_t) te->shape[0] != n_embd_ || (int64_t) te->shape[1] != n_vocab_ ||
         type_block_values(te->type) <= 0 || n_embd_ % type_block_values(te->type) != 0 ||
         (te->type != kTypeF32 && !type_converts(te->type)))
         throw std::runtime_error("token_embd.weight must be [" + std::to_string(n_embd_) + ", " +
