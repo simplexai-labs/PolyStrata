@@ -37,12 +37,13 @@ def next_shm_name(prefix: str = "sv") -> str:
     rand_x = secrets.token_hex(8)
     if os.name == "nt":
         return f"Local\\{prefix}_{pid_x}_{seq_x}_{rand_x}"
-    name = f"/{prefix}_{pid_x}_{seq_x}_{rand_x}"
-    if len(name) > 30:
-        # Keep strictly under macOS PSHMNAMLEN (31 bytes including null terminator)
-        # while retaining hex PID prefix for orphan sweep and random entropy suffix.
-        name = f"/{prefix}_{pid_x[-4:]}_{seq_x}_{rand_x}"
-    return name[:30]
+    # Keep the full hex PID (so the orphan sweep never mistakes a live 6-hex PID for another
+    # process) and trim only the random suffix to stay within macOS PSHMNAMLEN (<= 30 chars).
+    base = f"/{prefix}_{pid_x}_{seq_x}_"
+    if len(base) + 4 > 30:
+        base = f"/{prefix}_{pid_x}_"
+    room = max(0, 30 - len(base))
+    return base + rand_x[:room]
 
 
 if os.name == "nt":
@@ -110,7 +111,31 @@ def _cleanup_all_posix_shm() -> None:
 atexit.register(_cleanup_all_posix_shm)
 
 
-def _sweep_orphan_linux_shm() -> None:
+def _live_proc_pid_hexes() -> set[str] | None:
+    """Hex PIDs currently present in /proc, or None when /proc cannot be read."""
+    proc = Path("/proc")
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return None
+    live: set[str] = set()
+    for p in entries:
+        name = p.name
+        if name.isdigit():
+            try:
+                live.add(f"{int(name):x}")
+            except ValueError:
+                pass
+    return live
+
+
+def sweep_orphan_linux_shm() -> None:
+    """Remove /dev/shm vision segments whose owner process is gone.
+
+    Never run this at import time: importing the server (or ``--help``) must not touch /dev/shm.
+    Old versions truncated 6-hex PIDs to their last 4 hex digits, so a legacy segment whose
+    PID suffix matches the tail of any live process is kept as well.
+    """
     if not sys.platform.startswith("linux"):
         return
     shm_dir = Path("/dev/shm")
@@ -120,12 +145,13 @@ def _sweep_orphan_linux_shm() -> None:
         entries = list(shm_dir.iterdir())
     except OSError:
         return
+    live_hexes = _live_proc_pid_hexes()
     for p in entries:
         fn = p.name
         if not (fn.startswith("sv_") or fn.startswith("sv_in_")):
             continue
         parts = fn.split("_")
-        # sv_<pid_hex>_<seq_hex> or sv_in_<pid_hex>_<seq_hex>
+        # sv_<pid_hex>_<seq_hex>... or sv_in_<pid_hex>_<seq_hex>...
         pid_part = parts[2] if fn.startswith("sv_in_") and len(parts) >= 4 else (parts[1] if len(parts) >= 3 else "")
         if not pid_part:
             continue
@@ -137,18 +163,27 @@ def _sweep_orphan_linux_shm() -> None:
             continue
         try:
             os.kill(pid, 0)
+            continue
         except ProcessLookupError:
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
-        except PermissionError:
             pass
+        except PermissionError:
+            continue
+        except OSError:
+            continue
+        if live_hexes is None:
+            # Cannot check for a live longer PID that used to be truncated to this suffix.
+            if len(pid_part) <= 4:
+                continue
+        elif any(h.endswith(pid_part) for h in live_hexes):
+            continue
+        try:
+            p.unlink(missing_ok=True)
         except OSError:
             pass
 
 
-_sweep_orphan_linux_shm()
+# Backwards-compatible private alias for callers/tests written against the old name.
+_sweep_orphan_linux_shm = sweep_orphan_linux_shm
 
 
 def shm_available() -> bool:
@@ -341,6 +376,35 @@ class VisionShmEntry:
                 return mm[:want]
             finally:
                 mm.close()
+
+    def is_alive(self) -> bool:
+        """True while the underlying shared-memory segment can still be opened."""
+        with self._lock:
+            if self._closed or self.evicted:
+                return False
+            handle = self._handle
+            name = self.name
+        if os.name == "nt":
+            if not handle:
+                return False
+            probe = _OpenFileMappingW(_FILE_MAP_READ, False, name)
+            if not probe:
+                return False
+            _CloseHandle(probe)
+            return True
+        if _posix_lib is None:
+            return False
+        try:
+            fd = _posix_lib.shm_open(name.encode("utf-8"), os.O_RDONLY)
+        except Exception:  # noqa: BLE001
+            return False
+        if fd < 0:
+            return False
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return True
 
     def read_bytes(self) -> bytes:
         with self._lock:

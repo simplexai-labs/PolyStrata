@@ -1,6 +1,7 @@
 """Unit and protocol tests for cross-platform zero-copy Vision SHM IPC, capability fallback,
 EXIF orientation parsing, and header-only image dimension inspection."""
 import contextlib
+import hashlib
 import io
 import os
 import struct
@@ -281,6 +282,104 @@ class TestVisionLifecycleAndPrepare(unittest.TestCase):
                 tmp_path = svc.embeddings.path
                 svc.drop_embeddings()
                 self.assertFalse(tmp_path.exists())
+
+
+class _FakePosixShm:
+    def __init__(self, live=()):
+        self.live = set(live)
+
+    def shm_open(self, raw, flags):
+        return 77 if raw.decode("utf-8") in self.live else -1
+
+    def shm_unlink(self, raw):
+        self.live.discard(raw.decode("utf-8"))
+        return 0
+
+
+class TestVisionShmLiveness(unittest.TestCase):
+    def test_next_shm_name_keeps_full_six_hex_pid_on_posix(self):
+        with mock.patch.object(vshm.os, "name", "posix"), \
+             mock.patch.object(vshm.os, "getpid", return_value=0x20FB70):
+            for prefix, idx in (("sv_in", 2), ("sv", 1)):
+                name = vshm.next_shm_name(prefix)
+                self.assertLessEqual(len(name), 30, name)
+                self.assertEqual(name.split("_")[idx], "20fb70", name)
+
+    def test_orphan_sweep_preserves_legacy_and_full_pid_live_segments(self):
+        with tempfile.TemporaryDirectory() as td:
+            shm = Path(td) / "shm"
+            proc = Path(td) / "proc"
+            shm.mkdir()
+            proc.mkdir()
+            live_pid = 0x20FB70
+            (proc / str(live_pid)).mkdir()
+            (proc / str(os.getpid())).mkdir()
+            legacy_in = "sv_in_fb70_1_" + "a" * 16
+            legacy_out = "sv_fb70_100_" + "b" * 16
+            full_live = "sv_20fb70_100_" + "c" * 16
+            dead = "sv_dead01_1_" + "d" * 16
+            for n in (legacy_in, legacy_out, full_live, dead):
+                (shm / n).write_bytes(b"x")
+
+            def redirect(p, *args, **kwargs):
+                s = str(p)
+                if s == "/dev/shm":
+                    return Path(shm)
+                if s == "/proc":
+                    return Path(proc)
+                return Path(p, *args, **kwargs)
+
+            def fake_kill(pid, sig):
+                if pid in (live_pid, os.getpid()):
+                    return None
+                raise ProcessLookupError(pid)
+
+            with mock.patch.object(vshm, "Path", side_effect=redirect), \
+                 mock.patch.object(vshm.sys, "platform", "linux"), \
+                 mock.patch.object(vshm.os, "kill", side_effect=fake_kill), \
+                 mock.patch.object(vshm.os, "getpid", return_value=live_pid):
+                vshm.sweep_orphan_linux_shm()
+            names = {p.name for p in shm.iterdir()}
+            self.assertIn(legacy_in, names)
+            self.assertIn(legacy_out, names)
+            self.assertIn(full_live, names)
+            self.assertNotIn(dead, names)
+
+    def test_dead_cached_shm_entry_is_evicted_from_vision_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 16, 16) + b"\x08\x02\x00\x00\x00"
+            key = hashlib.sha256(png).hexdigest()[:32]
+            fp = _FakePosixShm()
+            name = "/sv_20fb70_1_abcdef"
+            fp.live.add(name)
+            with mock.patch.object(vshm.os, "name", "posix"), \
+                 mock.patch.object(vshm, "_posix_lib", fp, create=True), \
+                 mock.patch.object(vshm.os, "close", lambda fd: None):
+                entry = vshm.VisionShmEntry(name, 64, key[:16], 8)
+                v = Vision.__new__(Vision)
+                v.cache = {key: (entry, 8)}
+                v.lock = threading.Lock()
+                v.dir = Path(td)
+                v.max_size = None
+                self.assertTrue(v.all_cached([png]))
+                fp.live.discard(name)
+                self.assertFalse(v.all_cached([png]))
+                self.assertNotIn(key, v.cache)
+                self.assertTrue(entry.evicted)
+
+    def test_vision_restart_closes_input_staging_shm(self):
+        v = Vision.__new__(Vision)
+        fake_in = mock.MagicMock()
+        v._in_shm = fake_in
+        v.cache = {"k1": (mock.MagicMock(), 8)}
+        v.proc = mock.MagicMock()
+        v.stopped = False
+        v.supports_shm = True
+        v._start = mock.MagicMock()
+        v.restart()
+        self.assertTrue(fake_in.close.called)
+        self.assertIsNone(v._in_shm)
+        self.assertIn("k1", v.cache)
 
 
 if __name__ == "__main__":

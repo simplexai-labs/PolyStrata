@@ -189,6 +189,7 @@ from serve.server_parts.vision_shm import (
     read_sve1_single_header,
     shm_available,
     shm_enabled,
+    sweep_orphan_linux_shm,
     write_mixed_temporary,
 )
 from serve.server_parts.engines import (  # noqa: F401  (moved unchanged, file split)
@@ -7289,6 +7290,7 @@ class Vision:
         args = self.reader_args(cfg)
         self.max_size = self.max_size_of(cfg.get("max_size"))   # opt-in: pictures larger than this box are scaled down
         self.dir = self.work_dir()
+        sweep_orphan_linux_shm()                        # clean dead /dev/shm segments at server start, never at import time
         self.spawn = (args, log, env)                   # to start it again after an unload
         # AMD: the GPU reader (strata-vision-hip) has the CPU reader (strata-vision, same program, no GPU runtime) to
         # fall back on when it does not start; _start switches to it by itself
@@ -7578,6 +7580,35 @@ class Vision:
             self.spawn, self.fallback, self.on_cpu = self.gpu_spawn, self.cpu_spawn, False
             self.cpu_note = None
 
+    def _cached_alive_locked(self, key: str) -> bool:
+        """Whether `key` is cached and its backing SHM segment still exists; drop a dead entry."""
+        item = self.cache.get(key)
+        if item is None:
+            return False
+        obj = item[0]
+        if isinstance(obj, VisionShmEntry) and not obj.is_alive():
+            self.cache.pop(key, None)
+            obj.mark_evicted()
+            return False
+        return True
+
+    def evict_shm(self, entries=(), keys=()) -> int:
+        """Drop cached SHM entries that are dead or that the engine failed to open (ENOENT)."""
+        drop: list[str] = []
+        with self.lock:
+            ids = {id(e) for e in (entries or ()) if isinstance(e, VisionShmEntry)}
+            prefixes = {k for k in (keys or ()) if isinstance(k, str) and k}
+            for k, (obj, _tokens) in list(self.cache.items()):
+                if not isinstance(obj, VisionShmEntry):
+                    continue
+                if id(obj) in ids or any(k.startswith(p) for p in prefixes) or not obj.is_alive():
+                    drop.append(k)
+            for k in drop:
+                obj = self.cache.pop(k, (None, 0))[0]
+                if isinstance(obj, VisionShmEntry):
+                    obj.mark_evicted()
+        return len(drop)
+
     def all_cached(self, sources: list) -> bool:
         """Every picture of `sources` was encoded already (a conversation sends its pictures with each turn): no reader has to run."""
         try:
@@ -7589,7 +7620,7 @@ class Vision:
                 keys.append(hashlib.sha256(data).hexdigest()[:32])
             with self.lock:
                 self._ensure_dir()
-                return all(k in self.cache for k in keys)
+                return all(self._cached_alive_locked(k) for k in keys)
         except (ValueError, OSError):
             return False                                # encode() says what is wrong with it
 
@@ -7610,7 +7641,7 @@ class Vision:
             return None
         with self.lock:
             self._ensure_dir()
-            if not all(k in self.cache for k in keys):
+            if not all(self._cached_alive_locked(k) for k in keys):
                 return None
             out: list[tuple[Path | VisionShmEntry, int]] = []
             for k in keys:
@@ -7623,6 +7654,10 @@ class Vision:
 
     def restart(self):
         """Start the encoder again after an unload (or if it died); the cache of encoded images is kept."""
+        in_shm = getattr(self, "_in_shm", None)
+        self._in_shm = None
+        if in_shm is not None:
+            in_shm.close()
         if self.proc is not None:
             try:
                 self.proc.kill()
@@ -7995,16 +8030,17 @@ class Vision:
                 self.restart()              # #5755: that reader's cwd is the removed folder, so the file written below is
                                             # invisible to it and every picture would fail until the server is restarted
             if key in self.cache:
-                self.cache[key] = self.cache.pop(key)                  # most recently used last
-                out_obj, tokens = self.cache[key]
-                mc = self.__dict__.setdefault("meta_cache", collections.OrderedDict())
-                if key[:16] not in mc:
-                    self._record_meta_locked(key[:16], out_obj, tokens)
-                else:
-                    mc.move_to_end(key[:16])
-                if held_shm is not None and held_temps is not None:
-                    out_obj = self._retain_locked(out_obj, held_shm, held_temps, key16=key[:16])
-                return (out_obj, tokens)
+                if self._cached_alive_locked(key):
+                    self.cache[key] = self.cache.pop(key)                  # most recently used last
+                    out_obj, tokens = self.cache[key]
+                    mc = self.__dict__.setdefault("meta_cache", collections.OrderedDict())
+                    if key[:16] not in mc:
+                        self._record_meta_locked(key[:16], out_obj, tokens)
+                    else:
+                        mc.move_to_end(key[:16])
+                    if held_shm is not None and held_temps is not None:
+                        out_obj = self._retain_locked(out_obj, held_shm, held_temps, key16=key[:16])
+                    return (out_obj, tokens)
             if self.proc is None or self.proc.stdin is None:           # an elastic encoder not started yet, or one that was unloaded
                 raise ValueError("the picture reader is not running")
             if getattr(self, "supports_shm", False) and shm_enabled() and shm_available():
@@ -15750,6 +15786,12 @@ class Service:
                                 image_cache_miss = True
                             else:
                                 finish = "error"
+                                msg = str(e)
+                                if "shm_open(" in msg and ("No such file" in msg or "failed" in msg):
+                                    vision = getattr(self, "vision", None)
+                                    if vision is not None and hasattr(vision, "evict_shm"):
+                                        entries = getattr(emb, "entries", ()) if emb is not None else ()
+                                        vision.evict_shm(entries, img_keys or ())
                                 print(f"[strata] the engine reported an error: {e}", flush=True)
                                 raise
                         except GeneratorExit:               # the client went away: an engine that never acknowledges
