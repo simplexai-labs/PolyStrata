@@ -1,4 +1,5 @@
 #include "strata/poly/cold_budget.hpp"
+#include "read_ahead_policy.hpp"
 
 #include <cstdio>
 #include <limits>
@@ -29,6 +30,39 @@ void test_windows_soft_mmap() {
     CHECK(!use_windows_soft_mmap(1, false, false, true, false));
     CHECK(!use_windows_soft_mmap(1, false, false, false, true));
     CHECK(!use_windows_soft_mmap(-1, false, false, false, false));
+}
+
+void test_windows_read_ahead_mode() {
+    CHECK(parse_windows_read_ahead_mode(nullptr) == WindowsReadAheadMode::kOn);
+    CHECK(parse_windows_read_ahead_mode("") == WindowsReadAheadMode::kOn);
+    CHECK(parse_windows_read_ahead_mode("1") == WindowsReadAheadMode::kOn);
+    CHECK(parse_windows_read_ahead_mode("on") == WindowsReadAheadMode::kOn);
+    CHECK(parse_windows_read_ahead_mode("0") == WindowsReadAheadMode::kOff);
+    CHECK(parse_windows_read_ahead_mode("off") == WindowsReadAheadMode::kOff);
+    CHECK(parse_windows_read_ahead_mode("false") == WindowsReadAheadMode::kOff);
+    CHECK(parse_windows_read_ahead_mode("no") == WindowsReadAheadMode::kOff);
+    CHECK(parse_windows_read_ahead_mode("auto") == WindowsReadAheadMode::kAuto);
+
+    // Default (unset) and forced-on keep the warm-up on, regardless of RAM.
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kOn, false, true, false, 64 * GiB, 1 * GiB, 0, 4 * GiB));
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kOff, false, true, false, 64 * GiB, 1 * GiB, 0, 4 * GiB) == false);
+
+    // Auto skips the per-prefill warm-up when cold experts + conversation cache + headroom already fit in RAM.
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kAuto, false, true, false, 52 * GiB, 28 * GiB, 8 * GiB,
+                                         4 * GiB) == false);
+    // Exactly enough room is treated as tight (<=), and tight RAM keeps the warm-up for layer-ahead benefits.
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kAuto, false, true, false, 40 * GiB, 28 * GiB, 8 * GiB,
+                                         4 * GiB) == true);
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kAuto, false, true, false, 39 * GiB, 28 * GiB, 8 * GiB,
+                                         4 * GiB) == true);
+    // Unknown host RAM, active initial mapping, constrained soft-mmap budget, or dropped pages keep it on.
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kAuto, false, true, false, 0, 1 * GiB, 0, 4 * GiB) == true);
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kAuto, false, false, false, 64 * GiB, 1 * GiB, 0, 4 * GiB) == true);
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kAuto, true, true, false, 64 * GiB, 1 * GiB, 0, 4 * GiB) == true);
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kAuto, false, true, true, 64 * GiB, 1 * GiB, 0, 4 * GiB) == true);
+    // Saturating arithmetic must not wrap into an apparently ample budget.
+    CHECK(win_prefill_read_ahead_enabled(WindowsReadAheadMode::kAuto, false, true, false, SIZE_MAX, SIZE_MAX, SIZE_MAX,
+                                         SIZE_MAX) == true);
 }
 
 void test_warm_pin_budget() {
@@ -569,6 +603,7 @@ void test_plan_unbounded_cold_pool_bound_multi_class() {
 
 int main() {
     test_windows_soft_mmap();
+    test_windows_read_ahead_mode();
     test_warm_pin_budget();
     test_bounded_pinned_coexistence_no_quarter_split();
     test_clamping_against_tighter_safe_avail_phys();

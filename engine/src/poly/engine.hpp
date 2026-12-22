@@ -1027,6 +1027,8 @@ public:
     using HostReclaimHook = std::function<size_t(size_t)>;
     void set_host_reclaim_hook(HostReclaimHook hook);
     bool uses_mapped_cold_experts() const { return soft_mmap_ || (next_ && next_->uses_mapped_cold_experts()); }
+    /// Whether the Windows per-prefill ReadFile warm-up should run (STRATA_READ_AHEAD=auto checks host RAM headroom).
+    bool prefill_read_ahead_on() const;
     static int metal_auto_window(int default_window, bool has_recurrent, bool partial_cache, bool auto_enabled) {
         return (auto_enabled && has_recurrent && partial_cache && default_window > 2) ? 2 : default_window;
     }

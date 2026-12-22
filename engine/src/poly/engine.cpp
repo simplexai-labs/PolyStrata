@@ -47,6 +47,7 @@
 
 #include "split_plan.hpp"
 #include "wide_cap.hpp"
+#include "read_ahead_policy.hpp"
 #include "strata/poly/cold_budget.hpp"
 #include "strata/poly/cpu_topology.hpp"
 #include "strata/poly/kernels.hpp"
@@ -744,18 +745,20 @@ void read_cached(const std::vector<std::pair<const uint8_t*, size_t>>& spans, co
 // first, with 24 GiB of RAM free, left that load at 37 s).  Spans under 1 MiB and spans outside the model's files are
 // left to the faults; elsewhere the kernel's read-ahead already serves a mapping's faults in large reads.
 #if !defined(STRATA_GPU_METAL)
-// On Windows; STRATA_READ_AHEAD=0 leaves the expert cache's uploads to the faults, as before.
-bool read_ahead_on() {
+// On Windows; STRATA_READ_AHEAD=0 leaves the expert cache's uploads to the faults, as before. "auto" keeps the
+// load-time upload warm-up and only enables the per-prefill layer/run warm-up when host RAM is not ample.
+WindowsReadAheadMode read_ahead_mode() {
 #ifdef _WIN32
-    static const bool on = [] {
-        const char* v = std::getenv("STRATA_READ_AHEAD");
-        return !(v && !std::strcmp(v, "0"));
+    static const WindowsReadAheadMode mode = [] {
+        return parse_windows_read_ahead_mode(std::getenv("STRATA_READ_AHEAD"));
     }();
-    return on;
+    return mode;
 #else
-    return false;
+    return WindowsReadAheadMode::kOff;
 #endif
 }
+
+bool read_ahead_on() { return read_ahead_mode() != WindowsReadAheadMode::kOff; }
 
 void read_ahead_cancellable(const uint8_t* p, size_t n, const Shards& model, const std::atomic<bool>& cancel) {
 #ifdef _WIN32
@@ -1538,6 +1541,27 @@ size_t ram_available_phys() {
 }
 
 }  // namespace
+
+bool Engine::prefill_read_ahead_on() const {
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+    const WindowsReadAheadMode mode = read_ahead_mode();
+    if (mode != WindowsReadAheadMode::kAuto) return mode != WindowsReadAheadMode::kOff;
+    const size_t headroom = std::max<size_t>((size_t) host_min_free_bytes_, (size_t(2) << 30));
+    // A split model's cold experts span every stage, so compare their sum against the machine's free RAM.
+    size_t mapped_cold = 0;
+    bool soft_mmap = false, mapper_done = true, pages_dropped = false;
+    for (const Engine* e = this; e; e = e->next_.get()) {
+        mapped_cold = read_ahead_saturating_add(mapped_cold, e->outside_bytes_);
+        soft_mmap = soft_mmap || e->soft_mmap_;
+        mapper_done = mapper_done && e->mapper_done_.load(std::memory_order_acquire);
+        pages_dropped = pages_dropped || e->host_pages_dropped_;
+    }
+    return win_prefill_read_ahead_enabled(mode, soft_mmap, mapper_done, pages_dropped, ram_available_phys(),
+                                          mapped_cold, conversation_cache_ram_bytes(), headroom);
+#else
+    return false;
+#endif
+}
 
 // One expert on its way into the cache.  The engine's thread asks, the follower copies and sends, and the engine's
 // thread gives it the slot once the upload has arrived.
@@ -26357,7 +26381,7 @@ void Engine::run(const int32_t* tokens, int n) {
     // cold experts per layer: overlap sequential read_ahead() of layer il+1 with periodic cudaEventQuery WDDM
     // kicks while waiting, and release finished layer's cold working set pages just like Engine::read().
     const bool win_run_ahead =
-        !in_read_ && n >= 256 && mmq_ && !all_cached() && read_ahead_on() && gg_ != nullptr && !pool_uncached_;
+        !in_read_ && n >= 256 && mmq_ && !all_cached() && prefill_read_ahead_on() && gg_ != nullptr && !pool_uncached_;
     struct WinRunAhead {
         std::mutex m;
         std::condition_variable cv;
@@ -30375,7 +30399,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
     // layer il+1 behind layer il's multi-pack GPU compute with periodic cudaEventQuery WDDM kicks while waiting,
     // then VirtualUnlock layer il's non-kept cold pages back to Windows Standby RAM so working set stays bounded.
     const bool win_layer_ahead =
-        (n_packs >= 2) && !all_cached() && read_ahead_on() && gg_ != nullptr && !pool_uncached_;
+        (n_packs >= 2) && !all_cached() && prefill_read_ahead_on() && gg_ != nullptr && !pool_uncached_;
     struct WinLayerAhead {
         std::mutex m;
         std::condition_variable cv;

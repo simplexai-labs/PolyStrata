@@ -93,7 +93,9 @@ cache. Watch progress and the engine log. If memory pressure is high, close memo
 smaller model or context.
 Started from Task Scheduler, a start can be 24x slower: see [Running it at startup](DETAILS.md#running-it-at-startup-task-scheduler).
 On Linux the engine asks the kernel to read the model files ahead (a cold start went from ~920 s to 70 s on one PC);
-`STRATA_READ_AHEAD=0` turns that off. With transparent huge pages on `always`, the arena does not ask for `MADV_HUGEPAGE`
+`STRATA_READ_AHEAD=0` turns that off. On Windows, `STRATA_READ_AHEAD=auto` keeps the load-time read-ahead but
+skips the per-layer prefill warm-up when free RAM already covers the cold experts, conversation cache and headroom;
+unset keeps that warm-up on and `0` turns it off. With transparent huge pages on `always`, the arena does not ask for `MADV_HUGEPAGE`
 on top (a fragmented machine spent minutes compacting memory, #771); `STRATA_NO_ARENA_THP=1` skips that request on any setting.
 
 **The NVIDIA driver is too old.**
