@@ -5644,7 +5644,7 @@ void Engine::load_shape() {
     if (block_ && block_ != gg_.get()) {
         if (n_expert_ == 0) {
             const TensorInfo* gate = tensor(n_layer_, "ffn_gate.weight");
-            if (!gate || gate->shape.size() != 2 || (int64_t) gate->shape[0] != n_embd_ ||
+            if (!gate || eff_dims(gate->shape) != 2 || (int64_t) gate->shape[0] != n_embd_ ||
                 (int64_t) gate->shape[1] != n_ff_)
                 throw std::runtime_error(opt_.draft_model + " is not a file of this model: its block's FFN gate is " +
                                          (gate ? shape_of(*gate) : std::string("missing")) +
@@ -5652,7 +5652,7 @@ void Engine::load_shape() {
                                          std::to_string(n_ff_) + "]");
         } else {
             const TensorInfo* gate = tensor(n_layer_, "ffn_gate_inp.weight");
-            if (!gate || gate->shape.size() != 2 || (int64_t) gate->shape[0] != n_embd_ ||
+            if (!gate || eff_dims(gate->shape) != 2 || (int64_t) gate->shape[0] != n_embd_ ||
                 (int64_t) gate->shape[1] != n_expert_)
                 throw std::runtime_error(opt_.draft_model + " is not a file of this model: its block's router is " +
                                          (gate ? shape_of(*gate) : std::string("missing")) +
@@ -5663,10 +5663,15 @@ void Engine::load_shape() {
 }
 
 void Engine::read_expert_weights(const Shards& g, int il, Layer& L) const {
+    const auto eff_dims = [](const std::vector<uint64_t>& s) {
+        size_t n = s.size();
+        while (n > 1 && s[n - 1] == 1) --n;
+        return n;
+    };
     auto exps = [&](const char* n, int64_t n_in, int64_t rows) -> const TensorInfo& {
         const TensorInfo* t = tensor_in(g, il, n);
         if (!t) throw std::runtime_error("the GGUF has no tensor " + blk(il, n));
-        if (t->shape.size() != 3 || (int64_t) t->shape[0] != n_in || (int64_t) t->shape[1] != rows ||
+        if (eff_dims(t->shape) != 3 || (int64_t) t->shape[0] != n_in || (int64_t) t->shape[1] != rows ||
             (int64_t) t->shape[2] != n_expert_)
             throw std::runtime_error(t->name + " is " + shape_of(*t) + ", expected [" + std::to_string(n_in) + ", " +
                                      std::to_string(rows) + ", " + std::to_string(n_expert_) + "]");
