@@ -47653,7 +47653,13 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cu",
-     "line": 4424,
+     "line": 7664,
+     "backend": "hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/qwen4.cu",
+     "line": 7850,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -47752,7 +47758,7 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cu",
-     "line": 13173,
+     "line": 13581,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -47785,13 +47791,13 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cu",
-     "line": 13226,
+     "line": 14094,
      "backend": "hip",
      "fn": "getenv"
     }
    ],
    "parse": "int",
-   "default_state": "64",
+   "default_state": null,
    "code_default": "64",
    "engine_sets": [],
    "engine_defaults": [],
@@ -47804,7 +47810,7 @@
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "tuning",
+   "status": "research",
    "owner": "poly",
    "note": "Max row count (1..64, default 64) handled by fused AMD HIP Wave32 Qwen4 HC mix kernel.",
    "retire_after": "",
@@ -47854,13 +47860,13 @@
    "reads": [
     {
      "file": "engine/src/poly/mmq_hip_f16_wmma.cu",
-     "line": 4894,
+     "line": 4929,
      "backend": "hip",
      "fn": "getenv"
     }
    ],
    "parse": "int",
-   "default_state": "auto",
+   "default_state": null,
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -47873,7 +47879,7 @@
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "tuning",
+   "status": "research",
    "owner": "poly",
    "note": "Override rows-per-warp in AMD HIP K=2048 coalesced Q8 GEMV kernel.",
    "retire_after": "",
@@ -48088,14 +48094,14 @@
    ],
    "reads": [
     {
-     "file": "engine/src/poly/qwen4.cpp",
-     "line": 1820,
+     "file": "engine/src/poly/prefill_q8_gemm.cu",
+     "line": 120,
      "backend": "hip",
      "fn": "getenv"
     }
    ],
    "parse": "flag",
-   "default_state": "on",
+   "default_state": null,
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -48108,7 +48114,7 @@
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "rollback",
+   "status": "opt-in",
    "owner": "poly",
    "note": "1: opt-in in-place planar Q8_0 repacking for Qwen4 dense weights on AMD HIP (default OFF).",
    "retire_after": "",
@@ -48240,7 +48246,7 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cu",
-     "line": 10310,
+     "line": 2321,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -71513,6 +71519,5 @@
    "retire_after": "",
    "retired_in": ""
   }
- ],
- "count": 1769
+ ]
 }
