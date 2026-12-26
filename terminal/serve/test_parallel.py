@@ -4509,11 +4509,13 @@ class ParallelPriorityPreemptionTests(FakeEngineCase):
         done_bg = threading.Event()
 
         def run_bg_take():
-            gen = e._take_control(cancel_bg, 64, on_fg_preempt=on_preempt)
+            cancel_bg._strata_on_fg_preempt = on_preempt
+            gen = e._take_control(cancel_bg, 64)
             try:
                 for _ in gen:
                     pass
             finally:
+                cancel_bg._strata_on_fg_preempt = None
                 done_bg.set()
                 if e.ctl.locked():
                     try:
@@ -4541,13 +4543,16 @@ class ParallelPriorityPreemptionTests(FakeEngineCase):
         acquired_np = []
 
         def run_np_take():
-            gen = e._take_control(cancel_np, 1, holding_nonpreemptable_slot=True)
+            cancel_np._strata_holding_nonpreemptable_slot = True
+            gen = e._take_control(cancel_np, 1)
             ok = False
             try:
                 while True:
                     next(gen)
             except StopIteration as stop:
                 ok = bool(stop.value)
+            finally:
+                cancel_np._strata_holding_nonpreemptable_slot = False
             acquired_np.append(ok)
             if ok:
                 e.ctl.release()

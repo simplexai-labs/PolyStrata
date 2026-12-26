@@ -5114,7 +5114,7 @@ class StrataEngine:
                 continue
             if len(e) > 4 and e[4] is not None and callable(getattr(e[4], "is_set", None)) and e[4].is_set():
                 continue
-            if self._entry_priority(e) == PRIORITY_FOREGROUND:
+            if StrataEngine._entry_priority(e) == PRIORITY_FOREGROUND:
                 return True
         return False
 
@@ -5518,24 +5518,15 @@ class StrataEngine:
             return False, True, None
         return True, False, min_rem
 
-    def _take_control(
-        self,
-        cancel,
-        plen: int,
-        after_epoch: int | None = None,
-        new: bool = False,
-        prompt=None,
-        on_fg_preempt=None,
-        holding_nonpreemptable_slot: bool = False,
-    ):
+    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, new: bool = False, prompt=None):
         """Waits for the control lines (one prompt read at a time), yielding None heartbeats; False when cancelled.
         `after_epoch`: a request whose read gave way lets the requests waiting then go first.
         `new`: the request's first admission (STRATA_ADMIT_SHORT_FIRST orders only these).
-        `on_fg_preempt`: optional callback invoked under `self.slot_cv` when a background request yields to foreground,
-        allowing a preemptable slot-holder to drop its resident slot and avoid deadlocking `_fg_admitting`.
-        `holding_nonpreemptable_slot`: when True, only yields to foreground waiters competing for `ctl` (not `_fg_admitting`),
-        so non-preemptable background requests can re-enter `BGEN`, finish, and free their slot for foreground."""
-        my_priority = self._request_priority(cancel)
+        Optional cancel hooks (`_strata_on_fg_preempt`, `_strata_holding_nonpreemptable_slot`) allow preemptable
+        background slot-holders to drop their slot for `_fg_admitting` and non-preemptable slot-holders to finish."""
+        my_priority = StrataEngine._request_priority(cancel)
+        on_fg_preempt = getattr(cancel, "_strata_on_fg_preempt", None)
+        holding_nonpreemptable_slot = bool(getattr(cancel, "_strata_holding_nonpreemptable_slot", False))
         entry = [plen, time.monotonic(), new, prompt, cancel, my_priority]  # (length, arrival, new, prompt, cancel, priority)
         with self.slot_cv:
             end_tok_lk = getattr(self, "_end_tokenizing_locked", None)
@@ -5560,18 +5551,26 @@ class StrataEngine:
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
                     has_preslot = getattr(cancel, "_strata_preslot", None) is not None
-                    fg_wait = self._foreground_waiting_locked(
+                    fg_wait = StrataEngine._foreground_waiting_locked(
+                        self,
                         exclude_entry=entry,
                         include_admitting=not holding_nonpreemptable_slot,
                     )
                     if my_priority == PRIORITY_BACKGROUND and not has_preslot and on_fg_preempt is not None:
-                        if fg_wait or self._fg_admitting > 0:
+                        if fg_wait or getattr(self, "_fg_admitting", 0) > 0:
                             on_fg_preempt()
+                    bg_only_others = (
+                        my_priority == PRIORITY_FOREGROUND
+                        and self.waiting > 1
+                        and len(self.wait_lens) >= self.waiting
+                        and not StrataEngine._foreground_waiting_locked(self, exclude_entry=entry, include_admitting=False)
+                        and any(e is not entry and StrataEngine._entry_priority(e) == PRIORITY_BACKGROUND for e in self.wait_lens)
+                    )
                     turn = (
                         after_epoch is None
                         or self.ctl_epoch > after_epoch
                         or self.waiting <= 1
-                        or (my_priority == PRIORITY_FOREGROUND and not self._foreground_waiting_locked(exclude_entry=entry, include_admitting=False))
+                        or bg_only_others
                     )
                     co_yield, co_mine, _ = StrataEngine._co_ok_state_locked(self, cancel)
                     if co_yield:
@@ -5611,7 +5610,8 @@ class StrataEngine:
                         fg_block = (
                             my_priority == PRIORITY_BACKGROUND
                             and not has_preslot
-                            and self._foreground_waiting_locked(
+                            and StrataEngine._foreground_waiting_locked(
+                                self,
                                 exclude_entry=entry,
                                 include_admitting=not holding_nonpreemptable_slot,
                             )
@@ -5648,18 +5648,26 @@ class StrataEngine:
                         # notification sent in between is gone.  Read it again under the lock and only wait when this
                         # request still has to.
                         has_preslot = getattr(cancel, "_strata_preslot", None) is not None
-                        fg_wait_now = self._foreground_waiting_locked(
+                        fg_wait_now = StrataEngine._foreground_waiting_locked(
+                            self,
                             exclude_entry=entry,
                             include_admitting=not holding_nonpreemptable_slot,
                         )
                         if my_priority == PRIORITY_BACKGROUND and not has_preslot and on_fg_preempt is not None:
-                            if fg_wait_now or self._fg_admitting > 0:
+                            if fg_wait_now or getattr(self, "_fg_admitting", 0) > 0:
                                 on_fg_preempt()
+                        bg_only_others_now = (
+                            my_priority == PRIORITY_FOREGROUND
+                            and self.waiting > 1
+                            and len(self.wait_lens) >= self.waiting
+                            and not StrataEngine._foreground_waiting_locked(self, exclude_entry=entry, include_admitting=False)
+                            and any(e is not entry and StrataEngine._entry_priority(e) == PRIORITY_BACKGROUND for e in self.wait_lens)
+                        )
                         eligible = (
                             after_epoch is None
                             or self.ctl_epoch > after_epoch
                             or self.waiting <= 1
-                            or (my_priority == PRIORITY_FOREGROUND and not self._foreground_waiting_locked(exclude_entry=entry, include_admitting=False))
+                            or bg_only_others_now
                         )
                         co_yield, co_mine, co_wait_rem = StrataEngine._co_ok_state_locked(self, cancel)
                         if co_yield:
@@ -6705,7 +6713,7 @@ class StrataEngine:
         ordered = [e for e in self.wait_lens if len(e) > 2 and e[2]]
         if not ordered:
             return None
-        return min(ordered, key=lambda e: (0 if self._entry_priority(e) == PRIORITY_FOREGROUND else 1,
+        return min(ordered, key=lambda e: (0 if StrataEngine._entry_priority(e) == PRIORITY_FOREGROUND else 1,
                                            0 if (ADMIT_MAX_WAIT_S > 0 and now - e[1] >= ADMIT_MAX_WAIT_S) else 1,
                                            0 if e[0] <= ADMIT_SHORT_FIRST else 1,
                                            e[0] if e[0] <= ADMIT_SHORT_FIRST else 0,
@@ -8145,12 +8153,16 @@ class StrataEngine:
                             slot, gen0, slot_read_so_far = None, None, 0
                             phase = "none"
                             self.slot_cv.notify_all()
-                        ok = yield from self._take_control(
-                            cancel, 1 if out else self._estimate_waiter_unread(prompt, embeddings=embeddings, cvec=my_cvec),
-                            after_epoch=epoch,
-                            on_fg_preempt=_drop_yielded_slot_for_fg_locked if (slot is not None and _is_fg_preemptable()) else None,
-                            holding_nonpreemptable_slot=bool(slot is not None and not _is_fg_preemptable()),
-                        )
+                        cancel._strata_on_fg_preempt = _drop_yielded_slot_for_fg_locked if (slot is not None and _is_fg_preemptable()) else None
+                        cancel._strata_holding_nonpreemptable_slot = bool(slot is not None and not _is_fg_preemptable())
+                        try:
+                            ok = yield from self._take_control(
+                                cancel, 1 if out else self._estimate_waiter_unread(prompt, embeddings=embeddings, cvec=my_cvec),
+                                after_epoch=epoch,
+                            )
+                        finally:
+                            cancel._strata_on_fg_preempt = None
+                            cancel._strata_holding_nonpreemptable_slot = False
                         if not ok:
                             return
                         if self.gen != born:                    # #4451: the slot it holds was the old engine's
@@ -8303,11 +8315,15 @@ class StrataEngine:
                                 resuming_slot = False
                                 phase = "none"
                                 self.slot_cv.notify_all()
-                            ok = yield from self._take_control(
-                                cancel, 1 if out else self._estimate_waiter_unread(prompt, embeddings=embeddings, cvec=my_cvec),
-                                on_fg_preempt=_drop_resuming_slot_for_fg_locked if (slot is not None and _is_fg_preemptable()) else None,
-                                holding_nonpreemptable_slot=bool(slot is not None and not _is_fg_preemptable()),
-                            )
+                            cancel._strata_on_fg_preempt = _drop_resuming_slot_for_fg_locked if (slot is not None and _is_fg_preemptable()) else None
+                            cancel._strata_holding_nonpreemptable_slot = bool(slot is not None and not _is_fg_preemptable())
+                            try:
+                                ok = yield from self._take_control(
+                                    cancel, 1 if out else self._estimate_waiter_unread(prompt, embeddings=embeddings, cvec=my_cvec),
+                                )
+                            finally:
+                                cancel._strata_on_fg_preempt = None
+                                cancel._strata_holding_nonpreemptable_slot = False
                             if not ok:
                                 return
                             if self.gen != born:

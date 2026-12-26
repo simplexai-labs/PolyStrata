@@ -929,7 +929,7 @@ class TestVisionShmIngestionProtocol(unittest.TestCase):
              mock.patch.object(vshm.sys, "platform", "linux"), \
              mock.patch.object(vshm, "_posix_lib", _FakePosix(), create=True), \
              mock.patch.object(vshm.os, "fstat", return_value=SimpleNamespace(st_size=len(jpg))), \
-             mock.patch.object(vshm.os, "pread", side_effect=[jpg[:8], jpg[8:]]), \
+             mock.patch.object(vshm.os, "pread", side_effect=[jpg[:8], jpg[8:]], create=True), \
              mock.patch.object(vshm.os, "close") as mock_close, \
              mock.patch.object(vshm.mmap, "mmap", side_effect=AssertionError("Linux must use os.pread, not mmap")):
             got = vshm.read_input_shm_bytes("/sv_in_linux_test", len(jpg), expected_fmt="jpeg", nt=False)
@@ -941,7 +941,7 @@ class TestVisionShmIngestionProtocol(unittest.TestCase):
              mock.patch.object(vshm.sys, "platform", "linux"), \
              mock.patch.object(vshm, "_posix_lib", _FakePosix(), create=True), \
              mock.patch.object(vshm.os, "fstat", return_value=SimpleNamespace(st_size=len(jpg))), \
-             mock.patch.object(vshm.os, "pread", side_effect=[jpg[:4], b""]), \
+             mock.patch.object(vshm.os, "pread", side_effect=[jpg[:4], b""], create=True), \
              mock.patch.object(vshm.os, "close"):
             with self.assertRaises(ValueError) as ctx:
                 vshm.read_input_shm_bytes("/sv_in_linux_trunc", len(jpg), expected_fmt="jpeg", nt=False)
