@@ -257,6 +257,18 @@ struct HasPinnedParkApi<T, std::void_t<
                                                       int64_t{}, int64_t{}, int64_t{}, int64_t{})),
     decltype(std::declval<T&>().set_pinned_park_budget_mib(int64_t{}))
 >> : std::true_type {};
+
+/// Engines supporting --kv-block-stage-above pre-demotion before cold session/cache restore.
+template<class T, class = void>
+struct HasKvStageApi : std::false_type {};
+
+template<class T>
+struct HasKvStageApi<T, std::void_t<
+    decltype(std::declval<const T&>().kv_staged()),
+    decltype(std::declval<const T&>().kv_demoted()),
+    decltype(std::declval<const T&>().kv_stage_above()),
+    decltype(std::declval<T&>().demote_kv(true))
+>> : std::true_type {};
 }  // namespace detail
 
 enum class Restored {
@@ -1962,6 +1974,7 @@ public:
             leave();
         }
         e_.reset();
+        maybe_demote_for_restore(n);
         for (int64_t first = 0; first < n; first += per) {
             const int64_t m = std::min(per, n - first);
             if (!get(buf.get(), (size_t) m * row)) {
@@ -5215,6 +5228,7 @@ private:
             engine_mutated = true;
             clear_slot_keep_gpu(cur_);
             e_.reset();
+            maybe_demote_for_restore(need);
             struct SlotRollback {
                 Conversations* self;
                 size_t idx;
@@ -5751,6 +5765,7 @@ private:
             e_.reset();
             have = 0;
         }
+        if (have == 0 && !p_cow) maybe_demote_for_restore(at);
         bool inherit_rows = true;
         for (const Rows& r : p.rows) {
             if (r.first >= at) break;
@@ -6626,6 +6641,7 @@ private:
             }
             clear_slot_keep_gpu(cur_);
             e_.reset();
+            maybe_demote_for_restore(need);
             try {
                 for (const ConvRowSegView& rs : segs) {
                     if (rs.first >= need) break;
@@ -8189,6 +8205,7 @@ private:
         }
         {
             ScopedValueGuard switch_guard(cur_parked_for_switch_, true);
+            if (have == 0 && !in_cow) maybe_demote_for_restore(need);
             for (const Rows& r : in.rows) {
                 const int64_t a = std::max(r.first, have), b = std::min(r.first + r.keep, need);
                 if (a < b) load_row_slice(r, a, b - a);
@@ -9490,6 +9507,7 @@ private:
         if (ephemeral_guard_) disk_->touch(dm);
         clear_slot_keep_gpu(cur_);
         e_.reset();
+        maybe_demote_for_restore(dm.tokens);
 
         DiskRestoreResult res;
         std::string err;
@@ -9641,6 +9659,14 @@ private:
         AutoPrefixPruneGuard(const AutoPrefixPruneGuard&) = delete;
         AutoPrefixPruneGuard& operator=(const AutoPrefixPruneGuard&) = delete;
     };
+
+    void maybe_demote_for_restore(int64_t tokens) {
+        if constexpr (detail::HasKvStageApi<E>::value) {
+            if (e_.kv_staged() && !e_.kv_demoted() && e_.kv_stage_above() > 0 && tokens >= e_.kv_stage_above()) {
+                e_.demote_kv(/*force=*/true);
+            }
+        }
+    }
 
     void load_row_slice(const Rows& r, int64_t a, int64_t n) {
         if (n <= 0) return;
