@@ -10767,13 +10767,32 @@ def _is_qwen4_effort_config(cfg: dict, exe: str | None = None, tok=None) -> bool
     )
 
 
+def parse_qwen4_same_prefix(cfg: dict | None = None, environ=None) -> bool:
+    """Resolve opt-in Qwen4 same-prefix dual-mode KV/GDN sharing.
+
+    Precedence: config JSON `"qwen4_same_prefix"` > `STRATA_QWEN4_SAME_PREFIX` env var > default `False`.
+    """
+    if isinstance(cfg, dict) and "qwen4_same_prefix" in cfg:
+        raw_cfg = cfg["qwen4_same_prefix"]
+        if not isinstance(raw_cfg, bool):
+            raise ValueError(f'"qwen4_same_prefix" must be true or false, not {raw_cfg!r}')
+        return raw_cfg
+    env_map = os.environ if environ is None else environ
+    raw_env = env_map.get("STRATA_QWEN4_SAME_PREFIX")
+    if raw_env is not None:
+        return str(raw_env).strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+
 def effective_effort_position(cfg: dict, exe: str | None = None, tok=None) -> str:
-    """Resolve "effort_position" ("start" | "end"): defaults to "start" everywhere; Qwen4 always uses
-    "start" (#913), while other families keep the opt-in "end" setting (#458)."""
+    """Resolve "effort_position" ("start" | "end"): defaults to "start" everywhere; Qwen4 uses "start" (#913)
+    unless opt-in `qwen4_same_prefix` / `STRATA_QWEN4_SAME_PREFIX=1` is active (while other families keep #458)."""
     pos = cfg.get("effort_position")
     if pos is not None and pos not in ("start", "end"):
         raise ValueError(f'"effort_position" must be "start" (the default) or "end", not {pos!r}')
-    if pos is None or _is_qwen4_effort_config(cfg, exe, tok):
+    if _is_qwen4_effort_config(cfg, exe, tok):
+        return "end" if (parse_qwen4_same_prefix(cfg) and pos != "start") else "start"
+    if pos is None:
         return "start"
     return pos
 
@@ -10812,6 +10831,11 @@ def resolve_effort_end(cfg: dict, exe: str, tok, *, announce: bool = True) -> tu
     if pos == "start":
         if _is_qwen4_effort_config(cfg, exe, tok) and cfg.get("effort_position") == "end" and announce:
             print('[strata] effort_position "end" is ignored for Qwen4 (using "start", #913)', flush=True)
+        return False, None
+    if _is_qwen4_effort_config(cfg, exe, tok):
+        if announce:
+            print("[strata] qwen4_same_prefix: locking Message 0 effort to low for off/low and closing "
+                  "</think> at prompt end so Reflex and Arbiter share the KV/GDN prefix", flush=True)
         return False, None
     if _is_poly_binary(cfg, exe):
         if announce:
@@ -12020,6 +12044,7 @@ class Service:
         # the cached conversation
         self._effort_end = False
         self._effort_tail_ids: tuple[int, ...] = ()
+        self._qwen4_same_prefix: bool | None = None
         self.conv_log = ConvCacheLog()                  # #596: the parked conversations, from the engine's log
         self.config_path = None                         # #564: the run config the web page's Settings view edits
         self.config_lock = threading.Lock()
@@ -12971,10 +12996,23 @@ class Service:
             return ["low", "medium", "high", "max"]             # (medium is written as high: _render)
         return None
 
+    @property
+    def qwen4_same_prefix(self) -> bool:
+        explicit = getattr(self, "_qwen4_same_prefix", None)
+        if explicit is not None:
+            return bool(explicit)
+        return parse_qwen4_same_prefix()
+
+    @qwen4_same_prefix.setter
+    def qwen4_same_prefix(self, value: bool | None) -> None:
+        self._qwen4_same_prefix = None if value is None else bool(value)
+
     def effective_effort_position(self) -> str:
         """Effective prompt placement of reasoning_effort ('start' | 'end') for the loaded model."""
-        if self.hy4 or self.qwen4:
+        if self.hy4:
             return "start"
+        if self.qwen4:
+            return "end" if self.qwen4_same_prefix else "start"
         if self.call_format == "inkling":
             return "end"
         return "end" if (self.effort_end and self.call_format == "function") else "start"
@@ -15217,6 +15255,7 @@ class Service:
             "reasoning_effort": self.reasoning_effort_info(),
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "available": images, "error": None},
+            "linger_frame_dedup": bool(vision_preencode.enabled() and bool(self.api_key)),
             "image_generation": self.images.status() if self.images is not None else {"enabled": False},
             "activity": {"requests": totals["requests"] + running,
                          "in_flight": running + int(s.get("queued") or 0),
@@ -15323,9 +15362,22 @@ class Service:
             self._tpl_cache_put(self._render_inc_cache, (n_msg, eff_key), (_freeze_val(filtered), raw))
         return raw + INK_TEXT_OPEN if (off and bool(kwargs.get("add_generation_prompt", True))) else raw
 
+    def _qwen4_same_prefix_off(self, kw: dict) -> bool:
+        return bool(
+            self.qwen4
+            and self.qwen4_same_prefix
+            and (
+                kw.get("enable_thinking") is False
+                or str(kw.get("reasoning_effort") or "").strip().lower() in ("off", "none")
+            )
+        )
+
     def _render_qwen_cached(self, messages, tools, kw: dict, agp: bool) -> str:
         filtered = _filter_empty_turns(messages)
         kw_no_agp = {k: v for k, v in kw.items() if k != "add_generation_prompt"}
+        same_prefix_off = self._qwen4_same_prefix_off(kw_no_agp)
+        if same_prefix_off:
+            kw_no_agp = {**kw_no_agp, "enable_thinking": True, "reasoning_effort": "low"}
         tools_key = _freeze_val(tools) if tools else ()
         preserve = (kw_no_agp.get("preserve_thinking") is not False) if self.qwen4 else bool(kw_no_agp.get("preserve_thinking"))
         # Only cache immutable prefix when preserve_thinking is explicitly present or not using template default True
@@ -15383,6 +15435,8 @@ class Service:
                     self._tpl_cache_put(self._render_inc_cache, (n_msg, cache_key), (_freeze_val(filtered), prompt))
                 elif gen_suffix and prompt.endswith(gen_suffix):
                     self._tpl_cache_put(self._render_inc_cache, (n_msg, cache_key), (_freeze_val(filtered), prompt[:-len(gen_suffix)]))
+        if same_prefix_off and agp and not prompt.endswith("</think>"):
+            prompt += "</think>"
         return prompt
 
     def _preserve_thinking_default_kw(self) -> dict[str, bool]:
@@ -15413,17 +15467,22 @@ class Service:
             return self.template.render(messages, tools=tools, **hy4_dialect.template_kwargs(kwargs))
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False or str(effort or "").strip().lower() in ("off", "none")
+        same_prefix_off = bool(self.qwen4 and self.qwen4_same_prefix and off)
         # said either way: Gemma's template thinks only when told to, the others unless told not to.  The config's
         # preserve_thinking is the default; a request's chat_template_kwargs can still override it.
-        kwargs = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kwargs,
-                  "enable_thinking": not off}
-        if off:
-            if self.call_format == "mistral":
-                kwargs["reasoning_effort"] = "low"
-            else:
-                kwargs.pop("reasoning_effort", None)
-        elif self.qwen4 and kwargs.get("reasoning_effort") == "medium":
-            kwargs["reasoning_effort"] = "high"
+        if same_prefix_off:
+            kwargs = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kwargs,
+                      "enable_thinking": True, "reasoning_effort": "low"}
+        else:
+            kwargs = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kwargs,
+                      "enable_thinking": not off}
+            if off:
+                if self.call_format == "mistral":
+                    kwargs["reasoning_effort"] = "low"
+                else:
+                    kwargs.pop("reasoning_effort", None)
+            elif self.qwen4 and kwargs.get("reasoning_effort") == "medium":
+                kwargs["reasoning_effort"] = "high"
         if self.openai_tools and tools:   # their templates read a tool as OpenAI sends it (_read_tokenizer())
             tools = [{"type": "function", "function": t} for t in tools]
         if self.call_format == "inkling":
@@ -15440,11 +15499,15 @@ class Service:
             and (not getattr(self.template, "_has_add_vision_id", False) or not kwargs.get("add_vision_id"))
         )
         if self.qwen4 or not self.effort_end or self.call_format != "function" or (not off and effort in (None, "", "xhigh", "high")):
+            agp = bool(kwargs.get("add_generation_prompt", True))
             if qwen_inc_ok:
-                return self._render_qwen_cached(messages, tools, kwargs, bool(kwargs.get("add_generation_prompt", True)))
-            prompt = self.template.render(messages, tools=tools, **kwargs)
-            if self.call_format == "gemma" and bool(kwargs.get("add_generation_prompt", True)):
-                return gemma_model_turn(prompt, not off)
+                prompt = self._render_qwen_cached(messages, tools, kwargs, agp)
+            else:
+                prompt = self.template.render(messages, tools=tools, **kwargs)
+                if self.call_format == "gemma" and agp:
+                    return gemma_model_turn(prompt, not off)
+            if same_prefix_off:
+                return prompt + "</think>" if (agp and not prompt.endswith("</think>")) else prompt
             # GLM's template has no switch for thinking and always ends on an open <think>: closing it at once is
             # the empty thinking block the template itself writes into the history
             return prompt + "</think>" if off and prompt.endswith("<think>") else prompt
@@ -15829,8 +15892,8 @@ class Service:
         the control tokens the template writes are control tokens.  `store=False` (a token count) reuses the kept
         prompts without adding or replacing one."""
         exact_key = (self._prompt_cache_scope(), _freeze_val(messages), _freeze_val(tools), _freeze_val(kwargs),
-                     bool(self.effort_end and not self.qwen4), bool(self.preserve_thinking),
-                     bool(getattr(self, "preserve_thinking_configured", False)))
+                     bool(self.effort_end and not self.qwen4), bool(self.qwen4 and self.qwen4_same_prefix),
+                     bool(self.preserve_thinking), bool(getattr(self, "preserve_thinking_configured", False)))
         hit_ids = None
         hit_sig = None
         with self._prompt_cache_lock:
@@ -16933,6 +16996,9 @@ class Service:
             kw = hy4_dialect.template_kwargs(kwargs)
         elif effort_at_end:
             kw = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kw}
+        elif self.qwen4 and self.qwen4_same_prefix and off:
+            kw = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kw,
+                  "enable_thinking": True, "reasoning_effort": "low"}
         else:
             kw = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kw,
                   "enable_thinking": not off}
@@ -20666,11 +20732,17 @@ def make_handler(svc: Service):
                 self.end_headers()
                 self.wfile.write(body)
             elif path in ("/health", "/api/health"):
-                self._json(200, {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
-                                 "images": svc.vision is not None or svc.has_vision(), "api_key": bool(svc.api_key),
-                                 "image_generation": svc.images is not None, "api_monitor": svc.api_monitor,
-                                 "cvec": dict(CVEC_STATE),
-                                 "loaded": svc.loaded(), "service": "strata"})
+                dedup = bool(vision_preencode.enabled() and bool(svc.api_key))
+                self._json(
+                    200,
+                    {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
+                     "images": svc.vision is not None or svc.has_vision(), "api_key": bool(svc.api_key),
+                     "linger_frame_dedup": dedup,
+                     "image_generation": svc.images is not None, "api_monitor": svc.api_monitor,
+                     "cvec": dict(CVEC_STATE),
+                     "loaded": svc.loaded(), "service": "strata"},
+                    headers={"X-Linger-Frame-Dedup": "1"} if dedup else None,
+                )
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
                 f = svc.images.file(path[len("/v1/images/files/"):]) if svc.images is not None else None
@@ -20728,7 +20800,8 @@ def make_handler(svc: Service):
                     self._json(200, svc.slots_status())
             elif path == "/v1/status":
                 if self._authorized():
-                    self._json(200, svc.v1_status())
+                    dedup = bool(vision_preencode.enabled() and bool(svc.api_key))
+                    self._json(200, svc.v1_status(), headers={"X-Linger-Frame-Dedup": "1"} if dedup else None)
             elif path in ("/api/models", "/api/models/current"):
                 if self._authorized():
                     models = svc.models()
@@ -22643,6 +22716,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "model_arch": "qwen4exp" if cfg.get("arch") == "qwen4exp" else (
             None if poly_engine(cfg) else cfg.get("arch") or "qwen4exp"),
         "answer_room": cfg.get("answer_room") is not False,                 # 0.1.45: see ANSWER_ROOM_MIN_CAP
+        "qwen4_same_prefix": parse_qwen4_same_prefix(cfg),
     }
 
 
