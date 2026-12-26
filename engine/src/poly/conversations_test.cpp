@@ -24562,6 +24562,130 @@ void kv_cow_review_fixes_test() {
     }
 }
 
+void pinned_turn0_prescreenshot_protection_and_state_arena_test() {
+    // 1. Pinned Turn-0 pre-screenshot checkpoint survives 20+ rolling multimodal turns & rolling checkpoint LRU.
+    {
+        CacheOptions o = options(64, 4);
+        o.checkpoints = 4;
+        o.every = 64;
+        o.pin_mib = 16;
+        o.radix_prefix = true;
+        Chat c(o);
+        std::vector<int32_t> turn0_sys = text(55741, 200);
+        c.ask(turn0_sys, 0);
+        check(c.kept.pin_current("turn0_sys", true) == Restored::ok,
+              "M2-1 pin: pinned Turn-0 pre-screenshot prefix");
+
+        // Run 10 multimodal turns with negative image tokens and rolling checkpoints (> o.checkpoints = 4),
+        // then simulate image-pruning returning to Turn-0 boundary + new screenshot!
+        std::vector<int32_t> convo = turn0_sys;
+        for (int turn = 1; turn <= 10; ++turn) {
+            convo.push_back(-10 - turn);
+            convo.push_back(-20 - turn);
+            const std::vector<int32_t> turn_text = text(56000 + turn * 100, 70);
+            convo.insert(convo.end(), turn_text.begin(), turn_text.end());
+            c.ask(convo, 0);
+        }
+        // New request after pruning all old screenshots back to Turn-0 system prompt + fresh screenshot:
+        std::vector<int32_t> after_prune = turn0_sys;
+        after_prune.push_back(-99);
+        const std::vector<int32_t> fresh_q = text(59900, 40);
+        after_prune.insert(after_prune.end(), fresh_q.begin(), fresh_q.end());
+        const int64_t r = c.kept.resume(after_prune);
+        check(r == (int64_t) turn0_sys.size(),
+              "M2-1 pin: Turn-0 pre-screenshot checkpoint survived rolling turns & restored at 200");
+
+        // Even when resuming from `pinned_` into `cur()` and advancing through multiple rolling checkpoints,
+        // `cur().marks` retains the Turn-0 `last_prefix` checkpoint across drop_for_current().
+        std::vector<int32_t> rolling = after_prune;
+        for (int t = 1; t <= 8; ++t) {
+            const std::vector<int32_t> chunk = text(58000 + t * 100, 80);
+            rolling.insert(rolling.end(), chunk.begin(), chunk.end());
+            c.ask(rolling, 0);
+        }
+        check(c.kept.cur_has_mark((int64_t) turn0_sys.size()),
+              "M2-1 pin: live slot kept Turn-0 last_prefix checkpoint across 8 rolling mark() evictions");
+    }
+
+    // 2. Under tight pin_mib, fit_pins() evicts image-bearing pins before pre-screenshot Turn-0 pins.
+    {
+        CacheOptions o = options(0, 1);
+        o.pin_mib = 3; // each 500-token pin with marks at 499 & 500 takes ~1.18 MiB; 2 fit (2.36 MiB), 3rd evicts 1.
+        Chat bounded(o);
+        bounded.e.state = 600 << 10;
+        std::vector<int32_t> sys_pin = text(101, 500);
+        bounded.ask(sys_pin, 0);
+        check(bounded.kept.pin_current("sys_turn0", true) == Restored::ok,
+              "M2-1 pin: pre-screenshot Turn-0 pin fits");
+        std::vector<int32_t> img_pin = text(202, 200);
+        img_pin.push_back(-1);
+        const std::vector<int32_t> tail = text(203, 299);
+        img_pin.insert(img_pin.end(), tail.begin(), tail.end());
+        bounded.ask(img_pin, 0);
+        check(bounded.kept.pin_current("img_pin", true) == Restored::ok,
+              "M2-1 pin: image-bearing pin fits by replacing/evicting");
+        std::vector<int32_t> sys_pin2 = text(303, 500);
+        bounded.ask(sys_pin2, 0);
+        check(bounded.kept.pin_current("sys_turn0_b", true) == Restored::ok,
+              "M2-1 pin: adding second pre-screenshot pin evicts image-bearing pin first");
+        check(bounded.kept.pinned_tokens("img_pin") == 0 &&
+              bounded.kept.pinned_tokens("sys_turn0") == 500,
+              "M2-1 pin: image-bearing pin evicted while Turn-0 pre-screenshot pin survived");
+    }
+
+    // 3. StateArenaPolicy resolution & Conversations VRAM tiering enforcement.
+    {
+        using strata::poly::StateArenaPolicy;
+        using strata::poly::StateArenaTier;
+        using strata::poly::resolve_state_arena_policy;
+        const StateArenaPolicy m5_64g =
+            resolve_state_arena_policy(uint64_t{64} << 30, /*is_unified=*/true);
+        check(m5_64g.tier == StateArenaTier::vram_cow && m5_64g.allow_vram_cow &&
+                  m5_64g.vram_park_mib == 4096 && !m5_64g.park_async,
+              "M2-1 arena: 64 GiB Apple Silicon UMA selects vram_cow bounded at 4096 MiB");
+
+        const StateArenaPolicy m5_128g =
+            resolve_state_arena_policy(uint64_t{128} << 30, /*is_unified=*/true);
+        check(m5_128g.tier == StateArenaTier::vram_cow && m5_128g.vram_park_mib == 4096,
+              "M2-1 arena: 128 GiB M5 UMA caps vram_park_mib at 4096 MiB without starving weights");
+
+        const StateArenaPolicy gpu_48g =
+            resolve_state_arena_policy(uint64_t{48} << 30, /*is_unified=*/false);
+        check(gpu_48g.tier == StateArenaTier::vram_cow && gpu_48g.vram_park_mib == 4096,
+              "M2-1 arena: 48 GiB GPU selects vram_cow");
+
+        const StateArenaPolicy gpu_24g =
+            resolve_state_arena_policy(uint64_t{24} << 30, /*is_unified=*/false);
+        check(gpu_24g.tier == StateArenaTier::host_async && !gpu_24g.allow_vram_cow &&
+                  gpu_24g.vram_park_mib == 0 && gpu_24g.park_async,
+              "M2-1 arena: 24 GiB discrete GPU selects host_async with vram_park_mib=0");
+
+        const StateArenaPolicy gpu_8g =
+            resolve_state_arena_policy(uint64_t{8} << 30, /*is_unified=*/false);
+        check(gpu_8g.tier == StateArenaTier::host_async && gpu_8g.vram_park_mib == 0 && gpu_8g.park_async,
+              "M2-1 arena: 8 GiB discrete GPU selects host_async with vram_park_mib=0");
+
+        // Conversations respects park_vram_mib == 0 by disabling GPU KV-CoW capture.
+        struct FakeKvCow : Fake {
+            bool supports_kv_cow_prefix() const { return true; }
+            int64_t kv_cow_idx_block() const { return 64; }
+            int64_t kv_cow_min_len() const { return 64; }
+            size_t kv_cow_capture_bytes(int64_t = -1) const { return size_t{64} << 20; }
+        };
+        FakeKvCow fk;
+        CacheOptions off_opt = options(64, 2);
+        off_opt.auto_prefix_mib = 256;
+        off_opt.park_vram_mib = 0;
+        off_opt.park_async = true;
+        Conversations<FakeKvCow> host_only(fk, off_opt);
+        check(host_only.state_arena_tier() == StateArenaTier::host_async &&
+                  host_only.park_vram_mib() == 0 &&
+                  host_only.park_async_enabled() &&
+                  !host_only.can_admit_kv_cow_capture(256),
+              "M2-1 arena: park_vram_mib=0 disables GPU KV-CoW capture and activates host_async tier");
+    }
+}
+
 int main() {
     spill();
     spill_read_pin_releases_heap();
@@ -25248,6 +25372,7 @@ int main() {
             }
         }
     }
+    pinned_turn0_prescreenshot_protection_and_state_arena_test();
     std::printf("conversations_test: %d checks passed\n", checks);
     return 0;
 }

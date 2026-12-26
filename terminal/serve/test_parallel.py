@@ -3913,5 +3913,63 @@ class SharedPrefixTokCacheTests(unittest.TestCase):
         self.assertEqual(svc_can._shared_prefix_inflight, {})
 
 
+class ParallelLoadsEndpointTests(unittest.TestCase):
+    """M2-1: GET /v1/loads across --parallel batch slots."""
+
+    def test_v1_loads_reports_batch_slot_phases_and_idle(self):
+        tok = ByteTokenizer()
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / "fake_batch.py"
+            script.write_text(FAKE_BATCH, encoding="utf-8")
+            real_popen = server.subprocess.Popen
+            with mock.patch.object(
+                server.subprocess, "Popen",
+                lambda cmd, **kw: real_popen([sys.executable, str(script), *cmd[1:]], **kw),
+            ):
+                eng = StrataEngine("strata", ["--batch", "2"], cwd=d)
+            svc = Service(eng, tok, ChatTemplate(Path(__file__).parent / "chat_template.jinja"))
+            svc.api_key = "k"
+            httpd = serve(svc, port=0)
+            port = httpd.server_address[1]
+            try:
+                def get_loads():
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v1/loads",
+                        headers={"Authorization": "Bearer k"},
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        return r.status, json.loads(r.read().decode("utf-8"))
+
+                code, body = get_loads()
+                self.assertEqual(code, 200)
+                self.assertTrue(body["idle"])
+                self.assertEqual(body["in_flight"], 0)
+                self.assertEqual(body["queued"], 0)
+                self.assertEqual(len(body["slots"]), 2)
+                self.assertTrue(all(sl["phase"] == "idle" and not sl["is_processing"] for sl in body["slots"]))
+
+                # Simulate an active generating slot and verify idle becomes False immediately.
+                eng.slot_live[0] = {"state": "decoding", "prompt_tokens": 128, "generated": 4, "first_token": time.time()}
+                with svc.status_lock:
+                    svc.live_reqs[1] = ({"busy": True}, [])
+                    svc.status["busy"] = True
+                try:
+                    _, busy_body = get_loads()
+                    self.assertFalse(busy_body["idle"])
+                    self.assertEqual(busy_body["in_flight"], 1)
+                    self.assertTrue(busy_body["busy"])
+                    self.assertEqual(busy_body["slots"][0], {"id": 0, "phase": "generating", "is_processing": True})
+                    self.assertEqual(busy_body["slots"][1], {"id": 1, "phase": "idle", "is_processing": False})
+                finally:
+                    eng.slot_live[0] = None
+                    with svc.status_lock:
+                        svc.live_reqs.clear()
+                        svc.status["busy"] = False
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                eng.close()
+
+
 if __name__ == "__main__":
     unittest.main()

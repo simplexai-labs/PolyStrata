@@ -238,6 +238,7 @@ from serve.server_parts.engines import (  # noqa: F401  (moved unchanged, file s
     btrace,
     card_note,
     card_roles_lines,
+    configure_poly_state_arena_env,
     conversation_cache_view,
     conversation_slots,
     cpu_isa_words,
@@ -276,6 +277,9 @@ from serve.server_parts.engines import (  # noqa: F401  (moved unchanged, file s
     parse_hip_devices,
     parse_stage_in_flight_sample,
     pick_hip_devices,
+    poly_state_arena_args,
+    poly_state_arena_policy,
+    poly_state_arena_status,
     pool_cores_args,
     profile_shape,
     read_engine_stage_log,
@@ -11098,6 +11102,13 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         if cfg.get("pool_uncached") is True and "--pool-uncached" not in args and "--no-pool-uncached" not in args:
             args.append("--pool-uncached")
         args += poly_basinkv_args(cfg, args)
+        if (
+            cfg.get("state_arena") is True
+            or cfg.get("state_arena_tier") in ("auto", "vram_cow", "host_async")
+            or cfg.get("basinkv") is True
+        ):
+            sa_vram, sa_unified = _poly_state_arena_budgets(cfg)
+            args += poly_state_arena_args(cfg, args, vram_mib=sa_vram, unified_ram_mib=sa_unified)
         if cfg.get("_cli_prefill_cache_bias"):
             args = _strip_flag_with_val(args, "--prefill-cache-bias")
             bias_val = cfg.get("prefill_cache_bias")
@@ -11644,6 +11655,9 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
     if cfg.get("trace_events") is False:             # strata-poly also checks the environment directly
         env.pop("STRATA_TRACE_EVENTS", None)
     configure_conv_disk_env(env, cfg)                # opt-in async conversation disk-tier env vars (W1-E)
+    if poly_engine(cfg):
+        sa_vram, sa_unified = _poly_state_arena_budgets(cfg)
+        configure_poly_state_arena_env(env, cfg, vram_mib=sa_vram, unified_ram_mib=sa_unified)
     if is_qwen4_cfg(cfg):                            # #8413: Windows Qwen4 keeps host RAM free (STRATA_RAM_KEEP_GIB)
         qwen4_with_ram_keep_env(cfg, user_args.merge(list(cfg.get("args") or []), user_args.capture(cfg)), env)
     # #6497: honor an explicit CPU thread cap (`--pool-workers N` or `threads`) in OpenMP/BLAS runtimes too unless
@@ -15263,6 +15277,15 @@ class Service:
                          "last_request_at": int(last_at) if last_at else None},
             "slots": self.slots_status(queued=queued),
             "last_timings": last_t,
+            "state_arena": poly_state_arena_status(
+                self.engine,
+                total_vram_mib=(
+                    scaled(hw.get("gpu_mem_total"), 2 ** 20)
+                    or eng_info.get("vram_total_mib")
+                    or (int(_darwin_total_ram_bytes() >> 20) if sys.platform == "darwin" and _darwin_total_ram_bytes() else None)
+                ),
+                unified=(sys.platform == "darwin" and str(getattr(self.engine, "backend", "metal") or "metal").lower() == "metal"),
+            ),
             "vram": dict((getattr(self.engine, "info", {}) or {}).get("vram") or {},
                          elastic=bool((getattr(self.engine, "info", {}) or {}).get("vram_elastic"))),
             "machine": {
@@ -15272,6 +15295,36 @@ class Service:
                         "temp_c": hw.get("gpu_temp"), "power_w": hw.get("gpu_power")} if static.get("gpu_name") else None,
                 "ram": {"used_gib": scaled(hw.get("ram_used"), 2 ** 30, 1),
                         "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None}}
+
+    def v1_loads(self) -> dict:
+        """GET /v1/loads: non-blocking idle/load probe for proactive clients (e.g. Skydive HOL-blocking guard)."""
+        with self.status_lock:
+            s = dict(self.status)
+            busy = bool(s.get("busy"))
+            live_count = len(self.live_reqs)
+            real_pending = int(getattr(self, "real_requests_pending", 0) or 0)
+            adm_reserved = int(getattr(self, "admission_reserved", 0) or 0)
+        queued = self.queued_requests()
+        running = live_count if self.live_reqs else int(busy)
+        in_flight = max(running, real_pending, max(0, adm_reserved - queued))
+        slots_raw = self.slots_status(queued=queued)
+        slots = [
+            {
+                "id": int(sl["id"]),
+                "phase": str(sl["phase"]),
+                "is_processing": bool(sl["is_processing"]),
+            }
+            for sl in slots_raw
+        ]
+        all_slots_idle = all((not sl["is_processing"]) and sl["phase"] == "idle" for sl in slots)
+        idle = (in_flight == 0) and (queued == 0) and (not busy) and all_slots_idle
+        return {
+            "in_flight": in_flight,
+            "queued": queued,
+            "busy": busy,
+            "idle": idle,
+            "slots": slots,
+        }
 
     def _tpl_cache_put(self, cache: collections.OrderedDict, key, value, limit: int = 8) -> None:
         with self._prompt_cache_lock:
@@ -17034,6 +17087,24 @@ class Service:
             n += 1
         return n
 
+    def _prefix_slice_has_image_tokens(self, prefix_ids) -> bool:
+        marks = getattr(self, "image_marks", None)
+        if not marks or not prefix_ids:
+            return False
+        mark, before, _ = marks
+        check_ids: set[int] = set()
+        for tok_str in (mark, before):
+            if tok_str:
+                try:
+                    enc = self.tok.encode(tok_str, parse_special=True)
+                except Exception:
+                    enc = None
+                if enc:
+                    check_ids.add(enc[0])
+        if not check_ids:
+            return False
+        return any(t in check_ids for t in prefix_ids)
+
     def resolve_prefix(self, spec, messages, tools, kwargs, ids, has_images=False) -> dict:
         """R1: `"strata_prefix"` marks the start of the prompt as a shared read-only prefix: a long document that many
         short questions follow.  Three ways to say where it ends: `{"messages": K}` (the first K messages), `{"message":
@@ -17051,9 +17122,6 @@ class Service:
         for k, v in spec.items():
             if not isinstance(v, int) or isinstance(v, bool) or v < (0 if k == "message" else 1):
                 raise ValueError(f"strata_prefix.{k}: a whole number ({'0' if k == 'message' else '1'} or more)")
-        if has_images:
-            print("[strata] strata_prefix ignored: the request has images", flush=True)
-            return {}
         what = ",".join(f"{k}={v}" for k, v in spec.items())
 
         def safe_head_ids(msgs):
@@ -17067,11 +17135,17 @@ class Service:
 
         if "tokens" in spec:
             n = spec["tokens"]
+            if has_images and self._prefix_slice_has_image_tokens(ids[:n]):
+                print("[strata] strata_prefix ignored: the prefix slice has images", flush=True)
+                return {}
         elif "messages" in spec:
             k = spec["messages"]
             if k >= len(messages):
                 print(f"[strata] strata_prefix.messages={k} ignored: the request has {len(messages)} message(s) and the "
                       "prefix must leave at least the last one", flush=True)
+                return {}
+            if has_images and images_of(messages[:k]):
+                print("[strata] strata_prefix ignored: the prefix slice has images", flush=True)
                 return {}
             head = safe_head_ids(messages[:k])
             if head is None:
@@ -17083,11 +17157,17 @@ class Service:
             if not isinstance(text, str) or chars > len(text):
                 print(f"[strata] strata_prefix ignored: message {i} has no text of {chars} characters", flush=True)
                 return {}
+            if has_images and images_of(messages[:i]):
+                print("[strata] strata_prefix ignored: the prefix slice has images", flush=True)
+                return {}
             cut = messages[:i] + [{**messages[i], "content": text[:chars] + self.PREFIX_END}]
             head = safe_head_ids(cut)
             if head is None:
                 return {}
             n = self._lcp_len(head, ids)
+        if has_images and n > 0 and self._prefix_slice_has_image_tokens(ids[:n]):
+            print("[strata] strata_prefix ignored: the prefix slice has images", flush=True)
+            return {}
         if n < 1 or n >= len(ids) - 1:
             print(f"[strata] strata_prefix {what} ignored: it leaves no usable prefix of the {len(ids)}-token prompt "
                   f"(common start {n})", flush=True)
@@ -17290,9 +17370,9 @@ class Service:
         - When `anchor` is omitted/null (or absent), renders tools + leading system prompt turns, stopping before
           Inkling 2's `Thinking effort level:` turn and before any `<|message_user|>` turn.
         """
-        if has_images:
-            raise ValueError("strata_pin does not support requests containing images")
         sys_end = next((i for i, m in enumerate(messages) if m.get("role") not in ("system", "developer")), len(messages))
+        if has_images and images_of(messages[:sys_end]):
+            raise ValueError("strata_pin does not support requests whose pinned prefix contains images")
         head = None
         if anchor:
             anchor_found = False
@@ -17347,6 +17427,8 @@ class Service:
             n = self._lcp_len(head, ids)
         if n < 1:
             raise ValueError("strata_pin produced an empty static prefix")
+        if has_images and self._prefix_slice_has_image_tokens(ids[:n]):
+            raise ValueError("strata_pin does not support requests whose pinned prefix contains images")
         return list(ids[:n])
 
     def _pin_file_path(self, name: str, resident: str = "ram") -> str | None:
@@ -20802,6 +20884,9 @@ def make_handler(svc: Service):
                 if self._authorized():
                     dedup = bool(vision_preencode.enabled() and bool(svc.api_key))
                     self._json(200, svc.v1_status(), headers={"X-Linger-Frame-Dedup": "1"} if dedup else None)
+            elif path == "/v1/loads":
+                if self._authorized():
+                    self._json(200, svc.v1_loads())
             elif path in ("/api/models", "/api/models/current"):
                 if self._authorized():
                     models = svc.models()
@@ -22400,6 +22485,18 @@ VISION_NO_RESERVE_BY_DEFAULT = True
 
 
 DARWIN_SMALL_RAM_VISION_MAX_BYTES = 24 * (1 << 30)
+
+
+def _poly_state_arena_budgets(cfg: dict) -> tuple[float | None, float | None]:
+    """Return `(vram_mib, unified_ram_mib)` for `poly_state_arena_policy`."""
+    backend = str(cfg.get("backend") or ("metal" if sys.platform == "darwin" else "cuda")).strip().lower()
+    if backend == "metal" and sys.platform == "darwin":
+        ram = _darwin_total_ram_bytes()
+        return None, (float(ram) / float(1 << 20)) if ram else None
+    if backend in ("cuda", "hip") and sys.platform != "darwin":
+        mib = _cuda_gpu_total_mib(cfg)
+        return (float(mib) if mib else None), None
+    return None, None
 
 
 def _darwin_total_ram_bytes() -> int | None:
