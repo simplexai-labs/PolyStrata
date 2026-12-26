@@ -5518,10 +5518,23 @@ class StrataEngine:
             return False, True, None
         return True, False, min_rem
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, new: bool = False, prompt=None):
+    def _take_control(
+        self,
+        cancel,
+        plen: int,
+        after_epoch: int | None = None,
+        new: bool = False,
+        prompt=None,
+        on_fg_preempt=None,
+        holding_nonpreemptable_slot: bool = False,
+    ):
         """Waits for the control lines (one prompt read at a time), yielding None heartbeats; False when cancelled.
         `after_epoch`: a request whose read gave way lets the requests waiting then go first.
-        `new`: the request's first admission (STRATA_ADMIT_SHORT_FIRST orders only these)."""
+        `new`: the request's first admission (STRATA_ADMIT_SHORT_FIRST orders only these).
+        `on_fg_preempt`: optional callback invoked under `self.slot_cv` when a background request yields to foreground,
+        allowing a preemptable slot-holder to drop its resident slot and avoid deadlocking `_fg_admitting`.
+        `holding_nonpreemptable_slot`: when True, only yields to foreground waiters competing for `ctl` (not `_fg_admitting`),
+        so non-preemptable background requests can re-enter `BGEN`, finish, and free their slot for foreground."""
         my_priority = self._request_priority(cancel)
         entry = [plen, time.monotonic(), new, prompt, cancel, my_priority]  # (length, arrival, new, prompt, cancel, priority)
         with self.slot_cv:
@@ -5546,7 +5559,14 @@ class StrataEngine:
                     # restart is under way it keeps waiting and goes on with the new engine.
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
-                    fg_wait = self._foreground_waiting_locked(exclude_entry=entry)
+                    has_preslot = getattr(cancel, "_strata_preslot", None) is not None
+                    fg_wait = self._foreground_waiting_locked(
+                        exclude_entry=entry,
+                        include_admitting=not holding_nonpreemptable_slot,
+                    )
+                    if my_priority == PRIORITY_BACKGROUND and not has_preslot and on_fg_preempt is not None:
+                        if fg_wait or self._fg_admitting > 0:
+                            on_fg_preempt()
                     turn = (
                         after_epoch is None
                         or self.ctl_epoch > after_epoch
@@ -5556,7 +5576,7 @@ class StrataEngine:
                     co_yield, co_mine, _ = StrataEngine._co_ok_state_locked(self, cancel)
                     if co_yield:
                         turn = False
-                    elif my_priority == PRIORITY_BACKGROUND and fg_wait:
+                    elif my_priority == PRIORITY_BACKGROUND and fg_wait and not has_preslot:
                         turn = False
                     elif turn and new and ADMIT_SHORT_FIRST > 0 and not co_mine:
                         turn = self._admit_next() is entry
@@ -5586,8 +5606,18 @@ class StrataEngine:
                         self.ctl.release()
                         return False
                     with self.slot_cv:
+                        has_preslot = getattr(cancel, "_strata_preslot", None) is not None
                         co_yield, co_mine, _ = StrataEngine._co_ok_state_locked(self, cancel)
-                        fg_block = my_priority == PRIORITY_BACKGROUND and self._foreground_waiting_locked(exclude_entry=entry)
+                        fg_block = (
+                            my_priority == PRIORITY_BACKGROUND
+                            and not has_preslot
+                            and self._foreground_waiting_locked(
+                                exclude_entry=entry,
+                                include_admitting=not holding_nonpreemptable_slot,
+                            )
+                        )
+                        if fg_block and on_fg_preempt is not None:
+                            on_fg_preempt()
                         first = False if (co_yield or fg_block) else (
                             True if (not (new and ADMIT_SHORT_FIRST > 0) or co_mine) else (self._admit_next() is entry)
                         )
@@ -5617,6 +5647,14 @@ class StrataEngine:
                         # #4738 (PR #4738's approach): the turn was read, and the lock given up, before this wait: a
                         # notification sent in between is gone.  Read it again under the lock and only wait when this
                         # request still has to.
+                        has_preslot = getattr(cancel, "_strata_preslot", None) is not None
+                        fg_wait_now = self._foreground_waiting_locked(
+                            exclude_entry=entry,
+                            include_admitting=not holding_nonpreemptable_slot,
+                        )
+                        if my_priority == PRIORITY_BACKGROUND and not has_preslot and on_fg_preempt is not None:
+                            if fg_wait_now or self._fg_admitting > 0:
+                                on_fg_preempt()
                         eligible = (
                             after_epoch is None
                             or self.ctl_epoch > after_epoch
@@ -5626,7 +5664,7 @@ class StrataEngine:
                         co_yield, co_mine, co_wait_rem = StrataEngine._co_ok_state_locked(self, cancel)
                         if co_yield:
                             eligible = False
-                        elif my_priority == PRIORITY_BACKGROUND and self._foreground_waiting_locked(exclude_entry=entry):
+                        elif my_priority == PRIORITY_BACKGROUND and fg_wait_now and not has_preslot:
                             eligible = False
                         elif eligible and new and ADMIT_SHORT_FIRST > 0 and not co_mine:
                             eligible = self._admit_next() is entry
@@ -8078,9 +8116,40 @@ class StrataEngine:
                         holding = False
                         with self.slot_cv:
                             epoch = self.ctl_epoch
+                        def _drop_yielded_slot_for_fg_locked():
+                            nonlocal slot, gen0, slot_read_so_far, phase, has_decode_permit
+                            if slot is None or self.gen != born:
+                                return
+                            fg_slots = self.__dict__.setdefault("_fg_preempt_slots", set())
+                            if slot not in fg_slots and not (
+                                self._fg_admitting > 0 and self._free_batch_slots_locked() < self._fg_admitting
+                            ):
+                                return
+                            if has_decode_permit:
+                                active_decode.discard(slot)
+                                has_decode_permit = False
+                            self.slot_live[slot] = None
+                            self.slot_busy[slot] = False
+                            slot_prio = self.__dict__.get("slot_priority")
+                            if slot_prio is not None and slot < len(slot_prio):
+                                slot_prio[slot] = None
+                            slot_pre = self.__dict__.get("slot_preemptable")
+                            if slot_pre is not None and slot < len(slot_pre):
+                                slot_pre[slot] = False
+                            active_prompts = self.__dict__.get("slot_active_prompt")
+                            if active_prompts is not None and slot < len(active_prompts):
+                                active_prompts[slot] = []
+                            self.slot_claims.discard(slot)
+                            paused_slots.discard(slot)
+                            fg_slots.discard(slot)
+                            slot, gen0, slot_read_so_far = None, None, 0
+                            phase = "none"
+                            self.slot_cv.notify_all()
                         ok = yield from self._take_control(
                             cancel, 1 if out else self._estimate_waiter_unread(prompt, embeddings=embeddings, cvec=my_cvec),
                             after_epoch=epoch,
+                            on_fg_preempt=_drop_yielded_slot_for_fg_locked if (slot is not None and _is_fg_preemptable()) else None,
+                            holding_nonpreemptable_slot=bool(slot is not None and not _is_fg_preemptable()),
                         )
                         if not ok:
                             return
@@ -8204,8 +8273,40 @@ class StrataEngine:
                         if dropped_slot_for_fg:
                             continue
                         if not holding:
+                            def _drop_resuming_slot_for_fg_locked():
+                                nonlocal slot, gen0, slot_read_so_far, resuming_slot, phase, has_decode_permit
+                                if slot is None or self.gen != born:
+                                    return
+                                fg_slots = self.__dict__.setdefault("_fg_preempt_slots", set())
+                                if slot not in fg_slots and not (
+                                    self._fg_admitting > 0 and self._free_batch_slots_locked() < self._fg_admitting
+                                ):
+                                    return
+                                if has_decode_permit:
+                                    active_decode.discard(slot)
+                                    has_decode_permit = False
+                                self.slot_live[slot] = None
+                                self.slot_busy[slot] = False
+                                slot_prio = self.__dict__.get("slot_priority")
+                                if slot_prio is not None and slot < len(slot_prio):
+                                    slot_prio[slot] = None
+                                slot_pre = self.__dict__.get("slot_preemptable")
+                                if slot_pre is not None and slot < len(slot_pre):
+                                    slot_pre[slot] = False
+                                active_prompts = self.__dict__.get("slot_active_prompt")
+                                if active_prompts is not None and slot < len(active_prompts):
+                                    active_prompts[slot] = []
+                                self.slot_claims.discard(slot)
+                                paused_slots.discard(slot)
+                                fg_slots.discard(slot)
+                                slot, gen0, slot_read_so_far = None, None, 0
+                                resuming_slot = False
+                                phase = "none"
+                                self.slot_cv.notify_all()
                             ok = yield from self._take_control(
                                 cancel, 1 if out else self._estimate_waiter_unread(prompt, embeddings=embeddings, cvec=my_cvec),
+                                on_fg_preempt=_drop_resuming_slot_for_fg_locked if (slot is not None and _is_fg_preemptable()) else None,
+                                holding_nonpreemptable_slot=bool(slot is not None and not _is_fg_preemptable()),
                             )
                             if not ok:
                                 return
@@ -8213,6 +8314,8 @@ class StrataEngine:
                                 holding = True
                                 raise EngineDied("the engine restarted while this request waited for it; it was not completed")
                             holding = True
+                            if slot is None:
+                                continue
                     resuming_slot = False
                     while not sq[slot].empty():
                         sq[slot].get_nowait()
@@ -11301,7 +11404,7 @@ def effort_end_args(cfg: dict, exe: str, tok) -> list[str] | None:
     pos = effective_effort_position(cfg, exe, tok)
     if pos == "start":
         return None
-    if _is_poly_binary(cfg, exe):
+    if _is_poly_binary(cfg, exe) or _is_qwen4_effort_config(cfg, exe, tok):
         return None
     try:
         with open(engine_binary(exe, cfg), "rb") as f:
@@ -11594,9 +11697,16 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         if cfg.get("pool_uncached") is True and "--pool-uncached" not in args and "--no-pool-uncached" not in args:
             args.append("--pool-uncached")
         args += poly_basinkv_args(cfg, args)
-        if poly_state_arena_opted_in(cfg) or cfg.get("basinkv") is True:
+        if poly_state_arena_opted_in(cfg):
             sa_vram, sa_unified = _poly_state_arena_budgets(cfg)
-            args += poly_state_arena_args(cfg, args, vram_mib=sa_vram, unified_ram_mib=sa_unified)
+            engine_exe_sa = exe or cfg.get("exe")
+            args += poly_state_arena_args(
+                cfg,
+                args,
+                vram_mib=sa_vram,
+                unified_ram_mib=sa_unified,
+                takes_flag=(lambda flag: engine_has_text(engine_exe_sa, flag.encode())) if engine_exe_sa else None,
+            )
         if cfg.get("_cli_prefill_cache_bias"):
             args = _strip_flag_with_val(args, "--prefill-cache-bias")
             bias_val = cfg.get("prefill_cache_bias")
@@ -15714,7 +15824,7 @@ class Service:
         eng_info = getattr(self.engine, "info", None) or {}
         return eng_info.get("ephemeral_transactional") in (1, True, "1")
 
-    def v1_status(self) -> dict:
+    def v1_status(self, *, loopback: bool | None = None) -> dict:
         """GET /v1/status: what this server is and does, for a client that would rather ask than guess (a front-end
         that polls its OpenAI-compatible server's status, collabosm's for one): the model and its window, images,
         the APIs, what is running, and the last request's timings in llama.cpp's names.  /metrics has the rest."""
@@ -15757,7 +15867,7 @@ class Service:
             "reasoning_effort": self.reasoning_effort_info(),
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "available": images, "error": None},
-            "vision_shm": self.vision_shm_input_enabled(),
+            "vision_shm": bool(self.vision_shm_input_enabled() and (True if loopback is None else loopback)),
             "linger_frame_dedup": bool(vision_preencode.enabled() and bool(self.api_key) and images),
             "image_generation": self.images.status() if self.images is not None else {"enabled": False},
             "activity": {"requests": totals["requests"] + running,
@@ -21451,7 +21561,7 @@ def make_handler(svc: Service):
                         hdrs["X-Linger-Frame-Dedup"] = "1"
                     if vshm:
                         hdrs["X-Skydive-Vision-Shm"] = "1"
-                    self._json(200, svc.v1_status(), headers=hdrs or None)
+                    self._json(200, svc.v1_status(loopback=self._is_loopback_client()), headers=hdrs or None)
             elif path == "/v1/loads":
                 if self._authorized():
                     self._json(200, svc.v1_loads())

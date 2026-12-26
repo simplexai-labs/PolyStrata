@@ -12756,16 +12756,10 @@ Engine::StateArenaTelemetry Engine::state_arena_telemetry() const {
     const int64_t tot_mib = vram_total_mib();
     t.total_vram_bytes = tot_mib > 0 ? (static_cast<uint64_t>(tot_mib) << 20) : 0;
 #endif
-    if (env_park_vram == 0) {
-        t.vram_park_mib = 0;
-    } else if (env_park_vram > 0) {
+    if (env_park_vram > 0) {
         t.vram_park_mib = env_park_vram;
-    } else if (t.kv_cow_active || t.basinkv_cow_active) {
-        constexpr uint64_t kHighVramThreshold = uint64_t{48} << 30;
-        if (t.total_vram_bytes >= kHighVramThreshold) {
-            const int64_t ten_pct = static_cast<int64_t>((t.total_vram_bytes >> 20) / 10);
-            t.vram_park_mib = std::min<int64_t>(4096, std::max<int64_t>(512, ten_pct));
-        }
+    } else {
+        t.vram_park_mib = 0;
     }
 
     if (t.kv_cow_active || t.basinkv_cow_active || t.vram_park_mib > 0) {

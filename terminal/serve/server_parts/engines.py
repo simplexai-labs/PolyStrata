@@ -1458,6 +1458,22 @@ def configure_poly_state_arena_env(
     return policy
 
 
+def _is_inkling2_cfg(cfg: dict, args: list[str]) -> bool:
+    parts = [
+        str(cfg.get("model") or ""),
+        str(cfg.get("path") or ""),
+        str(cfg.get("arch") or ""),
+        str(cfg.get("model_arch") or ""),
+    ]
+    for i, a in enumerate(args):
+        if a in ("--model", "-m") and i + 1 < len(args):
+            parts.append(args[i + 1])
+        elif a.startswith("--model="):
+            parts.append(a.split("=", 1)[1])
+    joined = " ".join(parts).lower()
+    return any(tok in joined for tok in ("inkling2", "inkling-2", "inkling_2"))
+
+
 def poly_state_arena_args(
     cfg: dict | None,
     args: list[str],
@@ -1466,13 +1482,13 @@ def poly_state_arena_args(
     unified_ram_mib: float | None = None,
     backend: str | None = None,
     platform_name: str | None = None,
+    takes_flag=None,
 ) -> list[str]:
     """Return optional CLI spawn flags for `strata-poly` VRAM-tiered state arena when opted in."""
     if not _is_poly_cfg_or_exe(cfg):
         return []
     cfg = cfg if isinstance(cfg, dict) else {}
-    arena_opt_in = poly_state_arena_opted_in(cfg)
-    if not arena_opt_in and cfg.get("basinkv") is not True:
+    if not poly_state_arena_opted_in(cfg):
         return []
     policy = poly_state_arena_policy(
         cfg,
@@ -1487,26 +1503,32 @@ def poly_state_arena_args(
     def _has_flag(flag: str) -> bool:
         return flag in arg_strs or any(a.startswith(flag + "=") for a in arg_strs)
 
-    if cfg.get("basinkv") is True and policy["tier"] == "vram_cow":
+    eff_backend = str(policy.get("backend") or "").strip().lower()
+    if (
+        cfg.get("basinkv") is True
+        and policy["tier"] == "vram_cow"
+        and eff_backend in ("cuda", "metal")
+        and not _is_inkling2_cfg(cfg, arg_strs)
+        and (takes_flag is None or takes_flag("--basinkv-pool-mib") is True)
+    ):
         pool_mib = cfg.get("basinkv_pool_mib")
         if not _has_flag("--basinkv-pool-mib") and not _has_flag("--basinkv-paged"):
             eff_pool = pool_mib if isinstance(pool_mib, int) and not isinstance(pool_mib, bool) and pool_mib > 0 else policy["basinkv_pool_mib"]
             if eff_pool > 0:
                 out += ["--basinkv-pool-mib", str(eff_pool)]
-    if arena_opt_in:
-        if (
-            policy["conversation_cache_mib"] > 0
-            and cfg.get("conversation_cache_mib") is None
-            and not _has_flag("--conversation-cache-mib")
-        ):
-            out += ["--conversation-cache-mib", str(policy["conversation_cache_mib"])]
-        if (
-            policy["tier"] == "vram_cow"
-            and policy["shared_prefix_mib"] > 0
-            and cfg.get("shared_prefix_mib") is None
-            and not _has_flag("--shared-prefix-mib")
-        ):
-            out += ["--shared-prefix-mib", str(policy["shared_prefix_mib"])]
+    if (
+        policy["conversation_cache_mib"] > 0
+        and cfg.get("conversation_cache_mib") is None
+        and not _has_flag("--conversation-cache-mib")
+    ):
+        out += ["--conversation-cache-mib", str(policy["conversation_cache_mib"])]
+    if (
+        policy["tier"] == "vram_cow"
+        and policy["shared_prefix_mib"] > 0
+        and cfg.get("shared_prefix_mib") is None
+        and not _has_flag("--shared-prefix-mib")
+    ):
+        out += ["--shared-prefix-mib", str(policy["shared_prefix_mib"])]
     return out
 
 

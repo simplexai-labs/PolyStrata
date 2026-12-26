@@ -4478,6 +4478,94 @@ class ParallelPriorityPreemptionTests(FakeEngineCase):
         self.assertNotIn(f"BSTOP {seeded_slot} active", log_lines)
         self.assertFalse(any(e.slot_busy))
 
+    def test_bg_slot_holders_waiting_in_take_control_do_not_deadlock_fg_admitting(self):
+        # Regression for Carbon High Finding #1 (P0):
+        # With --parallel 2 and both slots held by background requests blocked inside _take_control()
+        # when Foreground enters _fg_admitting=1, preemptable background slot-holders must drop their
+        # resident slot via on_fg_preempt so Foreground acquires a slot immediately without deadlocking,
+        # and non-preemptable background slot-holders must NOT be blocked by _fg_admitting.
+        self.start(2, more=["--batch-mtp"])
+        e = self.engine
+
+        # Case A: Preemptable background slot-holder in _take_control drops slot when _fg_admitting=1
+        dropped = []
+        e.slot_busy[0] = True
+        e.slot_busy[1] = True
+        e.slot_claims.update({0, 1})
+        e._fg_admitting = 1
+        e._fg_preempt_slots.add(0)
+
+        cancel_bg = threading.Event()
+        cancel_bg._strata_priority = "background"
+
+        def on_preempt():
+            if 0 in e.slot_claims:
+                e.slot_busy[0] = False
+                e.slot_claims.discard(0)
+                e._fg_preempt_slots.discard(0)
+                dropped.append(0)
+                e.slot_cv.notify_all()
+
+        done_bg = threading.Event()
+
+        def run_bg_take():
+            gen = e._take_control(cancel_bg, 64, on_fg_preempt=on_preempt)
+            try:
+                for _ in gen:
+                    pass
+            finally:
+                done_bg.set()
+                if e.ctl.locked():
+                    try:
+                        e.ctl.release()
+                    except RuntimeError:
+                        pass
+
+        th = threading.Thread(target=run_bg_take)
+        th.start()
+        deadline = time.monotonic() + 3.0
+        while not dropped and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(dropped, [0], "preemptable background waiting in _take_control must drop its slot for _fg_admitting")
+        self.assertFalse(e.slot_busy[0])
+        cancel_bg.set()
+        with e.slot_cv:
+            e.slot_cv.notify_all()
+        th.join(timeout=3.0)
+        self.assertFalse(th.is_alive())
+
+        # Case B: Non-preemptable background slot-holder (holding_nonpreemptable_slot=True) is NOT
+        # deadlocked by _fg_admitting=1 (so it can re-enter BGEN, finish decoding, and free its slot).
+        cancel_np = threading.Event()
+        cancel_np._strata_priority = "background"
+        acquired_np = []
+
+        def run_np_take():
+            gen = e._take_control(cancel_np, 1, holding_nonpreemptable_slot=True)
+            ok = False
+            try:
+                while True:
+                    next(gen)
+            except StopIteration as stop:
+                ok = bool(stop.value)
+            acquired_np.append(ok)
+            if ok:
+                e.ctl.release()
+
+        th_np = threading.Thread(target=run_np_take)
+        th_np.start()
+        th_np.join(timeout=3.0)
+        self.assertFalse(th_np.is_alive(), "non-preemptable background slot-holder must not deadlock on _fg_admitting")
+        self.assertEqual(acquired_np, [True])
+
+        # Clean up synthetic state
+        with e.slot_cv:
+            e._fg_admitting = 0
+            e.slot_busy[1] = False
+            e.slot_claims.discard(1)
+            e._fg_preempt_slots.clear()
+            e.slot_cv.notify_all()
+
 
 if __name__ == "__main__":
     unittest.main()

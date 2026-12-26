@@ -1024,10 +1024,6 @@ public:
                 last_resumed_yielded_unread_ = cur().yielded_unread;
                 cur().yielded_unread = 0;
             }
-            if (best_pin < pinned_.size() && best_far == at && at > 0 && has_mark(cur(), at)) {
-                if (at > cur().last_prefix) cur().last_prefix = at;
-                if (at > cur().known_prefix) cur().known_prefix = at;
-            }
             if (best_pin < pinned_.size() && best_far == at && at > 0) pinned_[best_pin].stamp = clock_;
             if (best_auto < auto_prefixes_.size() && best_auto_far == at && at > 0) auto_prefixes_[best_auto].stamp = clock_;
             cur().expected_turn = -1;
@@ -1116,6 +1112,13 @@ public:
         if (!promote_deeper && !fresh_capture) return 0;
         const int64_t blk = cow2_idx_block();
         if (blk <= 0 || at <= 0 || (at % blk) != 0 || at <= cow2_min_len() || len(s) < at) return 0;
+        if (effective_park_vram_mib_ == 0) return 0;
+        if (effective_park_vram_mib_ > 0 && cow2_has_capture_bytes()) {
+            const size_t vram_budget = static_cast<size_t>(effective_park_vram_mib_) << 20;
+            const size_t est = cow2_capture_bytes(at);
+            const size_t cur_vram = cow2_total_prefix_bytes();
+            if (est > vram_budget || cur_vram > vram_budget - est) return 0;
+        }
         for (int64_t i = 0; i < at; ++i)
             if (s.seq[(size_t) i] < 0) return 0;
         const uint64_t id = cow2_capture_keep_live(at);
@@ -4733,11 +4736,17 @@ private:
         if (!need_capture) {
             id = s.kv_cow_id;
         } else {
+            if (effective_park_vram_mib_ == 0) return Restored::other;
             if (cow2_has_capture_bytes()) {
                 const size_t est_cow = cow2_capture_bytes(cow_len);
                 const size_t est_total = (est_cow > SIZE_MAX - tail_bytes) ? SIZE_MAX : (est_cow + tail_bytes);
+                if (effective_park_vram_mib_ > 0 &&
+                    est_cow > (static_cast<size_t>(effective_park_vram_mib_) << 20)) {
+                    // Prospective GPU KV-CoW slab exceeds STRATA_PARK_VRAM_MIB; fall back cleanly to host-RAM pin_auto_prefix.
+                    return Restored::other;
+                }
                 if (est_total > budget || (auto_admit && !auto_admit(est_total)) ||
-                    !fit_auto_pins(cur_blobs, est_total, keep_ptr)) {
+                    !fit_auto_pins(cur_blobs, tail_bytes, keep_ptr, 0, est_cow)) {
                     // Do not split live buffers when the prospective slab + tail cannot fit; let host-RAM pin_auto_prefix try `[0, at)`.
                     return Restored::other;
                 }
@@ -4943,17 +4952,18 @@ private:
         return total;
     }
     bool fit_auto_pins(const std::vector<const Blob*>& cur_blobs, size_t tail_bytes, size_t* keep_idx = nullptr,
-                       uint64_t cur_kv_cow_id = 0) {
+                       uint64_t cur_kv_cow_id = 0, size_t extra_vram_cow_bytes = 0) {
         if (o_.auto_prefix_mib < 1 || o_.auto_prefix_slots < 1) return false;
         const size_t budget = (size_t) o_.auto_prefix_mib << 20;
         const size_t vram_cow_budget =
             effective_park_vram_mib_ > 0 ? (static_cast<size_t>(effective_park_vram_mib_) << 20) : SIZE_MAX;
         size_t alone = tail_bytes;
-        size_t alone_vram_cow = 0;
+        size_t alone_vram_cow = extra_vram_cow_bytes;
         if (cur_kv_cow_id != 0 && !is_pinned_kv_cow(cur_kv_cow_id)) {
-            alone_vram_cow = cow2_bytes(cur_kv_cow_id);
-            alone += alone_vram_cow;
+            const size_t cow_sz = cow2_bytes(cur_kv_cow_id);
+            alone_vram_cow = (alone_vram_cow > SIZE_MAX - cow_sz) ? SIZE_MAX : (alone_vram_cow + cow_sz);
         }
+        alone = (alone > SIZE_MAX - alone_vram_cow) ? SIZE_MAX : (alone + alone_vram_cow);
         for (const Blob* b : cur_blobs)
             if (b && !is_pinned_blob(b)) alone += b->bytes();
         if (alone > budget || alone_vram_cow > vram_cow_budget) return false;
@@ -4980,7 +4990,7 @@ private:
             std::vector<const Blob*> seen;
             for (const Blob* b : cur_blobs)
                 if (b) seen.push_back(b);
-            size_t cow_total = 0;
+            size_t cow_total = extra_vram_cow_bytes;
             std::vector<uint64_t> seen_cow2;
             if (cur_kv_cow_id != 0 && !is_pinned_kv_cow(cur_kv_cow_id))
                 seen_cow2.push_back(cur_kv_cow_id);
@@ -5021,7 +5031,7 @@ private:
             }
             std::sort(seen_cow2.begin(), seen_cow2.end());
             seen_cow2.erase(std::unique(seen_cow2.begin(), seen_cow2.end()), seen_cow2.end());
-            size_t total = 0;
+            size_t total = extra_vram_cow_bytes;
             for (uint64_t id : seen_cow2) total += cow2_bytes(id);
             return total;
         };
@@ -8272,8 +8282,15 @@ private:
             int64_t existing_cov = 0;
             if (!reusing) {
                 if (!s.rows.empty()) return false;
+                if (effective_park_vram_mib_ == 0) return false;
                 const int64_t aligned_at = (at / blk) * blk;
                 if (aligned_at <= cow2_min_len()) return false;
+                if (effective_park_vram_mib_ > 0 && cow2_has_capture_bytes()) {
+                    const size_t vram_budget = static_cast<size_t>(effective_park_vram_mib_) << 20;
+                    const size_t est = cow2_capture_bytes(aligned_at);
+                    const size_t cur_vram = cow2_total_prefix_bytes();
+                    if (est > vram_budget || cur_vram > vram_budget - est) return false;
+                }
                 cow_len = aligned_at;
                 existing_cov = cow_len;
             } else {

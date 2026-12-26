@@ -9855,10 +9855,34 @@ class M21LoadsPinAndStateArenaTests(unittest.TestCase):
                                          backend="cuda", platform_name="linux")
         self.assertEqual(flags_lo, ["--conversation-cache-mib", "4096"])
 
+        # Non-State-Arena basinkv=True must NOT inject --basinkv-pool-mib (prevents Inkling 2 / HIP / generic regression)
+        self.assertEqual(
+            poly_state_arena_args({"exe": "strata-poly", "basinkv": True}, ["--model", "m.gguf"],
+                                  vram_mib=80 * 1024, backend="cuda", platform_name="linux"),
+            [],
+        )
+        # Even with state_arena=True, Inkling 2 and HIP/SYCL backends must NEVER receive --basinkv-pool-mib
+        flags_inkling2 = poly_state_arena_args(
+            {"exe": "strata-poly", "basinkv": True, "state_arena": True},
+            ["--model", "Inkling2-35B.gguf"],
+            vram_mib=80 * 1024, backend="cuda", platform_name="linux",
+        )
+        self.assertNotIn("--basinkv-pool-mib", flags_inkling2)
+        flags_hip = poly_state_arena_args(
+            {"exe": "strata-poly", "basinkv": True, "state_arena": True, "backend": "hip"},
+            ["--model", "qwen4.gguf"],
+            vram_mib=80 * 1024, backend="hip", platform_name="linux",
+        )
+        self.assertNotIn("--basinkv-pool-mib", flags_hip)
+
         # Default engine_args without opt-in flags stays byte-identical
         self.assertEqual(engine_args({"exe": "strata-poly", "args": ["--model", "m.gguf"]}), ["--model", "m.gguf"])
+        self.assertEqual(
+            engine_args({"exe": "strata-poly", "basinkv": True, "args": ["--model", "Inkling2.gguf"]}),
+            ["--model", "Inkling2.gguf", "--basinkv"],
+        )
 
-        # GET /v1/status omits state_arena for non-poly engines and surfaces it for strata-poly
+        # GET /v1/status omits state_arena for non-poly engines, surfaces it for strata-poly, and gates vision_shm on loopback
         tok = ByteTokenizer()
         eng_classic = MockEngine(tok, "ok", max_context=CTX)
         eng_classic.spawn = ("strata", ["--model", "m.gguf"], ".", None, {}, False, None)
@@ -9871,6 +9895,7 @@ class M21LoadsPinAndStateArenaTests(unittest.TestCase):
                      {"STRATA_METAL_KV_COW": "1", "STRATA_PARK_VRAM_MIB": "4096"}, False, None)
         eng.info = {"version": "0.1.66", "sessions": 1, "kv_cow": 1, "conversation_cache_mib": 4096, "shared_prefix_mib": 2048}
         svc = Service(eng, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        svc.api_key = "k"
         st = svc.v1_status()
         self.assertIn("state_arena", st)
         self.assertEqual(st["state_arena"]["tier"], "vram_cow")
@@ -9878,3 +9903,4 @@ class M21LoadsPinAndStateArenaTests(unittest.TestCase):
         self.assertTrue(st["state_arena"]["kv_cow"])
         self.assertEqual(st["state_arena"]["conversation_cache_mib"], 4096)
         self.assertEqual(st["state_arena"]["shared_prefix_mib"], 2048)
+        self.assertFalse(svc.v1_status(loopback=False)["vision_shm"])
