@@ -878,6 +878,38 @@ def own_path_context_warning(cfg: dict, args: list, vram_mib: float | None) -> s
 PARALLEL_MAX = 8      # without a layer split the engine's batch window holds at most 8 rows (kVerifyNarrowT); --batch-mtp waves more through it
 POLY_PARALLEL_MAX = 64   # strata-poly writes up to 64 answers together (--batch 0..64)
 
+PRIORITY_FOREGROUND = "foreground"
+PRIORITY_BACKGROUND = "background"
+VALID_PRIORITIES = frozenset((PRIORITY_FOREGROUND, PRIORITY_BACKGROUND))
+
+
+def parse_request_priority(headers=None, body=None, *, default: str = PRIORITY_FOREGROUND) -> str:
+    """Parse X-Skydive-Priority header (precedence) or optional body 'priority' ('foreground' | 'background')."""
+    raw_hdr = None
+    if headers is not None:
+        if hasattr(headers, "items"):
+            for k, v in headers.items():
+                if isinstance(k, str) and k.lower() == "x-skydive-priority":
+                    raw_hdr = v
+                    break
+        elif hasattr(headers, "get"):
+            raw_hdr = headers.get("X-Skydive-Priority")
+            if raw_hdr is None:
+                raw_hdr = headers.get("x-skydive-priority")
+    if isinstance(raw_hdr, str):
+        norm = raw_hdr.strip().lower()
+        if norm in VALID_PRIORITIES:
+            return norm
+        if norm:
+            return default
+    if isinstance(body, dict):
+        raw_body = body.get("priority")
+        if isinstance(raw_body, str):
+            norm = raw_body.strip().lower()
+            if norm in VALID_PRIORITIES:
+                return norm
+    return default
+
 
 SPLIT_MAX_LANES = 8   # the all-cards split engine runs 1..8 lanes (strata_control/split_engine.py MAX_LANES)
 
@@ -889,6 +921,17 @@ def parallel_flag_conflicts(cfg: dict) -> bool:
     return ("--batch" in args or "--slots" in args) and not cfg.get("split_engine_note")
 
 
+def _wants_batch_mtp_flag(cfg: dict, args: list[str], n: int) -> bool:
+    return (
+        cfg.get("batch_mtp") is True
+        and n >= 2
+        and "--batch-mtp" not in args
+        and "--no-draft" not in args
+        and cfg.get("drafting") != "off"
+        and cfg.get("mtp") is not False
+    )
+
+
 def parallel_args(cfg: dict, args: list[str]) -> list[str]:
     """#465 (opt-in): "parallel": N in the config - up to N requests decode together in the engine's batch slots
     (--batch N); more wait their turn.  1 or absent: one request at a time, as before.  A value the engine cannot use
@@ -897,10 +940,12 @@ def parallel_args(cfg: dict, args: list[str]) -> list[str]:
         # the all-cards split engine: its run config carries --batch N (its lanes); "parallel" (the Terminal's --parallel, the app's Concurrent requests) sets N
         n = cfg.get("parallel")
         if isinstance(n, int) and not isinstance(n, bool) and n >= 1:
-            args[args.index("--batch") + 1] = str(min(n, SPLIT_MAX_LANES))
+            eff_n = min(n, SPLIT_MAX_LANES)
+            args[args.index("--batch") + 1] = str(eff_n)
+            return ["--batch-mtp"] if _wants_batch_mtp_flag(cfg, args, eff_n) else []
         return []
     if "--batch" in args or "--slots" in args:
-        return []
+        return ["--batch-mtp"] if _wants_batch_mtp_flag(cfg, args, parallel_slots(cfg)) else []
     n = cfg.get("parallel")
     if n is None or n is False:
         return []
@@ -917,12 +962,18 @@ def parallel_args(cfg: dict, args: list[str]) -> list[str]:
             print(f'[strata] "parallel": {n} - strata-poly writes at most {POLY_PARALLEL_MAX} answers together; it will '
                   f"use {POLY_PARALLEL_MAX}", flush=True)
             n = POLY_PARALLEL_MAX
-        return ["--batch", str(n)]
+        out = ["--batch", str(n)]
+        if _wants_batch_mtp_flag(cfg, args, n):
+            out.append("--batch-mtp")
+        return out
     if (n > PARALLEL_MAX and "--batch-mtp" not in args and os.environ.get("STRATA_BATCH_MTP", "0") in ("", "0")
             and not layer_split_of(cfg)):
         print(f'[strata] "parallel": {n} - the engine runs at most {PARALLEL_MAX} requests together; it will use '
               f"{PARALLEL_MAX}", flush=True)
-    return ["--batch", str(n)]
+    out = ["--batch", str(n)]
+    if _wants_batch_mtp_flag(cfg, args, n):
+        out.append("--batch-mtp")
+    return out
 
 
 _POOL_CORES_OK = re.compile(r"^[0-9]+(-[0-9]+(:[0-9]+)?)?(,[0-9]+(-[0-9]+(:[0-9]+)?)?)*$")
