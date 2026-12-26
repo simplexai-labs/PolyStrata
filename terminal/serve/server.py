@@ -41,6 +41,7 @@ import base64
 import hashlib
 import hmac
 import inspect
+import ipaddress
 import itertools
 import codecs
 import json
@@ -190,7 +191,9 @@ from serve.server_parts.vision_shm import (
     VisionShmEntry,
     VisionShmIn,
     VisionShmRef,
+    is_valid_shm_name,
     next_shm_name,
+    read_input_shm_url,
     read_sve1_single_header,
     shm_available,
     shm_enabled,
@@ -10555,6 +10558,8 @@ class Vision:
 
     @staticmethod
     def load(source: str) -> bytes:
+        if source.startswith("vision_shm://"):
+            raise ValueError("vision_shm requires an authenticated loopback request")
         if source.startswith("data:"):
             try:
                 return base64.b64decode(source.split(",", 1)[1])
@@ -15700,6 +15705,7 @@ class Service:
             "reasoning_effort": self.reasoning_effort_info(),
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "available": images, "error": None},
+            "vision_shm": self.vision_shm_input_enabled(),
             "linger_frame_dedup": bool(vision_preencode.enabled() and bool(self.api_key)),
             "image_generation": self.images.status() if self.images is not None else {"enabled": False},
             "activity": {"requests": totals["requests"] + running,
@@ -16931,8 +16937,11 @@ class Service:
             self.prompts.forget(ids)
 
 
+    def vision_shm_input_enabled(self) -> bool:
+        return bool(shm_enabled() and shm_available() and bool(self.api_key))
+
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, req=None, cancel=None,
-                anthropic_req=None, cache_marks_out=None):
+                anthropic_req=None, cache_marks_out=None, prefetched_images=None):
         """-> (ids, thinking, max_new). An unset or non-positive max_new (some clients send -1) means "unlimited":
         the rest of the context.  `force` (forced_call): without thinking the reply starts with it, so it ends the
         prompt; with thinking, Service.run writes it once the thinking is over."""
@@ -16958,6 +16967,7 @@ class Service:
                 messages, tools, kwargs, max_new=max_new, force=force, req=req, cancel=cancel,
                 anthropic_req=anthropic_req, cache_marks_out=cache_marks_out,
                 vision_telemetry=vision_telemetry, tool_encoded_keys=tool_encoded_keys,
+                prefetched_images=prefetched_images,
             )
         finally:
             status_lock = getattr(self, "status_lock", None) or contextlib.nullcontext()
@@ -16979,7 +16989,8 @@ class Service:
                             self._vision_deferred_depth = max(0, getattr(self, "_vision_deferred_depth", 0) - 1)
 
     def _prepare_inner(self, messages, tools, kwargs, *, max_new, force, req, cancel,
-                       anthropic_req, cache_marks_out, vision_telemetry, tool_encoded_keys):
+                       anthropic_req, cache_marks_out, vision_telemetry, tool_encoded_keys,
+                       prefetched_images=None):
         # Cached tool images are references in browser history, never arbitrary file paths or huge base64 strings.
         for message in messages:
             for part in message.get("content", []) if isinstance(message.get("content"), list) else []:
@@ -17020,14 +17031,15 @@ class Service:
                     if isinstance(src, str) and src.startswith(("http://", "https://")):
                         has_uncached_non_tool_images = True
                         break
+                    probe_src = prefetched_images[src] if (prefetched_images and src in prefetched_images) else src
                     try:
                         cached_hit = (
-                            self.vision.encode_cached_all([src], cancel) is not None
+                            self.vision.encode_cached_all([probe_src], cancel) is not None
                             if hasattr(self.vision, "encode_cached_all")
-                            else (hasattr(self.vision, "all_cached") and self.vision.all_cached([src]))
+                            else (hasattr(self.vision, "all_cached") and self.vision.all_cached([probe_src]))
                         )
                         if not cached_hit and probe_ok and hasattr(self.vision, "has_meta"):
-                            cached_hit = self.vision.has_meta(src)
+                            cached_hit = self.vision.has_meta(probe_src)
                     except (ValueError, OSError):
                         cached_hit = False
                     if not cached_hit:
@@ -17040,6 +17052,8 @@ class Service:
             if has_uncached_non_tool_images
             else self._note_unreadable_tool_images(messages, cancel)
         )
+        if prefetched_images:
+            fetched.update(prefetched_images)
         eng_info = getattr(self.engine, "info", None)
         want_anthropic_marks = (
             anthropic_req is not None
@@ -21246,15 +21260,22 @@ def make_handler(svc: Service):
                 self.wfile.write(body)
             elif path in ("/health", "/api/health"):
                 dedup = bool(vision_preencode.enabled() and bool(svc.api_key))
+                vshm = svc.vision_shm_input_enabled()
+                hdrs = {}
+                if dedup:
+                    hdrs["X-Linger-Frame-Dedup"] = "1"
+                if vshm:
+                    hdrs["X-Skydive-Vision-Shm"] = "1"
                 self._json(
                     200,
                     {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
                      "images": svc.vision is not None or svc.has_vision(), "api_key": bool(svc.api_key),
                      "linger_frame_dedup": dedup,
+                     "vision_shm": vshm,
                      "image_generation": svc.images is not None, "api_monitor": svc.api_monitor,
                      "cvec": dict(CVEC_STATE),
                      "loaded": svc.loaded(), "service": "strata"},
-                    headers={"X-Linger-Frame-Dedup": "1"} if dedup else None,
+                    headers=hdrs or None,
                 )
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
@@ -21314,7 +21335,13 @@ def make_handler(svc: Service):
             elif path == "/v1/status":
                 if self._authorized():
                     dedup = bool(vision_preencode.enabled() and bool(svc.api_key))
-                    self._json(200, svc.v1_status(), headers={"X-Linger-Frame-Dedup": "1"} if dedup else None)
+                    vshm = svc.vision_shm_input_enabled()
+                    hdrs = {}
+                    if dedup:
+                        hdrs["X-Linger-Frame-Dedup"] = "1"
+                    if vshm:
+                        hdrs["X-Skydive-Vision-Shm"] = "1"
+                    self._json(200, svc.v1_status(), headers=hdrs or None)
             elif path == "/v1/loads":
                 if self._authorized():
                     self._json(200, svc.v1_loads())
@@ -21529,12 +21556,19 @@ def make_handler(svc: Service):
                         return self._json(404, {"error": {"message": "preencode disabled"}})
                     if not getattr(svc, "api_key", ""):
                         return self._json(403, {"error": {"message": "vision preencode requires --api-key"}})
+                    headers = getattr(self, "headers", None) or {}
+                    raw_img_url = req.get("image_url")
+                    if (isinstance(raw_img_url, str) and raw_img_url.startswith("vision_shm://")) or (
+                        vision_preencode._header(headers, "x-skydive-vision-shm") == "1"
+                    ):
+                        if not self._require_vision_shm_access():
+                            return
                     model_err = svc.check_model(req)
                     if model_err is not None:
                         return self._json(404, {"error": model_err})
-                    owner = vision_preencode.scope(getattr(self, "headers", None) or {})
+                    owner = vision_preencode.scope(headers)
                     self.cancel = threading.Event()
-                    self.cancel._strata_priority = parse_request_priority(getattr(self, "headers", None), req)
+                    self.cancel._strata_priority = parse_request_priority(headers, req)
                     self._watch_client(self.cancel)
                     code, reply = vision_preencode.preencode(svc, owner, req, self.cancel)
                     return self._json(code, reply)
@@ -21875,6 +21909,57 @@ def make_handler(svc: Service):
             return bool(origin) and origin.split("://", 1)[-1] != self.headers.get("Host", "") and \
                 origin not in svc.trusted_origins
 
+        def _is_loopback_client(self) -> bool:
+            if self._foreign_origin():
+                return False
+            headers = getattr(self, "headers", None)
+            if headers is not None:
+                for hdr in ("X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "X-Real-IP"):
+                    val = headers.get(hdr)
+                    if val is not None and str(val).strip():
+                        return False
+            addr = (getattr(self, "client_address", None) or ("",))[0]
+            if not isinstance(addr, str) or not addr:
+                return False
+            host = addr.split("%", 1)[0].strip()
+            if host in ("localhost", "127.0.0.1", "::1"):
+                return True
+            try:
+                ip = ipaddress.ip_address(host)
+                if ip.ipv4_mapped is not None:
+                    ip = ip.ipv4_mapped
+                return bool(ip.is_loopback)
+            except ValueError:
+                return False
+
+        def _require_vision_shm_access(self) -> bool:
+            if not self._is_loopback_client():
+                self._json(403, {"error": {"type": "forbidden",
+                                           "message": "vision_shm is only permitted from authenticated loopback sessions"}})
+                return False
+            if not getattr(svc, "api_key", ""):
+                self._json(403, {"error": {"type": "forbidden",
+                                           "message": "vision_shm requires --api-key"}})
+                return False
+            if not shm_enabled() or not shm_available():
+                raise ValueError("vision_shm is unavailable")
+            return True
+
+        def _prefetch_vision_shm(self, messages) -> dict[str, bytes] | None:
+            shm_urls = [src for src in images_of(messages) if isinstance(src, str) and src.startswith("vision_shm://")]
+            headers = getattr(self, "headers", None) or {}
+            has_shm_hdr = vision_preencode._header(headers, "x-skydive-vision-shm") == "1"
+            if not shm_urls and not has_shm_hdr:
+                return {}
+            if not self._require_vision_shm_access():
+                return None
+            out: dict[str, bytes] = {}
+            for src in shm_urls:
+                if src not in out:
+                    raw_bytes, _, _, _ = read_input_shm_url(src, max_bytes=vision_preencode.MAX_FRAME)
+                    out[src] = raw_bytes
+            return out
+
         def _no_local_images(self, messages):
             """A web page of another origin must not have a file on this computer read as an image.  Without an
             api_key, _foreign_page refuses such a page unless cors_origins lets it in - and a page cors_origins lets
@@ -22065,6 +22150,9 @@ def make_handler(svc: Service):
                 messages, tools, kw = openai_to_messages(req)
                 require_messages(messages)                # an empty conversation is a 400, as OpenAI answers it, not a reply to nothing
                 self._no_local_images(messages)
+                prefetched_shm = self._prefetch_vision_shm(messages)
+                if prefetched_shm is None:
+                    return
                 no_tools = tool_choice_of(req.get("tool_choice"))[0] == "none"
                 prompt_tools = tools
                 active_tools = None if no_tools else tools
@@ -22140,7 +22228,10 @@ def make_handler(svc: Service):
                 validate_thinking_max_codeblocks(req.get("thinking_max_codeblocks"))
                 stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
                 check_request_sampling(req)                       # ... and a sampling field of the wrong type
-                ids, thinking, max_new = svc.prepare(messages, prompt_tools, kw, max_new, force=force, req=req, cancel=cancel)
+                ids, thinking, max_new = svc.prepare(
+                    messages, prompt_tools, kw, max_new, force=force, req=req, cancel=cancel,
+                    prefetched_images=prefetched_shm,
+                )
                 decision = getattr(cancel, "_strata_decision", None)
                 if decision is not None:
                     if (getattr(svc.engine, "info", None) or {}).get("decision") != 1 or max_new != 1:
@@ -22365,7 +22456,10 @@ def make_handler(svc: Service):
             cancel = self.cancel                             # watched since _post() (#430 #431 #1999)
             try:
                 self._hold_interactive()
-                ids, thinking, tools, max_new, asm, validator, req, force = self._responses_prepare(req, cancel)
+                prepared = self._responses_prepare(req, cancel)
+                if prepared is None:
+                    return
+                ids, thinking, tools, max_new, asm, validator, req, force = prepared
             except ClientGone:
                 self._note(outcome="disconnected")
                 return
@@ -22500,8 +22594,11 @@ def make_handler(svc: Service):
             kw = responses_api.template_kwargs(req, {"reasoning_effort": svc.effort_default()})
             try:
                 self._no_local_images(messages)              # as on the chat route: no file read for a foreign page
+                prefetched_shm = self._prefetch_vision_shm(messages)
             except ValueError as e:
                 raise ResponsesError(str(e), "input") from None
+            if prefetched_shm is None:
+                return None
             try:
                 messages, validator = prepare_format(responses_api.text_format(req), messages, with_tools=bool(prompt_tools))
             except ValueError as e:
@@ -22536,13 +22633,13 @@ def make_handler(svc: Service):
             try:
                 try:
                     ids, thinking, max_new = svc.prepare(messages, shown, kw, int(req.get("max_output_tokens") or 0), force=force,
-                                                          req=req, cancel=tok_cancel)
+                                                          req=req, cancel=tok_cancel, prefetched_images=prefetched_shm)
                 except ValueError:
                     if shown is prompt_tools:
                         raise
                     shown = prompt_tools                     # too long with the kept tools: the request as sent
                     ids, thinking, max_new = svc.prepare(messages, shown, kw, int(req.get("max_output_tokens") or 0), force=force,
-                                                          req=req, cancel=tok_cancel)
+                                                          req=req, cancel=tok_cancel, prefetched_images=prefetched_shm)
             except ResponsesError:
                 raise
             except ValueError as e:                          # too long for the context, an image without vision
@@ -22596,6 +22693,9 @@ def make_handler(svc: Service):
                 req = {k: v for k, v in req.items() if k not in (*_GRAMMAR_KEYS, THINK_BUDGET_KEY)}
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
             self._no_local_images(messages)
+            prefetched_shm = self._prefetch_vision_shm(messages)
+            if prefetched_shm is None:
+                return
             callable_tools, deferred = anthropic_tools(req)     # #4663: the deferred tools are callable, unlisted
             no_tools = tool_choice_of(req.get("tool_choice"))[0] == "none"
             prompt_tools = tools
@@ -22613,7 +22713,7 @@ def make_handler(svc: Service):
             try:
                 ids, thinking, max_new = svc.prepare(
                     messages, prompt_tools, kw, max_new, force=force, req=req, cancel=cancel,
-                    anthropic_req=req, cache_marks_out=cache_marks,
+                    anthropic_req=req, cache_marks_out=cache_marks, prefetched_images=prefetched_shm,
                 )
             except ContextOverflow as e:
                 raise ValueError(e.anthropic_text()) from None       # #4838: Anthropic's own wording first, PolyStrata's sentence after it
@@ -22633,7 +22733,7 @@ def make_handler(svc: Service):
                 try:
                     ids, thinking, max_new = svc.prepare(
                         messages, prompt_tools, kw_no_think, req_max, force=force, req=req, cancel=cancel,
-                        anthropic_req=req, cache_marks_out=cache_marks,
+                        anthropic_req=req, cache_marks_out=cache_marks, prefetched_images=prefetched_shm,
                     )
                 except ContextOverflow as e:
                     raise ValueError(e.anthropic_text()) from None

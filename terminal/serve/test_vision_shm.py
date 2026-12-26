@@ -1,22 +1,30 @@
 """Unit and protocol tests for cross-platform zero-copy Vision SHM IPC, capability fallback,
 EXIF orientation parsing, and header-only image dimension inspection."""
+import base64
 import contextlib
 import ctypes
 import hashlib
 import io
+import json
+import mmap
 import os
 import struct
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from serve.server import ByteTokenizer, ChatTemplate, Service, StrataEngine, Vision
+from serve.frontend import ChatTemplate
+from serve.server import ByteTokenizer, Service, StrataEngine, Vision, serve
+from serve.server_parts import vision_preencode
 from serve.server_parts import vision_shm as vshm
+from serve.test_server import CTX, MockEngine, UnloadableEngine
 
 try:
     from PIL import Image
@@ -760,6 +768,275 @@ class TestVisionLifecycleAndPrepare(unittest.TestCase):
                     else:
                         self.assertIs(v._in_shm, in_shm)
                         in_shm.close.assert_not_called()
+
+
+def _create_posix_test_shm(name: str, payload: bytes):
+    """Create a real POSIX SHM segment for testing (handles macOS arm64 variadic shm_open via __shm_open)."""
+    if sys.platform == "darwin":
+        lib = ctypes.CDLL("libSystem.B.dylib", use_errno=True)
+        fn = lib.__getattr__("__shm_open")
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint16]
+        fn.restype = ctypes.c_int
+    else:
+        lib = vshm._posix_lib
+        fn = lib.shm_open
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+    unlink_fn = vshm._posix_lib.shm_unlink
+    raw_name = name.encode("utf-8")
+    unlink_fn(raw_name)
+    fd = fn(raw_name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    if fd < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), name)
+    try:
+        os.ftruncate(fd, len(payload))
+        mm = mmap.mmap(fd, len(payload), mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        try:
+            mm[:len(payload)] = payload
+        finally:
+            mm.close()
+    finally:
+        os.close(fd)
+    return lambda: unlink_fn(raw_name)
+
+
+class TestVisionShmIngestionProtocol(unittest.TestCase):
+    def test_is_valid_shm_name_cross_platform(self):
+        self.assertTrue(vshm.is_valid_shm_name("/sv_in_1a2b_1_abcd", nt=False))
+        self.assertTrue(vshm.is_valid_shm_name("/" + "a" * 29, nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("/" + "a" * 30, nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("sv_no_slash", nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("/bad:colon", nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("/bad,comma", nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("/bad space", nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("/bad/slash", nt=False))
+
+        self.assertTrue(vshm.is_valid_shm_name("Local\\sv_in_1a2b_1_abcd", nt=True))
+        self.assertFalse(vshm.is_valid_shm_name("Local\\", nt=True))
+        self.assertFalse(vshm.is_valid_shm_name("Global\\sv_in_1", nt=True))
+        self.assertFalse(vshm.is_valid_shm_name("Local\\bad:colon", nt=True))
+
+    def test_parse_vision_shm_url_validation(self):
+        name, byte_len, fmt, w, h = vshm.parse_vision_shm_url(
+            "vision_shm:///sv_in_abc_1?w=1280&h=720&fmt=jpeg&len=4096", nt=False
+        )
+        self.assertEqual((name, byte_len, fmt, w, h), ("/sv_in_abc_1", 4096, "jpeg", 1280, 720))
+
+        wname, wlen, wfmt, ww, wh = vshm.parse_vision_shm_url(
+            "vision_shm://Local\\sv_in_win_1?len=1024&fmt=jpg", nt=True
+        )
+        self.assertEqual((wname, wlen, wfmt, ww, wh), ("Local\\sv_in_win_1", 1024, "jpeg", None, None))
+
+        bad_urls = [
+            "http://127.0.0.1/foo.jpg",
+            "vision_shm:///sv_in_abc",
+            "vision_shm:///sv_in_abc?",
+            "vision_shm:///sv_in_abc?len=0&fmt=jpeg",
+            f"vision_shm:///sv_in_abc?len={vshm.MAX_INPUT_SHM_BYTES + 1}&fmt=jpeg",
+            "vision_shm:///sv_in_abc?len=100&fmt=webp",
+            "vision_shm:///sv_in_abc?len=100&w=0",
+            "vision_shm:///sv_in_abc?len=100&extra=1",
+            "vision_shm:///" + "x" * 30 + "?len=100&fmt=jpeg",
+            "vision_shm:///sv_in_abc?len=100#frag",
+        ]
+        for bad in bad_urls:
+            with self.subTest(url=bad):
+                with self.assertRaises(ValueError):
+                    vshm.parse_vision_shm_url(bad, nt=False)
+
+    def test_health_and_v1_status_advertise_vision_shm(self):
+        tok = ByteTokenizer()
+        eng = UnloadableEngine(tok, "</think>\n\nok", max_context=CTX)
+        svc = Service(eng, tok, ChatTemplate(Path(__file__).resolve().parent / "chat_template.jinja"),
+                      model_name="qwen4-35b")
+        svc.api_key = "secret"
+        httpd = serve(svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def get(path):
+            req = urllib.request.Request(base + path, headers={"Authorization": "Bearer secret"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, dict(resp.headers.items()), json.loads(resp.read())
+
+        with mock.patch.dict(os.environ, {"STRATA_VISION_SHM": "1", "STRATA_VISION_PREENCODE": "1"}):
+            code, hdrs, body = get("/health")
+            self.assertEqual(code, 200)
+            self.assertTrue(body["vision_shm"])
+            self.assertEqual(hdrs.get("X-Skydive-Vision-Shm"), "1")
+            _, hdrs2, status_body = get("/v1/status")
+            self.assertTrue(status_body["vision_shm"])
+            self.assertEqual(hdrs2.get("X-Skydive-Vision-Shm"), "1")
+
+        with mock.patch.dict(os.environ, {"STRATA_VISION_SHM": "0"}):
+            _, hdrs3, body3 = get("/health")
+            self.assertFalse(body3["vision_shm"])
+            self.assertNotIn("X-Skydive-Vision-Shm", hdrs3)
+
+        svc.api_key = ""
+        with mock.patch.dict(os.environ, {"STRATA_VISION_SHM": "1"}):
+            _, hdrs4, body4 = get("/health")
+            self.assertFalse(body4["vision_shm"])
+            self.assertNotIn("X-Skydive-Vision-Shm", hdrs4)
+
+    @unittest.skipIf(os.name == "nt", "POSIX-only real shm_open HTTP E2E test")
+    def test_http_preencode_and_chat_accept_loopback_shm_and_reject_remote_unauth_bad(self):
+        jpg = _build_exif_jpeg(b"II", 1)
+        shm_name = f"/sv_in_{os.getpid():x}_t1"
+        self.assertLessEqual(len(shm_name), 30)
+        unlink = _create_posix_test_shm(shm_name, jpg)
+        self.addCleanup(unlink)
+        shm_url = f"vision_shm://{shm_name}?w=100&h=200&fmt=jpeg&len={len(jpg)}"
+
+        tok = ByteTokenizer()
+        eng = UnloadableEngine(tok, "</think>\n\nok", max_context=CTX)
+        svc = Service(eng, tok, ChatTemplate(Path(__file__).resolve().parent / "chat_template.jinja"),
+                      model_name="qwen4-35b")
+        svc.api_key = "secret"
+        svc.strict_model = True
+        svc.image_marks = ("<|image_pad|>", "<|vision_start|>", None)
+
+        seen_prepare_inputs = []
+        v = Vision.__new__(Vision)
+        v.lock = threading.Lock()
+        v.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: os.rmdir(v.dir) if v.dir.is_dir() else None)
+        v.cache = OrderedDict()
+        v.meta_cache = OrderedDict()
+        v.frame_store = vision_preencode.FrameStore()
+        v.supports_shm = False
+        v.max_size = None
+        v.max_tokens = 0
+        v.elastic = False
+        v.cpu_only = True
+        v.alive = lambda: True
+        v.unload = lambda: None
+        v.prepare_keys = lambda srcs, cancel=None: (
+            seen_prepare_inputs.extend(srcs),
+            [(s if isinstance(s, bytes) else Vision.load(s),
+              hashlib.sha256(s if isinstance(s, bytes) else Vision.load(s)).hexdigest()[:32],
+              "0123456789abcdef") for s in srcs],
+        )[1]
+        v.lookup_meta_entry = lambda k32, k16: None
+        v.lookup_emb_cached = lambda k32, held_shm=None, held_temps=None: None
+        fake_sve = v.dir / "fake.sve"
+        fake_sve.write_bytes(b"SVE1")
+        self.addCleanup(lambda: fake_sve.unlink(missing_ok=True))
+        v.all_cached = lambda srcs: True
+        v.encode_all = lambda srcs, cancel=None: (
+            seen_prepare_inputs.extend(srcs),
+            [(fake_sve, 4) for _ in srcs],
+        )[1]
+        svc.vision = v
+        svc._encode_vision_items = mock.Mock(return_value={0: (fake_sve, 4)})
+        svc.encode_prompt = lambda msgs, tools, kw, cancel=None: (
+            [10] + ([101, 100] * sum(
+                1 for m in msgs if isinstance(m.get("content"), list)
+                for p in m["content"] if p.get("type") == "image"
+            )) + [20]
+        )
+        svc.tok = SimpleNamespace(
+            encode=lambda s, parse_special=False: (
+                [100] if s == "<|image_pad|>" else [101] if s == "<|vision_start|>" else tok.encode(s, parse_special=parse_special)
+            ),
+            decode=tok.decode,
+            tokens=getattr(tok, "tokens", tuple(range(256))),
+        )
+
+        httpd = serve(svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def post(path, body, headers):
+            req = urllib.request.Request(
+                base + path,
+                data=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json", **headers},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read())
+
+        auth_hdrs = {
+            "Authorization": "Bearer secret",
+            "X-Linger-Skydive-Session-Id": "sess1",
+            "X-Skydive-Vision-Shm": "1",
+        }
+
+        with mock.patch.dict(os.environ, {"STRATA_VISION_SHM": "1", "STRATA_VISION_PREENCODE": "1"}):
+            # 1) Proxy-forwarded / non-loopback rejected with 403
+            code, _ = post("/v1/vision/preencode", {"model": "qwen4-35b", "image_url": shm_url},
+                           {**auth_hdrs, "X-Forwarded-For": "203.0.113.5"})
+            self.assertEqual(code, 403)
+            code, _ = post("/v1/chat/completions", {
+                "model": "qwen4-35b",
+                "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": shm_url}}]}],
+            }, {**auth_hdrs, "X-Forwarded-For": "203.0.113.5"})
+            self.assertEqual(code, 403)
+
+            # 2) Malformed descriptors rejected with 400
+            for bad in (
+                "vision_shm:///sv_missing_seg?w=10&h=10&fmt=jpeg&len=10",
+                f"vision_shm://{shm_name}?w=100&h=200&fmt=jpeg&len={len(jpg) + 99999}",
+                f"vision_shm://{shm_name}?w=100&h=200&fmt=png&len={len(jpg)}",
+            ):
+                code, _ = post("/v1/vision/preencode", {"model": "qwen4-35b", "image_url": bad}, auth_hdrs)
+                self.assertEqual(code, 400, bad)
+
+            # 3) Loopback authenticated preencode reads raw JPEG bytes zero-copy without unlinking segment
+            seen_prepare_inputs.clear()
+            code, body = post("/v1/vision/preencode", {"model": "qwen4-35b", "image_url": shm_url}, auth_hdrs)
+            self.assertEqual(code, 200)
+            expected_id = vision_preencode.frame_key("data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii"))
+            self.assertEqual(body, {"status": "ready", "image_id": expected_id, "tokens": 4, "cached": False})
+            self.assertEqual(seen_prepare_inputs, [jpg])
+            self.assertTrue(vshm.shm_exists(shm_name))  # producer segment untouched!
+
+            # 4) Direct /v1/chat/completions with vision_shm:// reads raw bytes without unlinking
+            seen_prepare_inputs.clear()
+            code, chat_body = post("/v1/chat/completions", {
+                "model": "qwen4-35b",
+                "stream": False,
+                "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": shm_url}}]}],
+            }, auth_hdrs)
+            self.assertEqual(code, 200)
+            self.assertEqual(seen_prepare_inputs, [jpg])
+            self.assertTrue(vshm.shm_exists(shm_name))
+
+            # 5) Unlink producer segment -> linger-blob://<expected_id> still hydrates from FrameStore!
+            unlink()
+            self.assertFalse(vshm.shm_exists(shm_name))
+            code, blob_body = post("/v1/chat/completions", {
+                "model": "qwen4-35b",
+                "stream": False,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": vision_preencode.PREFIX + expected_id}}
+                ]}],
+            }, {
+                "Authorization": "Bearer secret",
+                "X-Linger-Skydive-Session-Id": "sess1",
+                "X-Skydive-Frames": "1",
+            })
+            self.assertEqual(code, 200)
+            self.assertIn("choices", blob_body)
+
+            # 6) Unauthenticated server rejects vision_shm:// with 403
+            svc.api_key = ""
+            unlink2 = _create_posix_test_shm(shm_name, jpg)
+            self.addCleanup(unlink2)
+            code, _ = post("/v1/chat/completions", {
+                "model": "qwen4-35b",
+                "stream": False,
+                "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": shm_url}}]}],
+            }, {"X-Linger-Skydive-Session-Id": "sess1", "X-Skydive-Vision-Shm": "1"})
+            self.assertEqual(code, 403)
 
 
 if __name__ == "__main__":
