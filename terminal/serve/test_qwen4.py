@@ -1299,6 +1299,9 @@ class Qwen4SamePrefixAndDedupAdvertisementTests(unittest.TestCase):
                 S.effective_effort_position({**q4_cfg, "qwen4_same_prefix": True, "effort_position": "start"}),
                 "start",
             )
+            self.assertFalse(
+                S.model_settings({**q4_cfg, "qwen4_same_prefix": True, "effort_position": "start"})["qwen4_same_prefix"]
+            )
             self.assertTrue(S.model_settings({**q4_cfg, "qwen4_same_prefix": True})["qwen4_same_prefix"])
 
         with self.assertRaises(ValueError):
@@ -1457,7 +1460,15 @@ class Qwen4SamePrefixAndDedupAdvertisementTests(unittest.TestCase):
             self.assertFalse(payload["linger_frame_dedup"])
             self.assertIsNone(next((v for k, v in hdrs.items() if k.lower() == "x-linger-frame-dedup"), None))
 
+            # Text-only server (no vision encoder) must NOT advertise linger_frame_dedup even with api_key.
             svc.api_key = "staging-key"
+            st, hdrs, payload = req_json("GET", "/health")
+            self.assertEqual(st, 200)
+            self.assertFalse(payload["linger_frame_dedup"])
+            self.assertIsNone(next((v for k, v in hdrs.items() if k.lower() == "x-linger-frame-dedup"), None))
+
+            # Once vision is available, /health, /api/health, and /v1/status advertise linger_frame_dedup.
+            svc.has_vision = lambda: True
             auth = {"Authorization": "Bearer staging-key"}
             for ep in ("/health", "/api/health", "/v1/status"):
                 st, hdrs, payload = req_json("GET", ep, headers=auth if ep == "/v1/status" else None)

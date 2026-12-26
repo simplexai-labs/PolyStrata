@@ -9732,6 +9732,19 @@ class M21LoadsPinAndStateArenaTests(unittest.TestCase):
                 svc.prepare(msgs_sys_img, None, {}, 16, req={"strata_pin": {"name": "bad_sys", "resident": "ram"}})
             svc.drop_embeddings()
 
+            # 3b. strata_pin with prefill_only=True and trailing user images skips vision encoding cleanly.
+            vis_encode_calls = []
+            orig_enc = vis.encode
+            vis.encode = lambda src: (vis_encode_calls.append(src), orig_enc(src))[1]
+            try:
+                req_pre_only = {"strata_pin": {"name": "turn0_preonly", "resident": "ram", "prefill_only": True}}
+                _, _, mn_pre = svc.prepare(msgs_ok, None, {}, 16, req=req_pre_only)
+                self.assertEqual(mn_pre, 0)
+                self.assertEqual(vis_encode_calls, [], "prefill_only strata_pin must not encode trailing images")
+                self.assertGreater(len(req_pre_only["_strata_pin_resolved"]["prefix_ids"]), 0)
+            finally:
+                vis.encode = orig_enc
+
             # 4. End-to-end multimodal POST /v1/chat/completions with strata_pin pins Turn-0 AND keeps embeddings!
             httpd, base = self._start_http(svc)
             try:
@@ -9760,47 +9773,74 @@ class M21LoadsPinAndStateArenaTests(unittest.TestCase):
                 httpd.server_close()
 
     def test_poly_state_arena_tiering_and_v1_status(self):
+        from serve.server import child_env
         from serve.server_parts.engines import (
             configure_poly_state_arena_env,
             poly_state_arena_args,
             poly_state_arena_policy,
         )
 
-        # >= 48 GiB Apple Silicon UMA (M5 64 GiB / 128 GiB)
-        p_m5_64 = poly_state_arena_policy({"exe": "strata-poly", "basinkv": True},
+        # Stock strata-poly config WITHOUT opt-in state_arena must keep child_env 100% untouched
+        # and NEVER invoke _cuda_gpu_total_mib / nvidia-smi.
+        with mock.patch("serve.server._cuda_gpu_total_mib", side_effect=AssertionError("must not probe nvidia-smi on stock config")):
+            for stock_cfg in (
+                {"exe": "strata-poly", "args": ["--model", "m.gguf"]},
+                {"exe": "strata-poly", "backend": "cuda", "args": ["--model", "m.gguf"]},
+                {"exe": "strata-poly", "backend": "hip", "args": ["--model", "m.gguf"]},
+            ):
+                env_stock = child_env(stock_cfg)
+                self.assertNotIn("STRATA_METAL_KV_COW", env_stock)
+                self.assertNotIn("STRATA_POLY_CUDA_KV_COW", env_stock)
+                self.assertNotIn("STRATA_PARK_VRAM_MIB", env_stock)
+                self.assertNotIn("STRATA_PARK_ASYNC", env_stock)
+
+        # configure_poly_state_arena_env without explicit opt-in is a strict no-op.
+        env_noop = {}
+        pol_noop = configure_poly_state_arena_env(env_noop, {"exe": "strata-poly"}, unified_ram_mib=128 * 1024,
+                                                  backend="metal", platform_name="darwin")
+        self.assertEqual(pol_noop, {"enabled": False, "tier": "default"})
+        self.assertEqual(env_noop, {})
+
+        # >= 48 GiB Apple Silicon UMA (M5 64 GiB / 128 GiB) when opted in via state_arena=True
+        p_m5_64 = poly_state_arena_policy({"exe": "strata-poly", "state_arena": True, "basinkv": True},
                                           unified_ram_mib=64 * 1024, backend="metal", platform_name="darwin")
         self.assertEqual(p_m5_64["tier"], "vram_cow")
         self.assertTrue(p_m5_64["kv_cow"])
         self.assertEqual(p_m5_64["vram_park_mib"], 4096)
-        self.assertFalse(p_m5_64["park_async"])
         env_m5 = {}
-        configure_poly_state_arena_env(env_m5, {"exe": "strata-poly"}, unified_ram_mib=128 * 1024,
+        configure_poly_state_arena_env(env_m5, {"exe": "strata-poly", "state_arena": True}, unified_ram_mib=128 * 1024,
                                        backend="metal", platform_name="darwin")
         self.assertEqual(env_m5["STRATA_METAL_KV_COW"], "1")
         self.assertEqual(env_m5["STRATA_PARK_VRAM_MIB"], "4096")
         self.assertNotIn("STRATA_PARK_ASYNC", env_m5)
 
-        # >= 48 GiB CUDA server GPU (80 GiB)
+        # >= 48 GiB CUDA server GPU (80 GiB) when opted in
         env_h200 = {}
-        configure_poly_state_arena_env(env_h200, {"exe": "strata-poly", "backend": "cuda"},
+        configure_poly_state_arena_env(env_h200, {"exe": "strata-poly", "backend": "cuda", "state_arena": True},
                                        vram_mib=80 * 1024, backend="cuda", platform_name="linux")
         self.assertEqual(env_h200["STRATA_POLY_CUDA_KV_COW"], "1")
         self.assertEqual(env_h200["STRATA_PARK_VRAM_MIB"], "4096")
 
-        # 8-24 GiB discrete GPU keeps VRAM parking off and enforces STRATA_PARK_ASYNC=1
+        # 8-24 GiB discrete GPU when opted in keeps VRAM parking off (host_ram tier) without fake STRATA_PARK_ASYNC
         for vram in (8 * 1024, 16 * 1024, 24 * 1024):
             env_low = {}
-            pol = configure_poly_state_arena_env(env_low, {"exe": "strata-poly", "backend": "cuda"},
+            pol = configure_poly_state_arena_env(env_low, {"exe": "strata-poly", "backend": "cuda", "state_arena": True},
                                                  vram_mib=vram, backend="cuda", platform_name="linux")
-            self.assertEqual(pol["tier"], "host_async")
+            self.assertEqual(pol["tier"], "host_ram")
             self.assertEqual(env_low["STRATA_PARK_VRAM_MIB"], "0")
-            self.assertEqual(env_low["STRATA_PARK_ASYNC"], "1")
+            self.assertNotIn("STRATA_PARK_ASYNC", env_low)
             self.assertNotIn("STRATA_POLY_CUDA_KV_COW", env_low)
             self.assertNotIn("STRATA_METAL_KV_COW", env_low)
 
-        # Explicit user env override is preserved
+        # Explicit user KV-CoW opt-in on < 48 GiB is NOT silently broken by STRATA_PARK_VRAM_MIB=0
+        env_explicit_cow = {"STRATA_POLY_CUDA_KV_COW": "1"}
+        configure_poly_state_arena_env(env_explicit_cow, {"exe": "strata-poly", "backend": "cuda", "state_arena": True},
+                                       vram_mib=24 * 1024, backend="cuda", platform_name="linux")
+        self.assertNotIn("STRATA_PARK_VRAM_MIB", env_explicit_cow)
+
+        # Explicit user STRATA_PARK_VRAM_MIB override is preserved
         env_custom = {"STRATA_PARK_VRAM_MIB": "0"}
-        configure_poly_state_arena_env(env_custom, {"exe": "strata-poly"}, unified_ram_mib=64 * 1024,
+        configure_poly_state_arena_env(env_custom, {"exe": "strata-poly", "state_arena": True}, unified_ram_mib=64 * 1024,
                                        backend="metal", platform_name="darwin")
         self.assertEqual(env_custom["STRATA_PARK_VRAM_MIB"], "0")
 
@@ -9818,12 +9858,18 @@ class M21LoadsPinAndStateArenaTests(unittest.TestCase):
         # Default engine_args without opt-in flags stays byte-identical
         self.assertEqual(engine_args({"exe": "strata-poly", "args": ["--model", "m.gguf"]}), ["--model", "m.gguf"])
 
-        # GET /v1/status surfaces state_arena telemetry
+        # GET /v1/status omits state_arena for non-poly engines and surfaces it for strata-poly
         tok = ByteTokenizer()
+        eng_classic = MockEngine(tok, "ok", max_context=CTX)
+        eng_classic.spawn = ("strata", ["--model", "m.gguf"], ".", None, {}, False, None)
+        eng_classic.info = {"version": "0.1.66"}
+        svc_classic = Service(eng_classic, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.assertNotIn("state_arena", svc_classic.v1_status())
+
         eng = MockEngine(tok, "ok", max_context=CTX)
         eng.spawn = ("strata-poly", ["--model", "m.gguf", "--conversation-cache-mib", "4096"], ".", None,
                      {"STRATA_METAL_KV_COW": "1", "STRATA_PARK_VRAM_MIB": "4096"}, False, None)
-        eng.info = {"version": "0.1.66", "kv_cow": 1, "conversation_cache_mib": 4096, "shared_prefix_mib": 2048}
+        eng.info = {"version": "0.1.66", "sessions": 1, "kv_cow": 1, "conversation_cache_mib": 4096, "shared_prefix_mib": 2048}
         svc = Service(eng, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
         st = svc.v1_status()
         self.assertIn("state_arena", st)

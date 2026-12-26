@@ -778,7 +778,9 @@ def _create_posix_test_shm(name: str, payload: bytes):
         fn.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint16]
         fn.restype = ctypes.c_int
     else:
-        lib = vshm._posix_lib
+        lib = ctypes.CDLL(None, use_errno=True)
+        if not hasattr(lib, "shm_open"):
+            lib = ctypes.CDLL("librt.so.1", use_errno=True)
         fn = lib.shm_open
         fn.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint]
         fn.restype = ctypes.c_int
@@ -806,14 +808,28 @@ class TestVisionShmIngestionProtocol(unittest.TestCase):
         self.assertTrue(vshm.is_valid_shm_name("/sv_in_1a2b_1_abcd", nt=False))
         self.assertTrue(vshm.is_valid_shm_name("/" + "a" * 29, nt=False))
         self.assertFalse(vshm.is_valid_shm_name("/" + "a" * 30, nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("/.", nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("/..", nt=False))
+        self.assertFalse(vshm.is_valid_shm_name("/sv_.._bad", nt=False))
         self.assertFalse(vshm.is_valid_shm_name("sv_no_slash", nt=False))
         self.assertFalse(vshm.is_valid_shm_name("/bad:colon", nt=False))
         self.assertFalse(vshm.is_valid_shm_name("/bad,comma", nt=False))
         self.assertFalse(vshm.is_valid_shm_name("/bad space", nt=False))
         self.assertFalse(vshm.is_valid_shm_name("/bad/slash", nt=False))
 
+        # Input SHM names strictly require /sv_in_ (POSIX) or Local\sv_in_ (Windows)
+        self.assertTrue(vshm.is_valid_input_shm_name("/sv_in_1a2b_1_abcd", nt=False))
+        self.assertFalse(vshm.is_valid_input_shm_name("/sv_1a2b_1_abcd", nt=False))
+        self.assertFalse(vshm.is_valid_input_shm_name("/other_proc_shm", nt=False))
+        self.assertFalse(vshm.is_valid_input_shm_name("/sv_in_", nt=False))
+        self.assertFalse(vshm.is_valid_input_shm_name("/sv_in_a.b", nt=False))
+
         self.assertTrue(vshm.is_valid_shm_name("Local\\sv_in_1a2b_1_abcd", nt=True))
+        self.assertTrue(vshm.is_valid_input_shm_name("Local\\sv_in_1a2b_1_abcd", nt=True))
+        self.assertFalse(vshm.is_valid_input_shm_name("Local\\sv_1a2b_1_abcd", nt=True))
+        self.assertFalse(vshm.is_valid_input_shm_name("Local\\other_obj", nt=True))
         self.assertFalse(vshm.is_valid_shm_name("Local\\", nt=True))
+        self.assertFalse(vshm.is_valid_shm_name("Local\\..", nt=True))
         self.assertFalse(vshm.is_valid_shm_name("Global\\sv_in_1", nt=True))
         self.assertFalse(vshm.is_valid_shm_name("Local\\bad:colon", nt=True))
 
@@ -856,11 +872,26 @@ class TestVisionShmIngestionProtocol(unittest.TestCase):
         self.addCleanup(httpd.shutdown)
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
 
-        def get(path):
-            req = urllib.request.Request(base + path, headers={"Authorization": "Bearer secret"})
+        def get(path, extra_headers=None):
+            hdrs = {"Authorization": "Bearer secret", **(extra_headers or {})}
+            req = urllib.request.Request(base + path, headers=hdrs)
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return resp.status, dict(resp.headers.items()), json.loads(resp.read())
 
+        # Text-only server (vision=None, has_vision=False) must NOT advertise vision_shm or linger_frame_dedup.
+        with mock.patch.dict(os.environ, {"STRATA_VISION_SHM": "1", "STRATA_VISION_PREENCODE": "1"}):
+            code, hdrs0, body0 = get("/health")
+            self.assertEqual(code, 200)
+            self.assertFalse(body0["vision_shm"])
+            self.assertFalse(body0["linger_frame_dedup"])
+            self.assertNotIn("X-Skydive-Vision-Shm", hdrs0)
+            _, hdrs0s, st0 = get("/v1/status")
+            self.assertFalse(st0["vision_shm"])
+            self.assertFalse(st0["linger_frame_dedup"])
+            self.assertNotIn("X-Skydive-Vision-Shm", hdrs0s)
+
+        # Enable vision capability and verify loopback vs proxied vs env/api_key gating.
+        svc.has_vision = lambda: True
         with mock.patch.dict(os.environ, {"STRATA_VISION_SHM": "1", "STRATA_VISION_PREENCODE": "1"}):
             code, hdrs, body = get("/health")
             self.assertEqual(code, 200)
@@ -869,6 +900,11 @@ class TestVisionShmIngestionProtocol(unittest.TestCase):
             _, hdrs2, status_body = get("/v1/status")
             self.assertTrue(status_body["vision_shm"])
             self.assertEqual(hdrs2.get("X-Skydive-Vision-Shm"), "1")
+            # Proxied clients (Via / True-Client-IP) must NOT be advertised vision_shm on /health.
+            for proxy_hdr in ({"Via": "1.1 proxy"}, {"True-Client-IP": "198.51.100.7"}):
+                _, phdrs, pbody = get("/health", extra_headers=proxy_hdr)
+                self.assertFalse(pbody["vision_shm"], proxy_hdr)
+                self.assertNotIn("X-Skydive-Vision-Shm", phdrs)
 
         with mock.patch.dict(os.environ, {"STRATA_VISION_SHM": "0"}):
             _, hdrs3, body3 = get("/health")
@@ -880,6 +916,46 @@ class TestVisionShmIngestionProtocol(unittest.TestCase):
             _, hdrs4, body4 = get("/health")
             self.assertFalse(body4["vision_shm"])
             self.assertNotIn("X-Skydive-Vision-Shm", hdrs4)
+
+    def test_linux_pread_avoids_mmap_sigbus_and_sanitizes_errors(self):
+        jpg = _build_exif_jpeg(b"II", 1)
+
+        class _FakePosix:
+            def shm_open(self, raw_name, flags):
+                return 77
+
+        # Simulate Linux os.pread() succeeding without ever calling mmap.mmap
+        with mock.patch.object(vshm.os, "name", "posix"), \
+             mock.patch.object(vshm.sys, "platform", "linux"), \
+             mock.patch.object(vshm, "_posix_lib", _FakePosix(), create=True), \
+             mock.patch.object(vshm.os, "fstat", return_value=SimpleNamespace(st_size=len(jpg))), \
+             mock.patch.object(vshm.os, "pread", side_effect=[jpg[:8], jpg[8:]]), \
+             mock.patch.object(vshm.os, "close") as mock_close, \
+             mock.patch.object(vshm.mmap, "mmap", side_effect=AssertionError("Linux must use os.pread, not mmap")):
+            got = vshm.read_input_shm_bytes("/sv_in_linux_test", len(jpg), expected_fmt="jpeg", nt=False)
+            self.assertEqual(got, jpg)
+            mock_close.assert_called_with(77)
+
+        # Simulate producer concurrent truncation mid-read (pread returns EOF early -> clean ValueError, no SIGBUS)
+        with mock.patch.object(vshm.os, "name", "posix"), \
+             mock.patch.object(vshm.sys, "platform", "linux"), \
+             mock.patch.object(vshm, "_posix_lib", _FakePosix(), create=True), \
+             mock.patch.object(vshm.os, "fstat", return_value=SimpleNamespace(st_size=len(jpg))), \
+             mock.patch.object(vshm.os, "pread", side_effect=[jpg[:4], b""]), \
+             mock.patch.object(vshm.os, "close"):
+            with self.assertRaises(ValueError) as ctx:
+                vshm.read_input_shm_bytes("/sv_in_linux_trunc", len(jpg), expected_fmt="jpeg", nt=False)
+            self.assertNotIn(str(len(jpg)), str(ctx.exception))
+
+        # Size mismatch error does not leak exact st_size
+        with mock.patch.object(vshm.os, "name", "posix"), \
+             mock.patch.object(vshm.sys, "platform", "linux"), \
+             mock.patch.object(vshm, "_posix_lib", _FakePosix(), create=True), \
+             mock.patch.object(vshm.os, "fstat", return_value=SimpleNamespace(st_size=12345)), \
+             mock.patch.object(vshm.os, "close"):
+            with self.assertRaises(ValueError) as ctx2:
+                vshm.read_input_shm_bytes("/sv_in_linux_small", 20000, nt=False)
+            self.assertNotIn("12345", str(ctx2.exception))
 
     @unittest.skipIf(os.name == "nt", "POSIX-only real shm_open HTTP E2E test")
     def test_http_preencode_and_chat_accept_loopback_shm_and_reject_remote_unauth_bad(self):
@@ -981,9 +1057,10 @@ class TestVisionShmIngestionProtocol(unittest.TestCase):
             }, {**auth_hdrs, "X-Forwarded-For": "203.0.113.5"})
             self.assertEqual(code, 403)
 
-            # 2) Malformed descriptors rejected with 400
+            # 2) Malformed descriptors rejected with 400 (including non-/sv_in_ segments)
             for bad in (
-                "vision_shm:///sv_missing_seg?w=10&h=10&fmt=jpeg&len=10",
+                "vision_shm:///sv_in_missing_seg?w=10&h=10&fmt=jpeg&len=10",
+                "vision_shm:///sv_not_input_seg?w=10&h=10&fmt=jpeg&len=10",
                 f"vision_shm://{shm_name}?w=100&h=200&fmt=jpeg&len={len(jpg) + 99999}",
                 f"vision_shm://{shm_name}?w=100&h=200&fmt=png&len={len(jpg)}",
             ):
@@ -1009,6 +1086,26 @@ class TestVisionShmIngestionProtocol(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(seen_prepare_inputs, [jpg])
             self.assertTrue(vshm.shm_exists(shm_name))
+
+            # 4b) Prefetch deduplicates same canonical segment across varying ?w=... and enforces total byte cap
+            seen_prepare_inputs.clear()
+            shm_url_alias = f"vision_shm://{shm_name}?w=101&h=200&fmt=jpeg&len={len(jpg)}"
+            code_dedup, _ = post("/v1/chat/completions", {
+                "model": "qwen4-35b",
+                "stream": False,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": shm_url}},
+                    {"type": "image_url", "image_url": {"url": shm_url_alias}},
+                ]}],
+            }, auth_hdrs)
+            self.assertEqual(code_dedup, 200)
+            with mock.patch("serve.server.MAX_PREFETCH_SHM_BYTES", len(jpg) - 1):
+                code_cap, _ = post("/v1/chat/completions", {
+                    "model": "qwen4-35b",
+                    "stream": False,
+                    "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": shm_url}}]}],
+                }, auth_hdrs)
+                self.assertEqual(code_cap, 400)
 
             # 5) Unlink producer segment -> linger-blob://<expected_id> still hydrates from FrameStore!
             unlink()

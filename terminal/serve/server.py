@@ -186,6 +186,8 @@ from serve.server_parts.end_tokens import (  # noqa: F401  (moved unchanged, fil
 )
 from serve.server_parts import vision_preencode
 from serve.server_parts.vision_shm import (
+    MAX_PREFETCH_SHM_BYTES,
+    MAX_PREFETCH_SHM_IMAGES,
     VisionMetaRef,
     VisionMixedRef,
     VisionShmEntry,
@@ -193,6 +195,8 @@ from serve.server_parts.vision_shm import (
     VisionShmRef,
     is_valid_shm_name,
     next_shm_name,
+    parse_vision_shm_url,
+    read_input_shm_bytes,
     read_input_shm_url,
     read_sve1_single_header,
     shm_available,
@@ -285,6 +289,7 @@ from serve.server_parts.engines import (  # noqa: F401  (moved unchanged, file s
     parse_stage_in_flight_sample,
     pick_hip_devices,
     poly_state_arena_args,
+    poly_state_arena_opted_in,
     poly_state_arena_policy,
     poly_state_arena_status,
     pool_cores_args,
@@ -5120,6 +5125,18 @@ class StrataEngine:
         with cv:
             return self._foreground_waiting_locked()
 
+    def _free_batch_slots_locked(self) -> int:
+        """Number of batch slots currently free and unowned (caller holds slot_cv)."""
+        if not getattr(self, "batch", 0):
+            return 0
+        busy = getattr(self, "slot_busy", ())
+        claims = getattr(self, "slot_claims", ())
+        releasing = getattr(self, "slot_releasing", ())
+        return sum(
+            1 for b in range(self.batch)
+            if b < len(busy) and not busy[b] and b not in claims and b not in releasing
+        )
+
     def _request_bg_preemption_locked(self) -> int | None:
         """Pick an active background slot to yield for a waiting foreground request (caller holds slot_cv)."""
         fg_need = int(getattr(self, "_fg_admitting", 0) or 0)
@@ -5134,7 +5151,8 @@ class StrataEngine:
                     or b >= len(slot_prio) or slot_prio[b] != PRIORITY_BACKGROUND
                     or b >= len(slot_pre) or not bool(slot_pre[b])):
                 preempt_slots.discard(b)
-        if len(preempt_slots) >= fg_need:
+        deficit = fg_need - self._free_batch_slots_locked()
+        if deficit <= 0 or len(preempt_slots) >= deficit:
             return None
         paused = self.__dict__.get("slot_paused") or ()
         candidates = []
@@ -7554,11 +7572,16 @@ class StrataEngine:
         pre_gen = getattr(cancel, "_strata_preslot_gen", None)
         pre_warm_unread_est: int | None = None
         pre_warm_unread_epoch: int | None = None
+        seeded_stochastic = (
+            (sampling or {}).get("seed") not in (None, 0)
+            and float((sampling or {}).get("temperature") or 0.0) > 0.0
+        )
         my_priority = self._request_priority(cancel)
         def _is_fg_preemptable() -> bool:
             return (
                 my_priority == PRIORITY_BACKGROUND
                 and not embeddings
+                and not seeded_stochastic
                 and not (has_grammar and not can_grammar_replay)
             )
         if pre is not None:                             # STRATA_COALESCE_PREFILL: a request before this one read the prompt into this slot
@@ -7582,10 +7605,6 @@ class StrataEngine:
                         slot_pre[slot] = _is_fg_preemptable()
             else:
                 cancel._strata_co = False
-        seeded_stochastic = (
-            (sampling or {}).get("seed") not in (None, 0)
-            and float((sampling or {}).get("temperature") or 0.0) > 0.0
-        )
         self.__dict__.setdefault("_fg_admitting", 0)
         self.__dict__.setdefault("_fg_preempt_slots", set())
         phase = "none"            # solo -> (admit -> slot [-> paused -> admit...]) ; "done" once the engine has finished with this request
@@ -7733,6 +7752,10 @@ class StrataEngine:
                                     slot_prio = self.__dict__.get("slot_priority")
                                     if slot_prio is not None and reserved < len(slot_prio):
                                         slot_prio[reserved] = None
+                                    slot_pre = self.__dict__.get("slot_preemptable")
+                                    if slot_pre is not None and reserved < len(slot_pre):
+                                        slot_pre[reserved] = False
+                                    self.__dict__.setdefault("_fg_preempt_slots", set()).discard(reserved)
                                     self.slot_claims.discard(reserved)
                                     self.slot_cv.notify_all()
                                 reserved = None
@@ -7770,6 +7793,10 @@ class StrataEngine:
                                     slot_prio = self.__dict__.get("slot_priority")
                                     if slot_prio is not None and reserved < len(slot_prio):
                                         slot_prio[reserved] = None
+                                    slot_pre = self.__dict__.get("slot_preemptable")
+                                    if slot_pre is not None and reserved < len(slot_pre):
+                                        slot_pre[reserved] = False
+                                    self.__dict__.setdefault("_fg_preempt_slots", set()).discard(reserved)
                                     self.slot_claims.discard(reserved)
                                     self.slot_cv.notify_all()
                                 reserved = None
@@ -7836,6 +7863,10 @@ class StrataEngine:
                             slot_prio = self.__dict__.get("slot_priority")
                             if slot_prio is not None and reserved < len(slot_prio):
                                 slot_prio[reserved] = None
+                            slot_pre = self.__dict__.get("slot_preemptable")
+                            if slot_pre is not None and reserved < len(slot_pre):
+                                slot_pre[reserved] = False
+                            self.__dict__.setdefault("_fg_preempt_slots", set()).discard(reserved)
                             self.slot_claims.discard(reserved)
                             self.slot_cv.notify_all()
                         reserved = None
@@ -8543,6 +8574,7 @@ class StrataEngine:
                         self._request_bg_preemption_locked()
                 slot_held = NO_LINE
                 slot_heard = time.monotonic()
+                slot_keepalive_at = slot_heard
                 slot_stall_state: dict = {}
                 while True:
                     if slot_held is not NO_LINE:
@@ -8571,9 +8603,10 @@ class StrataEngine:
                             ):
                                 with self.slot_cv:
                                     preempt_slots = self.__dict__.setdefault("_fg_preempt_slots", set())
+                                    deficit = self._fg_admitting - self._free_batch_slots_locked()
                                     should_fg_yield = (
                                         slot in preempt_slots
-                                        or (self._fg_admitting > 0 and len(preempt_slots) < self._fg_admitting)
+                                        or (deficit > 0 and len(preempt_slots) < deficit)
                                     )
                                     if should_fg_yield:
                                         preempt_slots.add(slot)
@@ -8591,9 +8624,13 @@ class StrataEngine:
                                         f"batch slot {slot} produced no output for {slot_age:.0f} s "
                                         "while other engine output continued (frozen slot; STRATA_ENGINE_STALL_S sets this)"
                                     )
-                            yield None
+                            now_ka = time.monotonic()
+                            if my_priority != PRIORITY_BACKGROUND or (now_ka - slot_keepalive_at) >= 10.0:
+                                slot_keepalive_at = now_ka
+                                yield None
                             continue
                     slot_heard = time.monotonic()
+                    slot_keepalive_at = slot_heard
                     if slot_stall_state:
                         slot_stall_state.clear()
                     if line is None:
@@ -8648,9 +8685,10 @@ class StrataEngine:
                             if can_fg_preempt and rem > 1:
                                 with self.slot_cv:
                                     preempt_slots = self.__dict__.setdefault("_fg_preempt_slots", set())
+                                    deficit = self._fg_admitting - self._free_batch_slots_locked()
                                     should_fg_yield = (
                                         slot in preempt_slots
-                                        or (self._fg_admitting > 0 and len(preempt_slots) < self._fg_admitting)
+                                        or (deficit > 0 and len(preempt_slots) < deficit)
                                     )
                                     if should_fg_yield:
                                         preempt_slots.add(slot)
@@ -8661,7 +8699,8 @@ class StrataEngine:
                             quantum = self._effective_decode_quantum()
                             if (quantum > 0 and rem > self.SLICE_MIN_TAIL
                                     and not embeddings and not seeded_stochastic
-                                    and self._effective_max_active_decode() < self.batch):
+                                    and self._effective_max_active_decode() < self.batch
+                                    and (my_priority == PRIORITY_BACKGROUND or slice_tokens >= quantum)):
                                 with self.slot_cv:
                                     prios = self.__dict__.get("decode_waiter_prios") or {}
                                     fg_decode_waiter = (
@@ -11555,11 +11594,7 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         if cfg.get("pool_uncached") is True and "--pool-uncached" not in args and "--no-pool-uncached" not in args:
             args.append("--pool-uncached")
         args += poly_basinkv_args(cfg, args)
-        if (
-            cfg.get("state_arena") is True
-            or cfg.get("state_arena_tier") in ("auto", "vram_cow", "host_async")
-            or cfg.get("basinkv") is True
-        ):
+        if poly_state_arena_opted_in(cfg) or cfg.get("basinkv") is True:
             sa_vram, sa_unified = _poly_state_arena_budgets(cfg)
             args += poly_state_arena_args(cfg, args, vram_mib=sa_vram, unified_ram_mib=sa_unified)
         if cfg.get("_cli_prefill_cache_bias"):
@@ -12108,7 +12143,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
     if cfg.get("trace_events") is False:             # strata-poly also checks the environment directly
         env.pop("STRATA_TRACE_EVENTS", None)
     configure_conv_disk_env(env, cfg)                # opt-in async conversation disk-tier env vars (W1-E)
-    if poly_engine(cfg):
+    if poly_engine(cfg) and poly_state_arena_opted_in(cfg) and not gpu_all_off(cfg):
         sa_vram, sa_unified = _poly_state_arena_budgets(cfg)
         configure_poly_state_arena_env(env, cfg, vram_mib=sa_vram, unified_ram_mib=sa_unified)
     if is_qwen4_cfg(cfg):                            # #8413: Windows Qwen4 keeps host RAM free (STRATA_RAM_KEEP_GIB)
@@ -15723,7 +15758,7 @@ class Service:
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "available": images, "error": None},
             "vision_shm": self.vision_shm_input_enabled(),
-            "linger_frame_dedup": bool(vision_preencode.enabled() and bool(self.api_key)),
+            "linger_frame_dedup": bool(vision_preencode.enabled() and bool(self.api_key) and images),
             "image_generation": self.images.status() if self.images is not None else {"enabled": False},
             "activity": {"requests": totals["requests"] + running,
                          "in_flight": running + int(s.get("queued") or 0),
@@ -15731,14 +15766,20 @@ class Service:
                          "last_request_at": int(last_at) if last_at else None},
             "slots": self.slots_status(queued=queued),
             "last_timings": last_t,
-            "state_arena": poly_state_arena_status(
-                self.engine,
-                total_vram_mib=(
-                    scaled(hw.get("gpu_mem_total"), 2 ** 20)
-                    or eng_info.get("vram_total_mib")
-                    or (int(_darwin_total_ram_bytes() >> 20) if sys.platform == "darwin" and _darwin_total_ram_bytes() else None)
-                ),
-                unified=(sys.platform == "darwin" and str(getattr(self.engine, "backend", "metal") or "metal").lower() == "metal"),
+            **(
+                {
+                    "state_arena": poly_state_arena_status(
+                        self.engine,
+                        total_vram_mib=(
+                            scaled(hw.get("gpu_mem_total"), 2 ** 20)
+                            or eng_info.get("vram_total_mib")
+                            or (int(_darwin_total_ram_bytes() >> 20) if sys.platform == "darwin" and _darwin_total_ram_bytes() else None)
+                        ),
+                        unified=(sys.platform == "darwin" and str(getattr(self.engine, "backend", "metal") or "metal").lower() == "metal"),
+                    ),
+                }
+                if self._is_poly_engine()
+                else {}
             ),
             "vram": dict((getattr(self.engine, "info", {}) or {}).get("vram") or {},
                          elastic=bool((getattr(self.engine, "info", {}) or {}).get("vram_elastic"))),
@@ -15759,7 +15800,7 @@ class Service:
             real_pending = int(getattr(self, "real_requests_pending", 0) or 0)
             adm_reserved = int(getattr(self, "admission_reserved", 0) or 0)
         queued = self.queued_requests()
-        running = live_count if self.live_reqs else int(busy)
+        running = live_count if live_count else int(busy)
         in_flight = max(running, real_pending, max(0, adm_reserved - queued))
         slots_raw = self.slots_status(queued=queued)
         slots = [
@@ -16955,7 +16996,12 @@ class Service:
 
 
     def vision_shm_input_enabled(self) -> bool:
-        return bool(shm_enabled() and shm_available() and bool(self.api_key))
+        return bool(
+            shm_enabled()
+            and shm_available()
+            and bool(self.api_key)
+            and (self.vision is not None or self.has_vision())
+        )
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, req=None, cancel=None,
                 anthropic_req=None, cache_marks_out=None, prefetched_images=None):
@@ -17112,6 +17158,46 @@ class Service:
             ids = ids + self.tok.encode(force, parse_special=True)
         images = images_of(messages)
         has_any_images = bool(images)
+        early_pin_spec = parse_strata_pin(req) if isinstance(req, dict) else None
+        early_pin_prefill_only = False
+        if early_pin_spec is not None and isinstance(req, dict):
+            limit_new = token_limit(req.get("max_completion_tokens"), "max_completion_tokens")
+            limit_old = token_limit(req.get("max_tokens"), "max_tokens")
+            explicit_zero = (limit_new == 0) or (limit_new is None and limit_old == 0)
+            early_pin_prefill_only = (
+                (early_pin_spec["resident"] == "cache")
+                or (early_pin_spec["prefill_only"] is True)
+                or (early_pin_spec["prefill_only"] is None and explicit_zero)
+            )
+        if early_pin_prefill_only and early_pin_spec is not None and isinstance(req, dict):
+            ctx_early = self.engine.max_context
+            if ctx_early <= 0:
+                if getattr(self.engine, "starting", False):
+                    raise EngineStarting("the engine is starting (a minute or two); try again shortly")
+                ctx_early = getattr(self.engine, "known_ctx", 0)
+                if ctx_early <= 0:
+                    raise EngineStarting("the engine is starting (a minute or two); try again shortly")
+            prefix_ids = self.resolve_pin_prefix(
+                messages, tools, kwargs, ids, anchor=early_pin_spec["anchor"], has_images=has_any_images
+            )
+            req["_strata_pin_resolved"] = {
+                **early_pin_spec,
+                "prefill_only": True,
+                "prefix_ids": prefix_ids,
+            }
+            if len(prefix_ids) > ctx_early:
+                self.forget_prompt(encoded_ids)
+                raise ContextOverflow(
+                    "request exceeds the context window: "
+                    f"pinned prefix ({len(prefix_ids)} tokens) exceeds context ({ctx_early})",
+                    prompt=len(prefix_ids),
+                    context=ctx_early,
+                )
+            self.embeddings.path = None
+            self.embeddings.keys = None
+            self.embeddings.lazy_fallback = None
+            self.embeddings.hy4 = self._drop_hy4_images(getattr(self.embeddings, "hy4", None))
+            return ids, thinking_on, 0
         truncated = False
         if self.truncate_middle and not images:
             prev_len = len(ids)
@@ -17553,9 +17639,14 @@ class Service:
         marks = getattr(self, "image_marks", None)
         if not marks or not prefix_ids:
             return False
-        mark, before, _ = marks
+        mark, before, around = marks
+        tok_strs = [mark, before]
+        if isinstance(around, str):
+            tok_strs.append(around)
+        elif isinstance(around, (tuple, list)):
+            tok_strs.extend(around)
         check_ids: set[int] = set()
-        for tok_str in (mark, before):
+        for tok_str in tok_strs:
             if tok_str:
                 try:
                     enc = self.tok.encode(tok_str, parse_special=True)
@@ -21276,8 +21367,9 @@ def make_handler(svc: Service):
                 self.end_headers()
                 self.wfile.write(body)
             elif path in ("/health", "/api/health"):
-                dedup = bool(vision_preencode.enabled() and bool(svc.api_key))
-                vshm = svc.vision_shm_input_enabled()
+                has_images = svc.vision is not None or svc.has_vision()
+                dedup = bool(vision_preencode.enabled() and bool(svc.api_key) and has_images)
+                vshm = bool(svc.vision_shm_input_enabled() and self._is_loopback_client())
                 hdrs = {}
                 if dedup:
                     hdrs["X-Linger-Frame-Dedup"] = "1"
@@ -21286,7 +21378,7 @@ def make_handler(svc: Service):
                 self._json(
                     200,
                     {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
-                     "images": svc.vision is not None or svc.has_vision(), "api_key": bool(svc.api_key),
+                     "images": has_images, "api_key": bool(svc.api_key),
                      "linger_frame_dedup": dedup,
                      "vision_shm": vshm,
                      "image_generation": svc.images is not None, "api_monitor": svc.api_monitor,
@@ -21351,8 +21443,9 @@ def make_handler(svc: Service):
                     self._json(200, svc.slots_status())
             elif path == "/v1/status":
                 if self._authorized():
-                    dedup = bool(vision_preencode.enabled() and bool(svc.api_key))
-                    vshm = svc.vision_shm_input_enabled()
+                    has_images = svc.vision is not None or svc.has_vision()
+                    dedup = bool(vision_preencode.enabled() and bool(svc.api_key) and has_images)
+                    vshm = bool(svc.vision_shm_input_enabled() and self._is_loopback_client())
                     hdrs = {}
                     if dedup:
                         hdrs["X-Linger-Frame-Dedup"] = "1"
@@ -21931,8 +22024,8 @@ def make_handler(svc: Service):
                 return False
             headers = getattr(self, "headers", None)
             if headers is not None:
-                for hdr in ("X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "X-Real-IP"):
-                    val = headers.get(hdr)
+                for hdr in ("X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "X-Real-IP", "Via", "True-Client-IP"):
+                    val = vision_preencode._header(headers, hdr)
                     if val is not None and str(val).strip():
                         return False
             addr = (getattr(self, "client_address", None) or ("",))[0]
@@ -21971,10 +22064,25 @@ def make_handler(svc: Service):
             if not self._require_vision_shm_access():
                 return None
             out: dict[str, bytes] = {}
+            by_key: dict[tuple[str, int, str], bytes] = {}
+            total_bytes = 0
             for src in shm_urls:
-                if src not in out:
-                    raw_bytes, _, _, _ = read_input_shm_url(src, max_bytes=vision_preencode.MAX_FRAME)
-                    out[src] = raw_bytes
+                if src in out:
+                    continue
+                name, byte_len, fmt, _, _ = parse_vision_shm_url(src, max_bytes=vision_preencode.MAX_FRAME)
+                canon = (name, byte_len, fmt)
+                cached = by_key.get(canon)
+                if cached is not None:
+                    out[src] = cached
+                    continue
+                if len(by_key) >= MAX_PREFETCH_SHM_IMAGES:
+                    raise ValueError("vision_shm image count budget exceeded")
+                if total_bytes + byte_len > MAX_PREFETCH_SHM_BYTES:
+                    raise ValueError("vision_shm total byte budget exceeded")
+                raw_bytes = read_input_shm_bytes(name, byte_len, expected_fmt=fmt, max_bytes=vision_preencode.MAX_FRAME)
+                by_key[canon] = raw_bytes
+                total_bytes += len(raw_bytes)
+                out[src] = raw_bytes
             return out
 
         def _no_local_images(self, messages):
@@ -23038,12 +23146,14 @@ DARWIN_SMALL_RAM_VISION_MAX_BYTES = 24 * (1 << 30)
 
 
 def _poly_state_arena_budgets(cfg: dict) -> tuple[float | None, float | None]:
-    """Return `(vram_mib, unified_ram_mib)` for `poly_state_arena_policy`."""
+    """Return `(vram_mib, unified_ram_mib)` for opt-in `poly_state_arena_policy`."""
+    if gpu_all_off(cfg):
+        return None, None
     backend = str(cfg.get("backend") or ("metal" if sys.platform == "darwin" else "cuda")).strip().lower()
     if backend == "metal" and sys.platform == "darwin":
         ram = _darwin_total_ram_bytes()
         return None, (float(ram) / float(1 << 20)) if ram else None
-    if backend in ("cuda", "hip") and sys.platform != "darwin":
+    if backend == "cuda" and sys.platform != "darwin":
         mib = _cuda_gpu_total_mib(cfg)
         return (float(mib) if mib else None), None
     return None, None
@@ -23363,7 +23473,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "model_arch": "qwen4exp" if cfg.get("arch") == "qwen4exp" else (
             None if poly_engine(cfg) else cfg.get("arch") or "qwen4exp"),
         "answer_room": cfg.get("answer_room") is not False,                 # 0.1.45: see ANSWER_ROOM_MIN_CAP
-        "qwen4_same_prefix": parse_qwen4_same_prefix(cfg),
+        "qwen4_same_prefix": parse_qwen4_same_prefix(cfg) and cfg.get("effort_position") != "start",
     }
 
 

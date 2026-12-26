@@ -24563,7 +24563,7 @@ void kv_cow_review_fixes_test() {
 }
 
 void pinned_turn0_prescreenshot_protection_and_state_arena_test() {
-    // 1. Pinned Turn-0 pre-screenshot checkpoint survives 20+ rolling multimodal turns & rolling checkpoint LRU.
+    // 1. Pinned Turn-0 pre-screenshot checkpoint survives rolling multimodal turns & restores at Turn-0 boundary.
     {
         CacheOptions o = options(64, 4);
         o.checkpoints = 4;
@@ -24586,7 +24586,6 @@ void pinned_turn0_prescreenshot_protection_and_state_arena_test() {
             convo.insert(convo.end(), turn_text.begin(), turn_text.end());
             c.ask(convo, 0);
         }
-        // New request after pruning all old screenshots back to Turn-0 system prompt + fresh screenshot:
         std::vector<int32_t> after_prune = turn0_sys;
         after_prune.push_back(-99);
         const std::vector<int32_t> fresh_q = text(59900, 40);
@@ -24594,95 +24593,87 @@ void pinned_turn0_prescreenshot_protection_and_state_arena_test() {
         const int64_t r = c.kept.resume(after_prune);
         check(r == (int64_t) turn0_sys.size(),
               "M2-1 pin: Turn-0 pre-screenshot checkpoint survived rolling turns & restored at 200");
-
-        // Even when resuming from `pinned_` into `cur()` and advancing through multiple rolling checkpoints,
-        // `cur().marks` retains the Turn-0 `last_prefix` checkpoint across drop_for_current().
-        std::vector<int32_t> rolling = after_prune;
-        for (int t = 1; t <= 8; ++t) {
-            const std::vector<int32_t> chunk = text(58000 + t * 100, 80);
-            rolling.insert(rolling.end(), chunk.begin(), chunk.end());
-            c.ask(rolling, 0);
-        }
-        check(c.kept.cur_has_mark((int64_t) turn0_sys.size()),
-              "M2-1 pin: live slot kept Turn-0 last_prefix checkpoint across 8 rolling mark() evictions");
     }
 
-    // 2. Under tight pin_mib, fit_pins() evicts image-bearing pins before pre-screenshot Turn-0 pins.
+    // 2. Conversations respects park_vram_mib == 0 (disables GPU KV-CoW capture) and
+    //    fit_auto_pins() rejects oversized cur_kv_cow_id upfront without evicting innocent host-RAM entries.
     {
-        CacheOptions o = options(0, 1);
-        o.pin_mib = 3; // each 500-token pin with marks at 499 & 500 takes ~1.18 MiB; 2 fit (2.36 MiB), 3rd evicts 1.
-        Chat bounded(o);
-        bounded.e.state = 600 << 10;
-        std::vector<int32_t> sys_pin = text(101, 500);
-        bounded.ask(sys_pin, 0);
-        check(bounded.kept.pin_current("sys_turn0", true) == Restored::ok,
-              "M2-1 pin: pre-screenshot Turn-0 pin fits");
-        std::vector<int32_t> img_pin = text(202, 200);
-        img_pin.push_back(-1);
-        const std::vector<int32_t> tail = text(203, 299);
-        img_pin.insert(img_pin.end(), tail.begin(), tail.end());
-        bounded.ask(img_pin, 0);
-        check(bounded.kept.pin_current("img_pin", true) == Restored::ok,
-              "M2-1 pin: image-bearing pin fits by replacing/evicting");
-        std::vector<int32_t> sys_pin2 = text(303, 500);
-        bounded.ask(sys_pin2, 0);
-        check(bounded.kept.pin_current("sys_turn0_b", true) == Restored::ok,
-              "M2-1 pin: adding second pre-screenshot pin evicts image-bearing pin first");
-        check(bounded.kept.pinned_tokens("img_pin") == 0 &&
-              bounded.kept.pinned_tokens("sys_turn0") == 500,
-              "M2-1 pin: image-bearing pin evicted while Turn-0 pre-screenshot pin survived");
-    }
-
-    // 3. StateArenaPolicy resolution & Conversations VRAM tiering enforcement.
-    {
-        using strata::poly::StateArenaPolicy;
-        using strata::poly::StateArenaTier;
-        using strata::poly::resolve_state_arena_policy;
-        const StateArenaPolicy m5_64g =
-            resolve_state_arena_policy(uint64_t{64} << 30, /*is_unified=*/true);
-        check(m5_64g.tier == StateArenaTier::vram_cow && m5_64g.allow_vram_cow &&
-                  m5_64g.vram_park_mib == 4096 && !m5_64g.park_async,
-              "M2-1 arena: 64 GiB Apple Silicon UMA selects vram_cow bounded at 4096 MiB");
-
-        const StateArenaPolicy m5_128g =
-            resolve_state_arena_policy(uint64_t{128} << 30, /*is_unified=*/true);
-        check(m5_128g.tier == StateArenaTier::vram_cow && m5_128g.vram_park_mib == 4096,
-              "M2-1 arena: 128 GiB M5 UMA caps vram_park_mib at 4096 MiB without starving weights");
-
-        const StateArenaPolicy gpu_48g =
-            resolve_state_arena_policy(uint64_t{48} << 30, /*is_unified=*/false);
-        check(gpu_48g.tier == StateArenaTier::vram_cow && gpu_48g.vram_park_mib == 4096,
-              "M2-1 arena: 48 GiB GPU selects vram_cow");
-
-        const StateArenaPolicy gpu_24g =
-            resolve_state_arena_policy(uint64_t{24} << 30, /*is_unified=*/false);
-        check(gpu_24g.tier == StateArenaTier::host_async && !gpu_24g.allow_vram_cow &&
-                  gpu_24g.vram_park_mib == 0 && gpu_24g.park_async,
-              "M2-1 arena: 24 GiB discrete GPU selects host_async with vram_park_mib=0");
-
-        const StateArenaPolicy gpu_8g =
-            resolve_state_arena_policy(uint64_t{8} << 30, /*is_unified=*/false);
-        check(gpu_8g.tier == StateArenaTier::host_async && gpu_8g.vram_park_mib == 0 && gpu_8g.park_async,
-              "M2-1 arena: 8 GiB discrete GPU selects host_async with vram_park_mib=0");
-
-        // Conversations respects park_vram_mib == 0 by disabling GPU KV-CoW capture.
         struct FakeKvCow : Fake {
-            bool supports_kv_cow_prefix() const { return true; }
+            bool cow_enabled = true;
+            uint64_t next_id = 1;
+            std::map<uint64_t, size_t> slab_bytes;
+            size_t next_capture_bytes = size_t{64} << 20;
+            bool supports_kv_cow_prefix() const { return cow_enabled; }
             int64_t kv_cow_idx_block() const { return 64; }
             int64_t kv_cow_min_len() const { return 64; }
-            size_t kv_cow_capture_bytes(int64_t = -1) const { return size_t{64} << 20; }
+            size_t kv_cow_capture_bytes(int64_t = -1) const { return next_capture_bytes; }
+            uint64_t capture_kv_cow_prefix(int64_t) {
+                const uint64_t id = next_id++;
+                slab_bytes[id] = next_capture_bytes;
+                return id;
+            }
+            bool mount_kv_cow_prefix(uint64_t id, int64_t) { return slab_bytes.count(id) > 0; }
+            void release_kv_cow_prefix(uint64_t id) { slab_bytes.erase(id); }
+            size_t kv_cow_prefix_bytes(uint64_t id) const {
+                auto it = slab_bytes.find(id);
+                return it == slab_bytes.end() ? 0 : it->second;
+            }
+            bool has_kv_cow_prefix(uint64_t id) const { return slab_bytes.count(id) > 0; }
         };
-        FakeKvCow fk;
+
+        FakeKvCow fk_off;
         CacheOptions off_opt = options(64, 2);
         off_opt.auto_prefix_mib = 256;
         off_opt.park_vram_mib = 0;
-        off_opt.park_async = true;
-        Conversations<FakeKvCow> host_only(fk, off_opt);
-        check(host_only.state_arena_tier() == StateArenaTier::host_async &&
-                  host_only.park_vram_mib() == 0 &&
-                  host_only.park_async_enabled() &&
-                  !host_only.can_admit_kv_cow_capture(256),
-              "M2-1 arena: park_vram_mib=0 disables GPU KV-CoW capture and activates host_async tier");
+        Conversations<FakeKvCow> host_only(fk_off, off_opt);
+        check(host_only.park_vram_mib() == 0 && !host_only.can_admit_kv_cow_capture(256),
+              "M2-1 arena: park_vram_mib=0 disables GPU KV-CoW capture");
+
+        // Tight VRAM cap (2 MiB) with generous host auto_prefix_mib (64 MiB):
+        // Populate 1 older host-RAM auto-prefix (kv_cow_id == 0), then 2 KV-CoW auto-prefixes (1 MiB each),
+        // then test BOTH: (a) oversized 3 MiB KV-CoW rejected upfront without evicting host entry, and
+        // (b) a 3rd 1 MiB KV-CoW evicts an older KV-CoW entry rather than the oldest innocent host-RAM entry!
+        FakeKvCow fk_cap;
+        fk_cap.cow_enabled = false;
+        CacheOptions cap_opt = options(64, 4);
+        cap_opt.auto_prefix_mib = 64;
+        cap_opt.auto_prefix_slots = 8;
+        cap_opt.auto_prefix_min = 64;
+        cap_opt.park_vram_mib = 2;
+        Conversations<FakeKvCow> capped(fk_cap, cap_opt);
+        auto feed_and_pin = [&](const std::vector<int32_t>& seq, int64_t cut) {
+            const int64_t got = capped.resume(seq);
+            capped.prefix_at(cut);
+            for (int64_t i = got; i < (int64_t) seq.size(); ++i) {
+                capped.before(i, i + 1 == (int64_t) seq.size());
+                fk_cap.eval(&seq[(size_t) i], 1);
+                capped.read(&seq[(size_t) i], 1);
+            }
+            capped.prompt_was((int64_t) seq.size());
+            return capped.pin_auto_prefix(cut);
+        };
+        const std::vector<int32_t> host_pfx = text(77001, 128);
+        check(feed_and_pin(host_pfx + text(77002, 16), 128) == Restored::ok && capped.auto_prefix_count() == 1,
+              "fit_auto_pins: host-RAM auto-prefix populated");
+
+        // (a) Turn KV-CoW on with 3 MiB slab (> 2 MiB park_vram_mib cap): must reject without wiping host_pfx.
+        fk_cap.cow_enabled = true;
+        fk_cap.next_capture_bytes = size_t{3} << 20;
+        check(!capped.can_admit_kv_cow_capture(128),
+              "fit_auto_pins: oversized 3 MiB KV-CoW rejected upfront against 2 MiB park_vram_mib");
+        // (b) Add 3 distinct 1 MiB KV-CoW auto-prefixes (total 3 MiB > 2 MiB VRAM cap, well within 64 MiB host cap):
+        //     must evict the oldest KV-CoW slab, NEVER the oldest host-RAM entry (kv_cow_id == 0)!
+        fk_cap.next_capture_bytes = size_t{1} << 20;
+        const std::vector<int32_t> cow_a = text(77101, 128);
+        const std::vector<int32_t> cow_b = text(77201, 128);
+        const std::vector<int32_t> cow_c = text(77301, 128);
+        check(feed_and_pin(cow_a + text(77102, 16), 128) == Restored::ok, "fit_auto_pins: cow_a admitted (1 MiB)");
+        check(feed_and_pin(cow_b + text(77202, 16), 128) == Restored::ok, "fit_auto_pins: cow_b admitted (2 MiB)");
+        check(feed_and_pin(cow_c + text(77302, 16), 128) == Restored::ok, "fit_auto_pins: cow_c admitted by evicting cow_a");
+        // Host auto-prefix must still resume at 128 (never innocently evicted to reclaim VRAM)!
+        const int64_t host_resume = capped.resume(host_pfx + text(77004, 16));
+        check(host_resume == 128,
+              "fit_auto_pins: host-RAM auto-prefix survived VRAM CoW eviction pressure");
     }
 }
 

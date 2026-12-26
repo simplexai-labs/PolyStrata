@@ -1236,7 +1236,6 @@ public:
         size_t vram_cow_bytes = 0;
         bool kv_cow_active = false;
         bool basinkv_cow_active = false;
-        bool park_async = false;
     };
     StateArenaTelemetry state_arena_telemetry() const;
     /// Normalized PCI bus IDs ("domain:bus:dev.fn", comma-separated across split cards) of the GPUs this engine uses;

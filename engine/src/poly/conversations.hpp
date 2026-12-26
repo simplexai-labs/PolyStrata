@@ -333,16 +333,6 @@ struct CacheOptions {
     uint64_t disk_space_floor_bytes = 4ull << 30;      ///< free space floor kept on disk volume (default 4 GiB)
     bool read_disk_env = true;                         ///< read STRATA_POLY_CONV_DISK_* env vars when disk_dir empty
     int64_t park_vram_mib = -1;                        ///< -1 = auto/env STRATA_PARK_VRAM_MIB; 0 = off; >0 = VRAM CoW/park cap MiB
-    bool park_async = false;                           ///< opt-in host-RAM async parking (or STRATA_PARK_ASYNC=1)
-};
-
-enum class StateArenaTier { default_tier, vram_cow, host_async };
-
-struct StateArenaPolicy {
-    StateArenaTier tier = StateArenaTier::default_tier;
-    int64_t vram_park_mib = 0;
-    bool allow_vram_cow = false;
-    bool park_async = false;
 };
 
 inline int64_t parse_park_vram_mib_env(const char* raw) noexcept {
@@ -351,51 +341,6 @@ inline int64_t parse_park_vram_mib_env(const char* raw) noexcept {
     const long long val = std::strtoll(raw, &end, 10);
     if (end == raw || *end != '\0' || val < 0) return -1;
     return static_cast<int64_t>(val);
-}
-
-inline bool parse_park_async_env(const char* raw) noexcept {
-    return raw && raw[0] == '1' && raw[1] == '\0';
-}
-
-inline StateArenaPolicy resolve_state_arena_policy(uint64_t total_vram_bytes, bool is_unified,
-                                                 int64_t explicit_park_vram_mib = -1,
-                                                 bool explicit_park_async = false) noexcept {
-    (void) is_unified;
-    StateArenaPolicy out{};
-    constexpr uint64_t kHighVramThreshold = uint64_t{48} << 30;
-    if (explicit_park_vram_mib == 0) {
-        out.tier = StateArenaTier::host_async;
-        out.vram_park_mib = 0;
-        out.allow_vram_cow = false;
-        out.park_async = true;
-        return out;
-    }
-    if (total_vram_bytes >= kHighVramThreshold) {
-        out.tier = StateArenaTier::vram_cow;
-        const int64_t ten_pct = static_cast<int64_t>((total_vram_bytes >> 20) / 10);
-        const int64_t bounded = std::min<int64_t>(4096, std::max<int64_t>(512, ten_pct));
-        out.vram_park_mib = explicit_park_vram_mib > 0 ? std::min<int64_t>(explicit_park_vram_mib, 4096) : bounded;
-        out.allow_vram_cow = true;
-        out.park_async = explicit_park_async;
-        return out;
-    }
-    if (total_vram_bytes > 0) {
-        out.tier = StateArenaTier::host_async;
-        out.vram_park_mib = 0;
-        out.allow_vram_cow = false;
-        out.park_async = true;
-        return out;
-    }
-    if (explicit_park_vram_mib > 0) {
-        out.tier = StateArenaTier::vram_cow;
-        out.vram_park_mib = explicit_park_vram_mib;
-        out.allow_vram_cow = true;
-        out.park_async = explicit_park_async;
-    } else if (explicit_park_async) {
-        out.tier = StateArenaTier::host_async;
-        out.park_async = true;
-    }
-    return out;
 }
 
 /// Opt-in BCO pack-merge policy: suppress mid-read split marks (tail_mark_, periodic every, and mid-suffix
@@ -442,21 +387,11 @@ public:
         seq_owner_[0] = 0;
         effective_park_vram_mib_ =
             o_.park_vram_mib >= 0 ? o_.park_vram_mib : parse_park_vram_mib_env(std::getenv("STRATA_PARK_VRAM_MIB"));
-        effective_park_async_ = o_.park_async || parse_park_async_env(std::getenv("STRATA_PARK_ASYNC"));
         init_poly_env();
         init_disk_tier();
     }
 
     int64_t park_vram_mib() const noexcept { return effective_park_vram_mib_; }
-    bool park_async_enabled() const noexcept { return effective_park_async_; }
-    StateArenaTier state_arena_tier() const noexcept {
-        if (effective_park_vram_mib_ == 0 || effective_park_async_) {
-            if (effective_park_vram_mib_ > 0 && cow2_supported()) return StateArenaTier::vram_cow;
-            return StateArenaTier::host_async;
-        }
-        if (effective_park_vram_mib_ > 0 || cow2_supported() || cow_supported()) return StateArenaTier::vram_cow;
-        return StateArenaTier::default_tier;
-    }
     /// CoW prefix snapshots hold blocks/slabs inside the engine: they go back before the engine does.
     ~Conversations() {
         shutdown_disk_tier();
@@ -911,11 +846,7 @@ public:
                     Slot src = slots_[best];
                     const int64_t got = from_pinned(src, at, " (branched)");
                     if (got < 0) return abort_ephemeral();
-                    if (best_pin < pinned_.size() && best_far == at && at > 0 && has_mark(cur(), at)) {
-                if (at > cur().last_prefix) cur().last_prefix = at;
-                if (at > cur().known_prefix) cur().known_prefix = at;
-            }
-            if (best_pin < pinned_.size() && best_far == at && at > 0) pinned_[best_pin].stamp = clock_;
+                    if (best_pin < pinned_.size() && best_far == at && at > 0) pinned_[best_pin].stamp = clock_;
                     if (best_auto < auto_prefixes_.size() && best_auto_far == at && at > 0)
                         auto_prefixes_[best_auto].stamp = clock_;
                     return resumed(got);
@@ -5015,12 +4946,17 @@ private:
                        uint64_t cur_kv_cow_id = 0) {
         if (o_.auto_prefix_mib < 1 || o_.auto_prefix_slots < 1) return false;
         const size_t budget = (size_t) o_.auto_prefix_mib << 20;
+        const size_t vram_cow_budget =
+            effective_park_vram_mib_ > 0 ? (static_cast<size_t>(effective_park_vram_mib_) << 20) : SIZE_MAX;
         size_t alone = tail_bytes;
-        if (cur_kv_cow_id != 0 && !is_pinned_kv_cow(cur_kv_cow_id))
-            alone += cow2_bytes(cur_kv_cow_id);
+        size_t alone_vram_cow = 0;
+        if (cur_kv_cow_id != 0 && !is_pinned_kv_cow(cur_kv_cow_id)) {
+            alone_vram_cow = cow2_bytes(cur_kv_cow_id);
+            alone += alone_vram_cow;
+        }
         for (const Blob* b : cur_blobs)
             if (b && !is_pinned_blob(b)) alone += b->bytes();
-        if (alone > budget) return false;
+        if (alone > budget || alone_vram_cow > vram_cow_budget) return false;
 
         const size_t slot_limit = (size_t) o_.auto_prefix_slots;
         const auto need_slot_evict = [&]() {
@@ -5089,13 +5025,18 @@ private:
             for (uint64_t id : seen_cow2) total += cow2_bytes(id);
             return total;
         };
-        const size_t vram_cow_budget =
-            effective_park_vram_mib_ > 0 ? (static_cast<size_t>(effective_park_vram_mib_) << 20) : SIZE_MAX;
-        while (projected() > budget || projected_vram_cow() > vram_cow_budget) {
+        while (true) {
+            const bool over_total = projected() > budget;
+            const bool over_vram = projected_vram_cow() > vram_cow_budget;
+            if (!over_total && !over_vram) break;
+            const bool vram_only = !over_total && over_vram;
             size_t victim = auto_prefixes_.size();
             for (size_t i = 0; i < auto_prefixes_.size(); ++i) {
                 if (keep_idx && i == *keep_idx) continue;
                 if (auto_prefixes_[i].disk_lazy) continue;
+                if (vram_only &&
+                    (auto_prefixes_[i].slot.kv_cow_id == 0 || is_pinned_kv_cow(auto_prefixes_[i].slot.kv_cow_id)))
+                    continue;
                 if (victim == auto_prefixes_.size() || auto_prefixes_[i].stamp < auto_prefixes_[victim].stamp)
                     victim = i;
             }
@@ -5460,18 +5401,11 @@ private:
         if (o_.pin_mib < 1) return true;
         const size_t budget = (size_t) o_.pin_mib << 20;
         while (pinned_bytes_excluding(&keep_name) + need > budget) {
-            // Protect pre-screenshot Turn-0 pins (`!has_image_tokens`) over image-bearing pins when evicting.
             size_t victim = pinned_.size();
-            bool victim_has_img = false;
-            for (size_t i = 0; i < pinned_.size(); ++i) {
-                if (pinned_[i].disk_lazy || pinned_[i].name == keep_name) continue;
-                const bool cand_img = has_image_tokens(pinned_[i].slot);
-                if (victim == pinned_.size() || (cand_img && !victim_has_img) ||
-                    (cand_img == victim_has_img && pinned_[i].stamp < pinned_[victim].stamp)) {
+            for (size_t i = 0; i < pinned_.size(); ++i)
+                if (!pinned_[i].disk_lazy && pinned_[i].name != keep_name &&
+                    (victim == pinned_.size() || pinned_[i].stamp < pinned_[victim].stamp))
                     victim = i;
-                    victim_has_img = cand_img;
-                }
-            }
             if (victim == pinned_.size()) return false;
             PinnedEntry gone = std::move(pinned_[victim]);
             pinned_.erase(pinned_.begin() + (std::ptrdiff_t) victim);
@@ -5885,10 +5819,6 @@ private:
         timed_load_state(state_ptr_for_load(p, at), at);
         while (c.marks.size() > (size_t) std::max(o_.checkpoints, 0)) c.marks.erase(c.marks.begin());
         ensure_stateless_mark(c, at);
-        if (std::strcmp(note, " (pinned)") == 0 && at > 0 && has_mark(c, at)) {
-            c.last_prefix = at;
-            c.known_prefix = at;
-        }
         c.stamp = clock_;
         c_cow_guard.armed = false;
         assign_slot_keep_gpu(cur_, std::move(c));
@@ -6079,14 +6009,11 @@ private:
     size_t drop_for_current(const std::vector<int64_t>& pos) const {
         const bool protect_turn =
             turn_ > 0 && (o_.park_checkpoints > 0 || (pos.size() >= 5 && turn_ != pos[pos.size() - 2]));
-        const int64_t slot_prefix = (cur().last_prefix > 0) ? cur().last_prefix : -1;
-        const int64_t active_prefix = prefix_ > 0 ? prefix_ : slot_prefix;
-        if (!o_.radix_prefix && split_mark_ <= 0 && (slot_prefix <= 0 || prefix_ <= 0 || slot_prefix == prefix_))
-            return drop_of(pos, active_prefix, protect_turn ? turn_ : -1);
+        if (!o_.radix_prefix && split_mark_ <= 0)
+            return drop_of(pos, prefix_, protect_turn ? turn_ : -1);
         std::vector<int64_t> tier1;
-        tier1.reserve(8);
+        tier1.reserve(7);
         if (prefix_ > 0) tier1.push_back(prefix_);
-        if (slot_prefix > 0 && slot_prefix != prefix_) tier1.push_back(slot_prefix);
         if (protect_turn) tier1.push_back(turn_);
         if (split_mark_ > 0) tier1.push_back(split_mark_);
         if (o_.radix_prefix) {
@@ -6165,7 +6092,7 @@ private:
         // last_fork, then unshared last_prefix, to be dropped by smallest-gap (always keeping tip, last_turn, shared).
         if (o_.radix_prefix && non_shared_count() > (size_t) o_.park_checkpoints) {
             trim_pass(/*protect_fork=*/false, /*protect_prefix=*/true);
-            if (non_shared_count() > (size_t) o_.park_checkpoints && !has_image_tokens(s))
+            if (non_shared_count() > (size_t) o_.park_checkpoints)
                 trim_pass(/*protect_fork=*/false, /*protect_prefix=*/false);
         }
     }
@@ -9815,7 +9742,6 @@ private:
     int protected_gpu_seq_ = -1;
     uint64_t next_lock_gen_ = 0;
     int64_t effective_park_vram_mib_ = -1;
-    bool effective_park_async_ = false;
 };
 
 }  // namespace strata::poly

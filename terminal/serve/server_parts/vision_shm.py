@@ -28,7 +28,12 @@ _POSIX_SHM_NAME_MAX = 30
 _MIN_POSIX_RAND_HEX = 4
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 MAX_INPUT_SHM_BYTES = 4 << 20
+MAX_PREFETCH_SHM_BYTES = 16 << 20
+MAX_PREFETCH_SHM_IMAGES = 16
 _SHM_NAME_TAIL_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
+_INPUT_SHM_POSIX_PREFIX = "/sv_in_"
+_INPUT_SHM_WIN_PREFIX = "Local\\sv_in_"
+_INPUT_SHM_SUFFIX_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _POS_INT_RE = re.compile(r"^[1-9][0-9]*$")
 VISION_SHM_URI_PREFIX = "vision_shm://"
 
@@ -44,10 +49,26 @@ def is_valid_shm_name(name: str, *, nt: bool | None = None) -> bool:
     if is_nt:
         if not name.startswith("Local\\") or len(name) <= 6:
             return False
-        return bool(_SHM_NAME_TAIL_RE.fullmatch(name[6:]))
-    if len(name) > _POSIX_SHM_NAME_MAX or not name.startswith("/") or len(name) < 2:
+        tail = name[6:]
+    else:
+        if len(name) > _POSIX_SHM_NAME_MAX or not name.startswith("/") or len(name) < 2:
+            return False
+        tail = name[1:]
+    if tail in (".", "..") or ".." in tail:
         return False
-    return bool(_SHM_NAME_TAIL_RE.fullmatch(name[1:]))
+    return bool(_SHM_NAME_TAIL_RE.fullmatch(tail))
+
+
+def is_valid_input_shm_name(name: str, *, nt: bool | None = None) -> bool:
+    """Validate a producer-owned input staging segment name (strict `/sv_in_` or `Local\\sv_in_` namespace)."""
+    if not is_valid_shm_name(name, nt=nt):
+        return False
+    is_nt = (os.name == "nt") if nt is None else bool(nt)
+    prefix = _INPUT_SHM_WIN_PREFIX if is_nt else _INPUT_SHM_POSIX_PREFIX
+    if not name.startswith(prefix):
+        return False
+    suffix = name[len(prefix):]
+    return bool(suffix) and bool(_INPUT_SHM_SUFFIX_RE.fullmatch(suffix))
 
 
 def parse_vision_shm_url(
@@ -62,8 +83,8 @@ def parse_vision_shm_url(
     rest = url[len(VISION_SHM_URI_PREFIX):]
     raw_name, has_q, raw_query = rest.partition("?")
     name = urllib.parse.unquote(raw_name)
-    if not is_valid_shm_name(name, nt=nt):
-        raise ValueError(f"invalid vision_shm segment name: {name!r}")
+    if not is_valid_input_shm_name(name, nt=nt):
+        raise ValueError("invalid vision_shm segment name")
     if not has_q or not raw_query:
         raise ValueError("vision_shm descriptor missing query parameters")
     try:
@@ -131,24 +152,22 @@ def read_input_shm_bytes(
     max_bytes: int = MAX_INPUT_SHM_BYTES,
     nt: bool | None = None,
 ) -> bytes:
-    """Open producer-owned shared memory read-only, slice `byte_len` bytes, and close without unlinking."""
-    if not is_valid_shm_name(name, nt=nt):
-        raise ValueError(f"invalid vision_shm segment name: {name!r}")
-    if not isinstance(byte_len, int) or byte_len <= 0 or byte_len > max_bytes:
-        raise ValueError(f"invalid vision_shm byte length: {byte_len!r}")
+    """Open producer-owned shared memory read-only, read `byte_len` bytes safely, and close without unlinking."""
+    if not is_valid_input_shm_name(name, nt=nt):
+        raise ValueError("invalid vision_shm segment name")
+    if not isinstance(byte_len, int) or isinstance(byte_len, bool) or byte_len <= 0 or byte_len > max_bytes:
+        raise ValueError("invalid vision_shm byte length")
     is_nt = (os.name == "nt") if nt is None else bool(nt)
     if is_nt:
         if os.name != "nt":
             raise ValueError("Windows shared memory unavailable on non-Windows host")
         h = _OpenFileMappingW(_FILE_MAP_READ, False, name)
         if not h:
-            err = ctypes.get_last_error()
-            raise ValueError(f"OpenFileMappingW({name}) failed ({err})")
+            raise ValueError("vision_shm segment unavailable")
         try:
             ptr = _MapViewOfFile(h, _FILE_MAP_READ, 0, 0, byte_len)
             if not ptr:
-                err = ctypes.get_last_error()
-                raise ValueError(f"MapViewOfFile({name}) failed ({err})")
+                raise ValueError("vision_shm segment unreadable")
             try:
                 data = ctypes.string_at(ptr, byte_len)
             finally:
@@ -160,17 +179,37 @@ def read_input_shm_bytes(
             raise ValueError("POSIX shm_open unavailable")
         fd = _posix_lib.shm_open(name.encode("utf-8"), os.O_RDONLY)
         if fd < 0:
-            err = ctypes.get_errno()
-            raise ValueError(f"shm_open({name}) failed ({os.strerror(err)})")
+            raise ValueError("vision_shm segment unavailable")
         try:
             st = os.fstat(fd)
             if st.st_size < byte_len:
-                raise ValueError(f"shared memory {name} smaller than expected ({st.st_size} < {byte_len})")
-            mm = mmap.mmap(fd, byte_len, mmap.MAP_SHARED, mmap.PROT_READ)
-            try:
-                data = mm[:byte_len]
-            finally:
-                mm.close()
+                raise ValueError("vision_shm segment size mismatch")
+            if sys.platform.startswith("linux"):
+                # On Linux, os.pread avoids mmap SIGBUS TOCTOU if the producer truncates/reuses a ring slot.
+                chunks = []
+                remaining = byte_len
+                offset = 0
+                while remaining > 0:
+                    try:
+                        chunk = os.pread(fd, remaining, offset)
+                    except OSError:
+                        raise ValueError("vision_shm segment unreadable") from None
+                    if not chunk:
+                        raise ValueError("vision_shm segment size mismatch")
+                    chunks.append(chunk)
+                    offset += len(chunk)
+                    remaining -= len(chunk)
+                data = chunks[0] if len(chunks) == 1 else b"".join(chunks)
+            else:
+                # macOS Darwin shm_open Mach fds do not support pread(), and Darwin ftruncate cannot shrink.
+                try:
+                    mm = mmap.mmap(fd, byte_len, mmap.MAP_SHARED, mmap.PROT_READ)
+                except (OSError, ValueError):
+                    raise ValueError("vision_shm segment unreadable") from None
+                try:
+                    data = mm[:byte_len]
+                finally:
+                    mm.close()
         finally:
             os.close(fd)
     if expected_fmt is not None:

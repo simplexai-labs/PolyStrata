@@ -12739,7 +12739,13 @@ int64_t Engine::vram_total_mib() const {
 
 Engine::StateArenaTelemetry Engine::state_arena_telemetry() const {
     StateArenaTelemetry t{};
-    t.kv_cow_active = supports_kv_cow_prefix();
+    int64_t env_park_vram = -1;
+    if (const char* v = std::getenv("STRATA_PARK_VRAM_MIB"); v && *v) {
+        char* end = nullptr;
+        const long long parsed = std::strtoll(v, &end, 10);
+        if (end != v && *end == '\0' && parsed >= 0) env_park_vram = static_cast<int64_t>(parsed);
+    }
+    t.kv_cow_active = (env_park_vram != 0) && supports_kv_cow_prefix();
     t.basinkv_cow_active = supports_cow_prefix();
     t.vram_cow_bytes = kv_cow_total_prefix_bytes();
 #if defined(STRATA_GPU_METAL)
@@ -12750,31 +12756,22 @@ Engine::StateArenaTelemetry Engine::state_arena_telemetry() const {
     const int64_t tot_mib = vram_total_mib();
     t.total_vram_bytes = tot_mib > 0 ? (static_cast<uint64_t>(tot_mib) << 20) : 0;
 #endif
-    int64_t env_park_vram = -1;
-    if (const char* v = std::getenv("STRATA_PARK_VRAM_MIB"); v && *v) {
-        char* end = nullptr;
-        const long long parsed = std::strtoll(v, &end, 10);
-        if (end != v && *end == '\0' && parsed >= 0) env_park_vram = static_cast<int64_t>(parsed);
-    }
-    const char* async_raw = std::getenv("STRATA_PARK_ASYNC");
-    const bool env_async = async_raw && async_raw[0] == '1' && async_raw[1] == '\0';
-    t.park_async = env_async;
-
-    constexpr uint64_t kHighVramThreshold = uint64_t{48} << 30;
     if (env_park_vram == 0) {
         t.vram_park_mib = 0;
     } else if (env_park_vram > 0) {
         t.vram_park_mib = env_park_vram;
-    } else if (t.total_vram_bytes >= kHighVramThreshold && (t.kv_cow_active || t.basinkv_cow_active)) {
-        const int64_t ten_pct = static_cast<int64_t>((t.total_vram_bytes >> 20) / 10);
-        t.vram_park_mib = std::min<int64_t>(4096, std::max<int64_t>(512, ten_pct));
+    } else if (t.kv_cow_active || t.basinkv_cow_active) {
+        constexpr uint64_t kHighVramThreshold = uint64_t{48} << 30;
+        if (t.total_vram_bytes >= kHighVramThreshold) {
+            const int64_t ten_pct = static_cast<int64_t>((t.total_vram_bytes >> 20) / 10);
+            t.vram_park_mib = std::min<int64_t>(4096, std::max<int64_t>(512, ten_pct));
+        }
     }
 
     if (t.kv_cow_active || t.basinkv_cow_active || t.vram_park_mib > 0) {
         t.tier = "vram_cow";
-    } else if (t.park_async || env_park_vram == 0 ||
-               (t.total_vram_bytes > 0 && t.total_vram_bytes < kHighVramThreshold)) {
-        t.tier = "host_async";
+    } else if (env_park_vram == 0) {
+        t.tier = "host_ram";
     } else {
         t.tier = "default";
     }
@@ -24000,13 +23997,13 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
         DispatchPathState st{};
         st.name = "state_arena";
         const StateArenaTelemetry sa = state_arena_telemetry();
-        st.active = (sa.tier == "vram_cow" || sa.tier == "host_async");
+        st.active = (sa.tier == "vram_cow" || sa.tier == "host_ram");
         st.reason = sa.tier;
         if (sa.vram_park_mib > 0) {
             const std::string s = "park_vram_mib=" + std::to_string(sa.vram_park_mib);
             join_detail(st.detail, s.c_str());
-        } else if (sa.park_async) {
-            join_detail(st.detail, "park_async=1");
+        } else if (sa.tier == "host_ram") {
+            join_detail(st.detail, "park_vram_mib=0");
         }
         ds.paths.push_back(std::move(st));
     }
