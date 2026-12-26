@@ -4301,6 +4301,108 @@ class ParallelPriorityPreemptionTests(FakeEngineCase):
         )
         self.assertFalse(any(self.engine.slot_busy))
 
+    def test_non_preemptable_background_slot_does_not_starve_preemptable_slot(self):
+        # Part A: Unit-level Gate-2 regression check on _request_bg_preemption_locked():
+        # slot 0 non-preemptable (slot_preemptable[0] == False) in "reading" or "paused",
+        # even if stale-present in _fg_preempt_slots, must be pruned and never chosen over
+        # preemptable background slot 1 ("decoding" or "reading").
+        e_unit = StrataEngine("missing-executable", [], lazy=True)
+        e_unit.slot_cv = threading.Condition()
+        e_unit.batch = 2
+        with e_unit.slot_cv:
+            e_unit.slot_busy = [True, True]
+            e_unit.slot_claims = {0, 1}
+            e_unit.slot_releasing = set()
+            e_unit.slot_priority = ["background", "background"]
+            e_unit.slot_preemptable = [False, True]
+            e_unit.slot_paused = {0}
+            e_unit.slot_live = [
+                {"slot": 0, "state": "reading", "generated": 0, "started": 2.0},
+                {"slot": 1, "state": "decoding", "generated": 5, "started": 1.0},
+            ]
+            e_unit._fg_admitting = 1
+            e_unit._fg_preempt_slots = {0}  # stale non-preemptable slot must be pruned
+            chosen = e_unit._request_bg_preemption_locked()
+            self.assertEqual(chosen, 1)
+            self.assertEqual(e_unit._fg_preempt_slots, {1})
+
+            # Also verify when slot 1 is still in "reading" and slot 0 is in "reading" (not paused):
+            e_unit.slot_paused = set()
+            e_unit._fg_preempt_slots.clear()
+            e_unit.slot_live = [
+                {"slot": 0, "state": "reading", "generated": 0, "started": 2.0},
+                {"slot": 1, "state": "reading", "generated": 0, "started": 1.0},
+            ]
+            chosen_reading = e_unit._request_bg_preemption_locked()
+            self.assertEqual(chosen_reading, 1)
+            self.assertEqual(e_unit._fg_preempt_slots, {1})
+
+        # Part B: Live concurrent run under --batch 2 --batch-mtp:
+        # bg0 (non-replayable grammar -> slot_preemptable=False) holds slot 0,
+        # bg1 (preemptable text-only -> slot_preemptable=True) holds slot 1,
+        # arriving foreground fg must preempt bg1 (slot 1) without starving behind bg0.
+        self.start(2, more=["--batch-mtp"])
+        e = self.engine
+        e.info = {**(e.info or {}), "grammar": 1, "grammar_tool": 0}
+        e.compile_grammar = lambda *a, **kw: (True, None, 0.0)
+
+        results: dict[str, str] = {}
+        errs: list[str] = []
+
+        def run_gen(key: str, text: str, prio: str, max_new: int, sampling: dict):
+            cancel = threading.Event()
+            cancel._strata_priority = prio
+            try:
+                toks = [t for t in e.generate(list(text.encode("utf-8")), max_new, sampling, cancel) if t is not None]
+                results[key] = e.decode_tokens(toks) if hasattr(e, "decode_tokens") else ByteTokenizer().decode(toks)
+            except Exception as err:  # noqa: BLE001
+                errs.append(f"{key}: {err!r}")
+
+        bg0_sampling = {
+            server.GRAMMAR_KEY: "gid_nonreplay",
+            server.GRAMMAR_SPEC_KEY: ("gid_nonreplay", "json_object", False, '{"type":"object"}'),
+        }
+        t_bg0 = threading.Thread(target=run_gen, args=("bg0", "LONGREPLY bg0_grammar", "background", 80, bg0_sampling))
+        t_bg1 = threading.Thread(target=run_gen, args=("bg1", "LONGREPLY bg1_text", "background", 80, {}))
+        t_bg0.start()
+        time.sleep(0.05)
+        t_bg1.start()
+
+        deadline = time.monotonic() + 5.0
+        while sum(1 for b in e.slot_busy if b) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(sum(1 for b in e.slot_busy if b), 2)
+
+        # Verify slot priorities and preemptable flags match bg0 (False) and bg1 (True).
+        with e.slot_cv:
+            self.assertEqual(e.slot_priority, ["background", "background"])
+            self.assertIn(False, e.slot_preemptable)
+            self.assertIn(True, e.slot_preemptable)
+            non_pre_slot = e.slot_preemptable.index(False)
+            pre_slot = e.slot_preemptable.index(True)
+
+        t_fg0 = time.monotonic()
+        t_fg = threading.Thread(target=run_gen, args=("fg", "short_fg", "foreground", 32, {}))
+        t_fg.start()
+        t_fg.join(timeout=10)
+        fg_elapsed = time.monotonic() - t_fg0
+        self.assertFalse(t_fg.is_alive(), "foreground starved behind non-preemptable background slot")
+        self.assertLess(fg_elapsed, 0.75, f"foreground took too long ({fg_elapsed:.3f}s) instead of preempting slot {pre_slot}")
+
+        t_bg0.join(timeout=30)
+        t_bg1.join(timeout=30)
+        self.assertFalse(t_bg0.is_alive())
+        self.assertFalse(t_bg1.is_alive())
+        self.assertEqual(errs, [])
+        self.assertEqual(results["fg"], "ok, done.<|im_end|>")
+        expected_long = "ok, " + "la " * 15 + "done.<|im_end|>"
+        self.assertEqual(results["bg0"], expected_long)
+        self.assertEqual(results["bg1"], expected_long)
+        log_lines = self.log.read_text().splitlines()
+        self.assertIn(f"BSTOP {pre_slot} active", log_lines, f"expected BSTOP on preemptable slot {pre_slot}: {log_lines}")
+        self.assertNotIn(f"BSTOP {non_pre_slot} active", log_lines, f"must not BSTOP non-preemptable slot {non_pre_slot}: {log_lines}")
+        self.assertFalse(any(e.slot_busy))
+
 
 if __name__ == "__main__":
     unittest.main()

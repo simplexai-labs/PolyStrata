@@ -5127,14 +5127,15 @@ class StrataEngine:
             return None
         preempt_slots = self.__dict__.setdefault("_fg_preempt_slots", set())
         slot_prio = self.__dict__.get("slot_priority") or ()
+        slot_pre = self.__dict__.get("slot_preemptable") or ()
         for b in list(preempt_slots):
             if (b < 0 or b >= len(self.slot_busy) or not self.slot_busy[b]
                     or b not in self.slot_claims or b in self.slot_releasing
-                    or (b < len(slot_prio) and slot_prio[b] != PRIORITY_BACKGROUND)):
+                    or b >= len(slot_prio) or slot_prio[b] != PRIORITY_BACKGROUND
+                    or b >= len(slot_pre) or not bool(slot_pre[b])):
                 preempt_slots.discard(b)
         if len(preempt_slots) >= fg_need:
             return None
-        slot_pre = self.__dict__.get("slot_preemptable") or ()
         paused = self.__dict__.get("slot_paused") or ()
         candidates = []
         for b in range(self.batch):
@@ -5144,12 +5145,11 @@ class StrataEngine:
                 continue
             if b >= len(slot_prio) or slot_prio[b] != PRIORITY_BACKGROUND:
                 continue
+            if b >= len(slot_pre) or not bool(slot_pre[b]):
+                continue
             is_paused = b in paused
             live = self.slot_live[b] if b < len(self.slot_live) else None
             state = live.get("state") if isinstance(live, dict) else None
-            is_pre = (b < len(slot_pre) and bool(slot_pre[b])) or is_paused
-            if not is_pre and state != "reading":
-                continue
             state_rank = 0 if is_paused else (1 if state == "reading" else 2)
             gen_n = int(live.get("generated") or 0) if isinstance(live, dict) else 0
             started_t = float(live.get("started") or 0.0) if isinstance(live, dict) else 0.0
@@ -5162,7 +5162,7 @@ class StrataEngine:
         self.slot_cv.notify_all()
         return chosen
 
-    def _claim_slot(self, slot: int, priority: str | None = None) -> None:
+    def _claim_slot(self, slot: int, priority: str | None = None, *, preemptable: bool = False) -> None:
         """A request takes `slot` (the caller holds slot_cv).  Its earlier sighting as ownerless is dropped: kept, the
         next moment it looked ownerless (a hand-over) counted from that old sighting, and the reaper freed a slot in use
         at once instead of after ORPHAN_SLOT_S."""
@@ -5174,7 +5174,7 @@ class StrataEngine:
             slot_prio[slot] = priority
         slot_pre = self.__dict__.get("slot_preemptable")
         if slot_pre is not None and slot < len(slot_pre):
-            slot_pre[slot] = False
+            slot_pre[slot] = bool(preemptable) and (priority == PRIORITY_BACKGROUND)
         preempt_slots = self.__dict__.get("_fg_preempt_slots")
         if preempt_slots is not None:
             preempt_slots.discard(slot)
@@ -6581,6 +6581,9 @@ class StrataEngine:
                     slot_prio = self.__dict__.get("slot_priority")
                     if slot_prio is not None and slot < len(slot_prio):
                         slot_prio[slot] = self._request_priority(rq)
+                    slot_pre = self.__dict__.get("slot_preemptable")
+                    if slot_pre is not None and slot < len(slot_pre):
+                        slot_pre[slot] = False
                     active_decode.add(slot)
                     co_ok_ts.pop(slot, None)
                     if slot in co_ok_slots:
@@ -7551,6 +7554,13 @@ class StrataEngine:
         pre_gen = getattr(cancel, "_strata_preslot_gen", None)
         pre_warm_unread_est: int | None = None
         pre_warm_unread_epoch: int | None = None
+        my_priority = self._request_priority(cancel)
+        def _is_fg_preemptable() -> bool:
+            return (
+                my_priority == PRIORITY_BACKGROUND
+                and not embeddings
+                and not (has_grammar and not can_grammar_replay)
+            )
         if pre is not None:                             # STRATA_COALESCE_PREFILL: a request before this one read the prompt into this slot
             raw_pre_est = getattr(cancel, "_strata_warm_unread_est", None)
             raw_pre_ep = getattr(cancel, "_strata_warm_unread_epoch", None)
@@ -7563,13 +7573,19 @@ class StrataEngine:
                 has_decode_permit = True                # _coalesce() already reserved slot in active_decode_slots
                 pre_warm_unread_est = raw_pre_est
                 pre_warm_unread_epoch = raw_pre_ep
+                with self.slot_cv:
+                    slot_prio = self.__dict__.get("slot_priority")
+                    if slot_prio is not None and slot < len(slot_prio):
+                        slot_prio[slot] = my_priority
+                    slot_pre = self.__dict__.get("slot_preemptable")
+                    if slot_pre is not None and slot < len(slot_pre):
+                        slot_pre[slot] = _is_fg_preemptable()
             else:
                 cancel._strata_co = False
         seeded_stochastic = (
             (sampling or {}).get("seed") not in (None, 0)
             and float((sampling or {}).get("temperature") or 0.0) > 0.0
         )
-        my_priority = self._request_priority(cancel)
         self.__dict__.setdefault("_fg_admitting", 0)
         self.__dict__.setdefault("_fg_preempt_slots", set())
         phase = "none"            # solo -> (admit -> slot [-> paused -> admit...]) ; "done" once the engine has finished with this request
@@ -7679,7 +7695,7 @@ class StrataEngine:
                                 with self.slot_cv:          # the slot the part read will wait in
                                     reserved = self.pick_slot(prompt)
                                     if reserved is not None:
-                                        self._claim_slot(reserved, priority=my_priority)
+                                        self._claim_slot(reserved, priority=my_priority, preemptable=_is_fg_preemptable())
                                 if reserved is not None:
                                     self._send_for(born, f"BYIELD {reserved}")
                     solo_retry = False
@@ -7874,7 +7890,7 @@ class StrataEngine:
                                     )
                                     slot = None if blocked_by_fg else self.pick_slot(prompt)
                                     if slot is not None:
-                                        self._claim_slot(slot, priority=my_priority)
+                                        self._claim_slot(slot, priority=my_priority, preemptable=_is_fg_preemptable())
                                         if admit_wait:
                                             admit_wait = False
                                             self.admitting = max(0, self.admitting - 1)
@@ -8102,9 +8118,7 @@ class StrataEngine:
                                     cap = self._effective_max_active_decode()
                                     prios = self.__dict__.setdefault("decode_waiter_prios", {})
                                     if (
-                                        my_priority == PRIORITY_BACKGROUND
-                                        and not embeddings
-                                        and not (has_grammar and not can_grammar_replay)
+                                        _is_fg_preemptable()
                                         and (
                                             slot in self.__dict__.get("_fg_preempt_slots", ())
                                             or (self._fg_admitting > 0 and self.pick_slot(prompt) is None)
@@ -8188,6 +8202,13 @@ class StrataEngine:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
                     self.slot_live[slot] = live
+                    with self.slot_cv:
+                        slot_prio = self.__dict__.get("slot_priority")
+                        if slot_prio is not None and slot < len(slot_prio):
+                            slot_prio[slot] = my_priority
+                        slot_pre = self.__dict__.get("slot_preemptable")
+                        if slot_pre is not None and slot < len(slot_pre):
+                            slot_pre[slot] = _is_fg_preemptable()
                     if solo_live is not None and self._solo_live is solo_live:
                         self._solo_live = None
                         self._solo_priority = None
@@ -8510,11 +8531,7 @@ class StrataEngine:
                 going_solo = False
                 yielding_slice = False
                 preempting_for_fg = False
-                can_fg_preempt = (
-                    my_priority == PRIORITY_BACKGROUND
-                    and not embeddings
-                    and not (has_grammar and not can_grammar_replay)
-                )
+                can_fg_preempt = _is_fg_preemptable()
                 with self.slot_cv:
                     slot_prio = self.__dict__.get("slot_priority")
                     if slot_prio is not None and slot < len(slot_prio):
