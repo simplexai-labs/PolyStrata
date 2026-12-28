@@ -368,6 +368,7 @@ inline CudaTierDefaults cuda_tier_defaults(const CudaHwTopo& topo, const CudaTie
             d.cuda_moe_kquant_tc = true;
             d.win_read_cached_normal = true;
             d.cuda_agg_async_overlap = true;
+            d.bco_cold_prefix_split = true;
         }
         return d;
     }
