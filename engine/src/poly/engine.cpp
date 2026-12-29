@@ -46,6 +46,7 @@
 #include "nemochonk.hpp"
 #endif
 #include "glm5next.hpp"
+#include "raon1.hpp"
 #include "kolibri1.hpp"
 #include "lfm2moe.hpp"
 #include "flint.hpp"
@@ -11938,6 +11939,9 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     }
     const auto make = [&]() -> std::unique_ptr<Engine> {
         if (name == "glm5-next" || name == "glm5next") return std::make_unique<Glm5Next>();   // Unsloth: no hyphen
+#if STRATA_POLY_RAON1
+        if (name == "raon1") return std::make_unique<Raon1>();   // KRAFTON Raon-1 (CUDA)
+#endif
         if (qwen35) return std::make_unique<Qwen35>();
         if (name == "gemma4") return std::make_unique<Gemma4>();
 #if !defined(STRATA_GPU_SYCL)
