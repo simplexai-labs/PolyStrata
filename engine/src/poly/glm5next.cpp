@@ -405,15 +405,17 @@ void Glm5Next::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     const int64_t p0 = first / kpool_, p1 = (first + n) / kpool_;   // the pools that end in these rows
     for (const Block& B : blocks_) {
         if (!B.dsa || rows == 0) continue;
-        ck(cudaMemcpy(dst, (const uint8_t*) B.lat + at * lat, rows * lat, cudaMemcpyDeviceToHost), "save rows");
+        ck(cudaMemcpyAsync(dst, (const uint8_t*) B.lat + at * lat, rows * lat, cudaMemcpyDeviceToHost, cs(st_)),
+           "save rows");
         dst += rows * lat;
         std::memset(dst, 0, rows * key);
         if (p1 > p0)
             copy_rows_2d(dst + (size_t) (p0 * kpool_ + kpool_ - 1 - first) * key, kpool_ * key,
                          B.pool + (size_t) p0 * idx_dim_, key, key, (size_t) (p1 - p0), cudaMemcpyDeviceToHost,
-                         "save rows");
+                         "save rows", st_);
         dst += rows * key;
     }
+    if (rows > 0) ck(cudaStreamSynchronize(cs(st_)), "save rows");
 }
 
 void Glm5Next::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
@@ -426,14 +428,16 @@ void Glm5Next::load_card_rows(const uint8_t* src, int64_t from, int64_t count, i
     const int64_t p0 = first / kpool_, p1 = (first + n) / kpool_;
     for (const Block& B : blocks_) {
         if (!B.dsa || rows == 0) continue;
-        ck(cudaMemcpy((uint8_t*) B.lat + at * lat, src + skip * lat, rows * lat, cudaMemcpyHostToDevice), "load rows");
+        ck(cudaMemcpyAsync((uint8_t*) B.lat + at * lat, src + skip * lat, rows * lat, cudaMemcpyHostToDevice, cs(st_)),
+           "load rows");
         src += all * lat;
         if (p1 > p0)
             copy_rows_2d(B.pool + (size_t) p0 * idx_dim_, key,
                          src + (size_t) (p0 * kpool_ + kpool_ - 1 - from) * key, kpool_ * key, key,
-                         (size_t) (p1 - p0), cudaMemcpyHostToDevice, "load rows");
+                         (size_t) (p1 - p0), cudaMemcpyHostToDevice, "load rows", st_);
         src += all * key;
     }
+    if (rows > 0) ck(cudaStreamSynchronize(cs(st_)), "load rows");
 }
 
 // Its kernels take a count where the delta net's take a bit a token: they leave the state after a call's first
