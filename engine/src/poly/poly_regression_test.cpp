@@ -6901,6 +6901,28 @@ int main(int argc, char** argv) {
                 copy_rows_2d(nullptr, kHostPitch, nullptr, kWidth, kWidth, 0, cudaMemcpyDeviceToHost, "#554 noop n=0");
                 copy_rows_2d_staged_1d(nullptr, kHostPitch, nullptr, kWidth, 0, kRows, cudaMemcpyHostToDevice, "#554 noop w=0");
                 expect(true, "#554: copy_rows_2d zero-size edge cases are safe no-ops");
+
+                // 4. Stream-ordered copies on a cudaStreamNonBlocking stream (avoids legacy stream 0).
+                cudaStream_t nb_st = nullptr;
+                ck(cudaStreamCreateWithFlags(&nb_st, cudaStreamNonBlocking), "create nb stream");
+                try {
+                    std::vector<uint8_t> h_st_in(kKvRows * kKvWidth);
+                    for (size_t i = 0; i < h_st_in.size(); ++i) h_st_in[i] = static_cast<uint8_t>((i * 41 + 7) & 0xFF);
+                    std::vector<uint8_t> h_st_out_native(kKvRows * kKvWidth, 0);
+                    std::vector<uint8_t> h_st_out_staged(kKvRows * kKvWidth, 0);
+                    copy_rows_2d(d_strided, kKvDevPitch, h_st_in.data(), kKvWidth, kKvWidth, kKvRows,
+                                 cudaMemcpyHostToDevice, "nb stream h2d", nb_st);
+                    copy_rows_2d(h_st_out_native.data(), kKvWidth, d_strided, kKvDevPitch, kKvWidth, kKvRows,
+                                 cudaMemcpyDeviceToHost, "nb stream native d2h", nb_st);
+                    copy_rows_2d_staged_1d(h_st_out_staged.data(), kKvWidth, d_strided, kKvDevPitch, kKvWidth, kKvRows,
+                                           cudaMemcpyDeviceToHost, "nb stream staged d2h", /*stage_max=*/32768, nb_st);
+                    expect(h_st_out_native == h_st_in && h_st_out_staged == h_st_in,
+                           "copy_rows_2d / copy_rows_2d_staged_1d round-trip cleanly on a cudaStreamNonBlocking stream");
+                    cudaStreamDestroy(nb_st);
+                } catch (...) {
+                    cudaStreamDestroy(nb_st);
+                    throw;
+                }
                 cudaFree(d_strided);
             } catch (...) {
                 cudaFree(d_strided);

@@ -201,14 +201,41 @@ inline void ck(cudaError_t e, const char* what) {
     throw std::runtime_error(std::string(what) + ": " + (err ? err : "unknown error"));
 }
 
+inline cudaStream_t cs(void* s) { return (cudaStream_t) s; }
+
+// Synchronous copy ordered on `stream` when non-null (avoids the implicit legacy stream, which is unordered
+// against cudaStreamNonBlocking streams such as Engine::st_).
+inline void copy_sync_1d(void* dst, const void* src, size_t bytes, cudaMemcpyKind kind, void* stream,
+                         const char* what) {
+    if (bytes == 0) return;
+    if (stream) {
+        ck(cudaMemcpyAsync(dst, src, bytes, kind, cs(stream)), what);
+        ck(cudaStreamSynchronize(cs(stream)), what);
+    } else {
+        ck(cudaMemcpy(dst, src, bytes, kind), what);
+    }
+}
+
+inline void copy_sync_2d(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t n,
+                         cudaMemcpyKind kind, void* stream, const char* what) {
+    if (n == 0 || width == 0) return;
+    if (stream) {
+        ck(cudaMemcpy2DAsync(dst, dpitch, src, spitch, width, n, kind, cs(stream)), what);
+        ck(cudaStreamSynchronize(cs(stream)), what);
+    } else {
+        ck(cudaMemcpy2D(dst, dpitch, src, spitch, width, n, kind), what);
+    }
+}
+
 // 2D row copy avoiding cross-VMM-piece hipMemcpy2D (ROCm/clr#301, #554): 1D hipMemcpy succeeds across hipMemMap
 // piece boundaries where hipMemcpy2D returns hipErrorInvalidValue.  Exposed as a separate helper so CUDA unit tests
 // can exercise the exact staging paths too; copy_rows_2d() below keeps CUDA on the native cudaMemcpy2D fast path.
 inline void copy_rows_2d_staged_1d(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t n,
-                                   cudaMemcpyKind kind, const char* what, size_t stage_max = size_t(8) << 20) {
+                                   cudaMemcpyKind kind, const char* what, size_t stage_max = size_t(8) << 20,
+                                   void* stream = nullptr) {
     if (n == 0 || width == 0) return;
     if (dpitch == width && spitch == width) {
-        ck(cudaMemcpy(dst, src, n * width, kind), what);
+        copy_sync_1d(dst, src, n * width, kind, stream, what);
         return;
     }
     uint8_t* d = static_cast<uint8_t*>(dst);
@@ -220,7 +247,7 @@ inline void copy_rows_2d_staged_1d(void* dst, size_t dpitch, const void* src, si
         std::vector<uint8_t> tmp(chunk * width);
         for (size_t done = 0; done < n;) {
             const size_t m = std::min(chunk, n - done);
-            ck(cudaMemcpy(tmp.data(), s + done * width, m * width, cudaMemcpyDeviceToHost), what);
+            copy_sync_1d(tmp.data(), s + done * width, m * width, cudaMemcpyDeviceToHost, stream, what);
             for (size_t i = 0; i < m; ++i) std::memcpy(d + (done + i) * dpitch, tmp.data() + i * width, width);
             done += m;
         }
@@ -233,7 +260,7 @@ inline void copy_rows_2d_staged_1d(void* dst, size_t dpitch, const void* src, si
         for (size_t done = 0; done < n;) {
             const size_t m = std::min(chunk, n - done);
             for (size_t i = 0; i < m; ++i) std::memcpy(tmp.data() + i * width, s + (done + i) * spitch, width);
-            ck(cudaMemcpy(d + done * width, tmp.data(), m * width, cudaMemcpyHostToDevice), what);
+            copy_sync_1d(d + done * width, tmp.data(), m * width, cudaMemcpyHostToDevice, stream, what);
             done += m;
         }
         return;
@@ -246,7 +273,7 @@ inline void copy_rows_2d_staged_1d(void* dst, size_t dpitch, const void* src, si
         for (size_t done = 0; done < n;) {
             const size_t m = std::min(chunk, n - done);
             const size_t span = (m - 1) * spitch + width;
-            ck(cudaMemcpy(tmp.data(), s + done * spitch, span, cudaMemcpyDeviceToHost), what);
+            copy_sync_1d(tmp.data(), s + done * spitch, span, cudaMemcpyDeviceToHost, stream, what);
             for (size_t i = 0; i < m; ++i) std::memcpy(d + (done + i) * dpitch, tmp.data() + i * spitch, width);
             done += m;
         }
@@ -272,45 +299,53 @@ inline void copy_rows_2d_staged_1d(void* dst, size_t dpitch, const void* src, si
                     const size_t fit = 1 + (avail - width) / dpitch;
                     const size_t m = std::min(fit, n - done);
                     if (m == 1) {
-                        ck(cudaMemcpy(cur, s + done * spitch, width, kind), what);
+                        if (stream) ck(cudaMemcpyAsync(cur, s + done * spitch, width, kind, cs(stream)), what);
+                        else ck(cudaMemcpy(cur, s + done * spitch, width, kind), what);
                     } else {
-                        ck(cudaMemcpy2D(cur, dpitch, s + done * spitch, spitch, width, m, kind), what);
+                        if (stream) ck(cudaMemcpy2DAsync(cur, dpitch, s + done * spitch, spitch, width, m, kind, cs(stream)), what);
+                        else ck(cudaMemcpy2D(cur, dpitch, s + done * spitch, spitch, width, m, kind), what);
                     }
                     done += m;
                     continue;
                 }
             }
-            ck(cudaMemcpy(cur, s + done * spitch, width, kind), what);
+            if (stream) ck(cudaMemcpyAsync(cur, s + done * spitch, width, kind, cs(stream)), what);
+            else ck(cudaMemcpy(cur, s + done * spitch, width, kind), what);
             ++done;
         }
+        if (stream) ck(cudaStreamSynchronize(cs(stream)), what);
         return;
     }
 #endif
     for (size_t i = 0; i < n; ++i) {
-        ck(cudaMemcpy(d + i * dpitch, s + i * spitch, width, kind), what);
+        if (stream) ck(cudaMemcpyAsync(d + i * dpitch, s + i * spitch, width, kind, cs(stream)), what);
+        else ck(cudaMemcpy(d + i * dpitch, s + i * spitch, width, kind), what);
     }
+    if (stream) ck(cudaStreamSynchronize(cs(stream)), what);
 }
 
 // n rows of `width` bytes, dpitch apart at dst and spitch apart at src.
 // CUDA keeps native cudaMemcpy2D; HIP routes through copy_rows_2d_staged_1d to avoid ROCm/clr#301 (#554); Metal has
 // no cudaMemcpy2D and copies row-by-row if pitches differ.
 inline void copy_rows_2d(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t n,
-                         cudaMemcpyKind kind, const char* what) {
+                         cudaMemcpyKind kind, const char* what, void* stream = nullptr) {
     if (n == 0 || width == 0) return;
     if (dpitch == width && spitch == width) {
-        ck(cudaMemcpy(dst, src, n * width, kind), what);
+        copy_sync_1d(dst, src, n * width, kind, stream, what);
         return;
     }
 #if defined(STRATA_USE_HIP)
-    copy_rows_2d_staged_1d(dst, dpitch, src, spitch, width, n, kind, what);
+    copy_rows_2d_staged_1d(dst, dpitch, src, spitch, width, n, kind, what, size_t(8) << 20, stream);
 #elif defined(STRATA_GPU_METAL)
     uint8_t* d = static_cast<uint8_t*>(dst);
     const uint8_t* s = static_cast<const uint8_t*>(src);
     for (size_t i = 0; i < n; ++i) {
-        ck(cudaMemcpy(d + i * dpitch, s + i * spitch, width, kind), what);
+        if (stream) ck(cudaMemcpyAsync(d + i * dpitch, s + i * spitch, width, kind, cs(stream)), what);
+        else ck(cudaMemcpy(d + i * dpitch, s + i * spitch, width, kind), what);
     }
+    if (stream) ck(cudaStreamSynchronize(cs(stream)), what);
 #else
-    ck(cudaMemcpy2D(dst, dpitch, src, spitch, width, n, kind), what);
+    copy_sync_2d(dst, dpitch, src, spitch, width, n, kind, stream, what);
 #endif
 }
 
@@ -319,7 +354,6 @@ inline size_t pad(size_t n) { return (n + 255) & ~size_t(255); }
 inline std::string blk(int il, const char* name) { return "blk." + std::to_string(il) + "." + name; }
 
 inline const float* fp(const Dev& d) { return (const float*) d.p; }
-inline cudaStream_t cs(void* s) { return (cudaStream_t) s; }
 
 inline std::string shape_of(const TensorInfo& t) {
     std::string s = "[";
