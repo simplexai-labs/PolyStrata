@@ -216,9 +216,10 @@ release was not built from, it compiles the engine with the CUDA Toolkit and Vis
 the newest that CUDA 13 takes. A newer Visual Studio serves when it has the 2022 toolset (v143) among its
 components; setup offers to install what is missing. After a `git pull` that changes the source, an engine compiled
 here is compiled again, and a ready-made one is replaced by the release's for the new source; until there is one,
-the ready-made engine already installed starts. On an AMD card under Windows there is nothing ready-made: setup
-compiles `strata-poly` for the card from AMD's TheRock wheels in `.rocm-win`, as it does for the Qwen engine, and
-keeps the images off ([AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta)). GLM 5.3 Flash was not run on Windows, and
+the ready-made engine already installed starts. On an AMD card under Windows, releases carry ready-made HIP builds of
+`strata-poly` too, which setup downloads when your checkout is exactly the released source; when there is none for your
+checkout or card (or with `--build`), it compiles `strata-poly` for the card from AMD's TheRock wheels in `.rocm-win`,
+as it does for the Qwen engine, and keeps the images off ([AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta)). GLM 5.3 Flash was not run on Windows, and
 setup says so before it installs it there.
 
 Each install is a model of its own: `--list-models`, `/model` and the web page's list show all of them, and

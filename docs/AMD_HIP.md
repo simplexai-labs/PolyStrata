@@ -15,9 +15,13 @@ Setup picks `--backend hip` by itself on a PC with no NVIDIA card PolyStrata can
 has both. Other AMD architectures and mixed AMD/NVIDIA runs are not supported.
 
 - **Windows:** Qwen3.8-Flash-Next runs on the Strata project's ready-made HIP engine, which setup downloads for the card
-  ([packages](#ready-made-packages)). PolyStrata's own models run on strata-poly, which setup compiles on the PC for the card
-  ([Windows](#windows)).
-- **Linux:** setup compiles the engine for the card ([Install with setup](#install-with-setup-source-checkout-linux)).
+  ([packages](#ready-made-packages)). PolyStrata's own models run on strata-poly, for which releases carry ready-made HIP
+  packages too: setup downloads one when your checkout is exactly the released source
+  ([strata-poly on AMD](#strata-poly-on-amd-beta)).
+- **Linux:** setup compiles the Qwen3.8-Flash-Next engine for the card
+  ([Install with setup](#install-with-setup-source-checkout-linux)). For PolyStrata's own models it downloads the
+  ready-made HIP strata-poly package when your checkout is exactly the released source, and compiles the engine only
+  when there is none for your checkout or card ([strata-poly on AMD](#strata-poly-on-amd-beta)).
 
 ## Supported cards
 
@@ -491,19 +495,31 @@ is not the default. A newer `linux-firmware` is the likely cure and is a host ch
 The four smaller models of PolyStrata's own engine (Qwen3.6, Ornith 1.5, Gemma 4, Tiel Coder) and GLM 5.3 Flash
 run through `strata-poly`, which is CUDA-shaped code; since 0.1.42-poly.4 it compiles for an AMD card through the
 same `hip_compat` headers as the main engine, with the CUDA driver's virtual memory calls mapped onto HIP's
-(`hip_compat/cuda.h`). There is no ready-made AMD engine: setup compiles one for the card. On Linux with ROCm from
-a system install or AMD's wheels in `.venv`, as for the main engine; on Windows with AMD's TheRock
-Windows wheels in `.rocm-win` (the private venv `tools\hip\build_windows.bat` uses) and Visual Studio 2022's C++
-build tools. The Windows path has run on two cards: Tiel Coder 35B-A3B on an RX 9070 XT (below), and Qwen3.6, Ornith
-1.5, Tiel Coder and Gemma 4 on an RX 5700 XT (gfx1010, PR 102); every other one there is unreported, so setup warns
-before it installs a model.
+(`hip_compat/cuda.h`). Releases carry ready-made HIP builds of strata-poly for Windows and Linux, split by GPU
+family (`rdna4`, `rdna3`, `rdna2`, `rdna1`, `igpu`). Setup downloads one when your checkout is exactly the released
+source and its GPU code covers your card. `main` can be ahead of the latest release, and setup then compiles the
+engine on your PC; so does `--build`, and a card no package covers. For the ready-made engine, check out the latest
+release tag before setup: `git checkout <latest release tag> && ./setup.sh`. If you already compiled at that tag,
+move `engine-poly/` away first. When setup compiles, it uses ROCm from a system install or AMD's wheels in `.venv`
+on Linux, and AMD's TheRock Windows wheels in `.rocm-win` (the private venv `tools\hip\build_windows.bat` uses) with
+Visual Studio 2022's C++ build tools on Windows. The Windows path has run on two cards: Tiel Coder 35B-A3B on an
+RX 9070 XT (below), and Qwen3.6, Ornith 1.5, Tiel Coder and Gemma 4 on an RX 5700 XT (gfx1010, PR 102); every other
+one there is unreported, so setup warns before it installs a model.
+
+**If you compile yourself, check the compiler.** A distribution's ROCm can carry another LLVM than AMD's under the
+same version number. In one measurement (RX 7900 XTX, Qwen4, [reported here](bench-results/2026-12-27-community-rx-7900-xtx-qwen4-build-vs-release/README.md)),
+a build with Arch's `rocm-llvm 2:10.2-2` read prompts 7.5-10% slower than the ready-made engine, which is built with
+TheRock `10.2.0a20260930`; writing speed showed no consistent difference, and it is one card, one model and one
+distribution. Which compiler built your engine: `strings engine-poly/strata-poly | grep -m1 'clang version'`.
 
 - Install as for NVIDIA: `./setup.sh --family qwen36` (or `lfm25`, `flint`, `ornith`, `gemma4`, `tiel`, `glm`,
   `deepseek`, `kolibri`).
-  Setup compiles the engine for the card into `engine-poly/` (`build_engine_poly_hip`; on Windows
-  `build_engine_poly_hip_win`), with ROCm from a system install or AMD's wheels in `.venv` on Linux and from
-  `.rocm-win` on Windows, as for the main engine, and compiles again after a `git pull` that changed the
-  engine. `STRATA_ROCM_WIN_VERSION` picks which version of AMD's TheRock Windows wheels setup installs; the name
+  Setup downloads the ready-made HIP package for your card into `engine-poly/` when your checkout is exactly the
+  released source. When it compiles instead (no package for this checkout or card, or `--build`), it compiles the
+  engine for the card into `engine-poly/` (`build_engine_poly_hip`; on Windows `build_engine_poly_hip_win`), with
+  ROCm from a system install or AMD's wheels in `.venv` on Linux and from `.rocm-win` on Windows, as for the main
+  engine, and compiles again after a `git pull` that changed the engine. `STRATA_ROCM_WIN_VERSION` picks which
+  version of AMD's TheRock Windows wheels setup installs; the name
   `tools\hip\build_windows.bat` reads for the same venv, `STRATA_ROCM_VERSION`, works too (the index stays
   `https://nightly.repo.amd.com/rocm/whl-next/`; `STRATA_ROCM_INDEX` is not read there). A version other than
   the one `.rocm-win` already holds is installed in its place (7 GB again, and the engine is kept until its

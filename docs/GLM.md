@@ -316,10 +316,11 @@ three formats run within run-to-run scatter of each other (prompt 984.0 / 941.8 
   answered, and one request of 557K tokens was read at 286 tokens/s with the three facts planted in it found.
   With 0.1.44.1-poly.5 a request of 1,002,452 tokens was read in 45.7 minutes (66.3 with poly.2), the three
   facts found, and from the second request after it the engine wrote at 25 to 30 tokens/s again.
-- Intel cards, and Gemma 4 and GLM on an AMD card. On Linux setup compiles the engine for an AMD card
-  ([AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta)), a beta tested with Qwen3.6 and Ornith on an RX 7600, and
-  setup compiles it under Windows too (AMD's TheRock wheels in `.rocm-win`), where one model, Tiel Coder,
-  has run on an RX 9070 XT; GLM itself has not been tried on an AMD card, and setup says so. Two NVIDIA cards can
+- Intel cards, and Gemma 4 and GLM on an AMD card. On Linux and under Windows, releases carry ready-made HIP builds of
+  the engine, which setup downloads when your checkout is exactly the released source, and compiles it for an AMD card
+  when there is none for your checkout or card ([AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta)), a beta tested with
+  Qwen3.6 and Ornith on an RX 7600; under Windows, where one model, Tiel Coder, has run on an RX 9070 XT. GLM itself
+  has not been tried on an AMD card, and setup says so. Two NVIDIA cards can
   share the model ([MULTI_GPU.md](MULTI_GPU.md#the-strata-poly-models)): REAP50 has run on two 10 GB cards under
   Linux.
 - Pictures. The model's image input is not read.
