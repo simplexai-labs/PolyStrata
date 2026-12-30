@@ -41,6 +41,7 @@ BACKENDS = {
     "inkling2_loop": "inkling2_loop",
     "inkling2": "inkling2_loop",   # Unsloth's top-level files: the same engine (inkling2.cpp)
     "nemochonk": "nemochonk",      # Mistral 5 Nano (NemoChonk): strata-poly's Nemochonk engine
+    "raon1": "raon1",              # KRAFTON Raon-1 mini: strata-poly's Raon1 engine (raon1.cpp)
 }
 # a routed expert's tensors: they stay in the file and are held in VRAM as far as it has room
 EXPERT = re.compile(r"\.ffn_(gate|up|down|gate_up)_exps\.weight$")

@@ -24,6 +24,7 @@ import bisect
 import json
 import os
 import pathlib
+import unicodedata
 import sys
 import threading
 
@@ -230,10 +231,25 @@ TEKKEN_NUM3_PATTERN = (
     r"|\s+"
 )
 
+# The `raon` pre-tokenizer (KRAFTON's Raon-1), llama.cpp's LLAMA_VOCAB_PRE_TYPE_RAON in KRAFTON's fork (branch
+# raon-1-mini): runs of CJK ideographs and kana on their own, other letters (with their marks) joined across single
+# spaces, digits three at a time from the right, and the text NFC-normalized first (NFC_PRE).
+_RAON_CJK = r"\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff"
+RAON_PATTERN = (
+    r" ?[" + _RAON_CJK + r"]+"
+    r"| ?(?:(?:(?![" + _RAON_CJK + r"])\p{L})\p{M}*)+(?: (?:(?:(?![" + _RAON_CJK + r"])\p{L})\p{M}*)+)*"
+    r"|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+# the types whose text is NFC-normalized before it is split (llama.cpp: tokenizer.ggml.normalizer.nfc)
+NFC_PRE = {"raon"}
 TEKKEN_PATTERNS = {"tekken": TEKKEN_PATTERN, "tekken-num3": TEKKEN_NUM3_PATTERN}
 PRE_PATTERNS = {"glm4": GLM4_PATTERN, "glm5": GLM4_PATTERN,   # every other name: QWEN35_PATTERN, as before
                 "gemma4": GEMMA4_PATTERN, "lfm2": GLM4_PATTERN, "kolibri1": QWEN2_PATTERN,
-                "qwen2": QWEN2_PATTERN, "qwen4": QWEN35_PATTERN, "inkling2": GPT4O_PATTERN, **TEKKEN_PATTERNS}
+                "qwen2": QWEN2_PATTERN, "qwen4": QWEN35_PATTERN, "inkling2": GPT4O_PATTERN, "raon": RAON_PATTERN, **TEKKEN_PATTERNS}
 PRE_SEQUENCES = {"joyai-llm": DEEPSEEK3_SEQUENCE, "deepseek-v3": DEEPSEEK3_SEQUENCE, "flint": FLINT_SEQUENCE,
                  "laguna": LAGUNA_SEQUENCE}
 # Qwen4 (Qwen4-35B-A3B, llama.cpp PR #33626): QWEN35_PATTERN with ignore_merges=True (tiktoken-encoded vocabulary
@@ -336,6 +352,7 @@ class Tokenizer:
         self.pre_sequence = PRE_SEQUENCES.get(pre) or (DEEPSEEK3_PATTERNS if pre_tokenizer_kind(pre) == "deepseek3" else None)
         self.pre_pattern = self.pre_sequence[-1] if self.pre_sequence else PRE_PATTERNS.get(pre, QWEN35_PATTERN)
         self.ignore_merges = pre in IGNORE_MERGES
+        self.nfc = pre in NFC_PRE
         self._re = regex.compile(self.pre_pattern)
         self._seq = [regex.compile(x) for x in self.pre_sequence] if self.pre_sequence else None
         self._regex_concurrent_min_chars = (
@@ -655,6 +672,8 @@ class Tokenizer:
         return out
 
     def _encode_plain(self, text: str) -> list[int]:
+        if self.nfc:
+            text = unicodedata.normalize("NFC", text)
         if self.raw:
             return self._encode_raw(text)
         fb = self._fast_bpe
@@ -938,10 +957,13 @@ def extract(gguf_path, out_dir) -> dict:
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_QWEN35, ignore_merges)"
                               if tk.pre == "qwen4"
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_CHATGLM4)" if tk.ignore_merges
+                              else "KRAFTON llama.cpp raon-1-mini src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_RAON), NFC first"
+                              if tk.pre == "raon"
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_QWEN2)"
                               if tk.pre_pattern == QWEN2_PATTERN
                               else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
         "ignore_merges": tk.ignore_merges,
+        "nfc": tk.nfc,
     }
     merges =["%s %s" % k for k, _ in sorted(tk.ranks.items(), key=lambda kv: kv[1])]
     if tk.raw:      # its pieces can hold a newline, which a line a merge cannot
