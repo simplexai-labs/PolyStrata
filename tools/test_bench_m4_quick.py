@@ -1228,6 +1228,18 @@ class TestMockServerEndToEnd(unittest.TestCase):
                 bench.main(["--url", "http://127.0.0.1:1", "--concurrent-turns", "9"])
         self.assertEqual(ctx.exception.code, 2)
 
+    def test_stream_error_after_partial_output_is_not_a_measurement(self):
+        state = MockOpenAIState(api_key=None)
+        chunks = [
+            'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
+            'data: {"error":{"type":"server_error","message":"engine stopped"}}\n\n',
+            'data: [DONE]\n\n',
+        ]
+        with MockServerFixture(state) as mock_srv:
+            with mock.patch.object(mock_srv.srv.RequestHandlerClass, "_build_sse_chunks", return_value=chunks):
+                with self.assertRaisesRegex(RuntimeError, "engine stopped"):
+                    bench.stream_chat_completion(mock_srv.url, state.model_id, [{"role": "user", "content": "hi"}])
+
     def test_graceful_retry_when_server_rejects_reasoning_effort(self):
         state = MockOpenAIState(api_key=None, reject_reasoning_effort=True)
         with MockServerFixture(state) as mock_srv:

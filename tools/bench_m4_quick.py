@@ -880,6 +880,11 @@ def stream_chat_completion(
                     obj = json.loads(data_str)
                 except json.JSONDecodeError:
                     continue
+                # The server can report a failed generation after sending HTTP 200.
+                error = obj.get("error")
+                if error is not None:
+                    message = error.get("message") if isinstance(error, dict) else error
+                    raise RuntimeError(f"Chat completion stream failed: {message or error}")
                 if isinstance(obj.get("usage"), dict):
                     usage = obj["usage"]
                 choices = obj.get("choices") or []
