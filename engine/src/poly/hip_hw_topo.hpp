@@ -153,6 +153,15 @@ inline constexpr bool hip_coop_spin_kernel_safe(const HipHwTopo& topo, int grid_
            static_cast<int64_t>(grid_ctas);
 }
 
+/// True when cross-stream `--stage-ring` (overlap copy on `up_` + compute on `st_` via alternating
+/// `hipStreamWaitEvent` barriers) is safe on this HIP target (#1300). On Linux AMDKFD/ROCr, RDNA1/RDNA2
+/// (`gfx101x`/`gfx103x`) can stall indefinitely inside `hsa_signal_wait_scacquire` on SDMA/compute ping-pong.
+inline constexpr bool hip_stage_ring_cross_stream_safe(const HipHwTopo& topo) noexcept {
+    if (!topo.arch.valid) return true;
+    if (!topo.is_windows && (topo.arch.is_rdna1() || topo.arch.is_rdna2())) return false;
+    return true;
+}
+
 /// Centralized resolution of HIP runtime defaults across Strix Halo (Linux & Win32 WDDM)
 /// and discrete RDNA1-4 / gfx906 GPUs. Pure function; zero side effects.
 inline HipTierDefaults resolve_hip_tier_defaults(const HipHwTopo& topo, const HipTierContext& ctx,

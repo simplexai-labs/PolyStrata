@@ -249,6 +249,19 @@ void test_coop_spin_and_stage_ring_guards() {
     CHECK(!hip_coop_spin_kernel_safe(win_halo, 80, 1), "Strix Halo gfx1151 blocks 80-CTA HC when occ=1");
     CHECK(hip_coop_spin_kernel_safe(win_halo, 32, 1), "Strix Halo gfx1151 retains 32-CTA GDN when occ=1 (40>=32)");
 
+    // #1300: Linux RDNA1/RDNA2 disable cross-stream --stage-ring; RDNA3/4 and Windows keep it enabled.
+    CHECK(!hip_stage_ring_cross_stream_safe(lin_6900xt), "Linux gfx1030 disables stage-ring");
+    HipHwTopo lin_6600 = lin_6900xt;
+    lin_6600.arch = parse_gcn_arch_name("gfx1032");
+    CHECK(!hip_stage_ring_cross_stream_safe(lin_6600), "Linux gfx1032 disables stage-ring");
+    CHECK(!hip_stage_ring_cross_stream_safe(lin_5700xt), "Linux gfx1010 disables stage-ring");
+    CHECK(hip_stage_ring_cross_stream_safe(lin_7900xt), "Linux gfx1100 keeps stage-ring");
+    HipHwTopo lin_9070xt = win_9070xt;
+    lin_9070xt.is_windows = false;
+    CHECK(hip_stage_ring_cross_stream_safe(lin_9070xt), "Linux gfx1201 keeps stage-ring");
+    HipHwTopo win_6900xt = lin_6900xt;
+    win_6900xt.is_windows = true;
+    CHECK(hip_stage_ring_cross_stream_safe(win_6900xt), "Windows gfx1030 keeps stage-ring");
 }
 
 }  // namespace

@@ -14558,6 +14558,25 @@ void Engine::load(const Options& o) {
 #else
     // STRATA_POLY_STAGE_RING=1: --stage-ring 1
     if (const char* v = env::env_nonempty_str("STRATA_POLY_STAGE_RING")) opt_.stage_ring = v[0] != '0';
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(_WIN32)
+    if (opt_.stage_ring) {
+        int dev = 0;
+        cudaDeviceProp prop{};
+        if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
+            hip_detail::HipHwTopo topo{};
+            topo.arch = hip_detail::parse_gcn_arch_name(prop.gcnArchName);
+            topo.is_windows = false;
+            if (!hip_detail::hip_stage_ring_cross_stream_safe(topo)) {
+                opt_.stage_ring = false;
+                std::fprintf(stderr,
+                             "strata-poly: disabling --stage-ring on Linux HIP %s to avoid ROCr cross-stream SDMA/compute stalls (#1300)\n",
+                             prop.gcnArchName);
+            }
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
+#endif
 #endif
     // STRATA_METAL_SWAP_ADAPTIVE=1: --swap-adaptive (0 forces off)
     if (const char* v = env::env_nonempty_str("STRATA_METAL_SWAP_ADAPTIVE")) {
