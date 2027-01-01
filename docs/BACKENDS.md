@@ -2225,7 +2225,11 @@ With a finite `--ram-experts-mib`, `--pool-uncached` asks `strata-poly` to bypas
 GGUF weights into the pool (`F_NOCACHE` on Mac, `O_DIRECT` on Linux). The pool gets the budget left after any
 cold LUT reservation. The engine keeps no warm set of mapped GGUF experts in this mode. Packed LUT weights
 still come from the mapped cache or the heap. On Windows, requesting uncached reads selects the cached read
-pool. `STRATA_POOL_UNCACHED` overrides `--pool-uncached` and `--no-pool-uncached`.
+pool, unless `STRATA_POLY_TWINS` names a folder (or several, separated by `;`) with a second, identical copy of each
+model file under the same name. The engine maps the model files, and NTFS serializes unbuffered reads of a mapped
+file; nothing maps the copy. At start the engine compares the size and 257 pages of each copy with the model and keeps
+the copy open, so that it cannot change; a copy that is missing, being written or different is reported and not used.
+`STRATA_POLY_POOL_READERS=N` sets the number of read threads (default 2 to 4). `STRATA_POOL_UNCACHED` overrides `--pool-uncached` and `--no-pool-uncached`.
 
 With `--cold-lut` or `--cold-q2-lut`, the first load packs the routed experts into a `.tmaclut` file beside the
 GGUF. Later loads map that file read-only. The CPU reads the packed pages for the experts it uses. Under memory

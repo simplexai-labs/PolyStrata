@@ -14,6 +14,7 @@
 #include "nvfp4_swiglu_fuse_policy.hpp"
 #include "phase_prof.hpp"
 #include "vram_physical.hpp"
+#include "win_direct_io.hpp"
 #include "poly_env.hpp"
 #include "runtime.hpp"
 #include "strata/core/conversation_memory.hpp"
@@ -2532,6 +2533,7 @@ bool Engine::read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy, bo
             for (auto& [path, fh] : h) CloseHandle(fh);
         }
     };
+    if (read_twin(v->path, off, dst, n)) return true;
     thread_local Handles mine;
     HANDLE& fh = mine.h[v->path];
     if (!fh) fh = CreateFileA(v->path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);

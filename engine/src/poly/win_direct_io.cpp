@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <exception>
 #include <limits>
 #include <mutex>
@@ -1137,5 +1138,140 @@ bool DirectIoReader::read_batch_coalesced(const DirectReadSpan* spans, size_t co
     if (!ok && err.empty()) err = "DirectIoReader: one or more coalesced read chunks failed";
     return ok;
 }
+
+#if defined(_WIN32)
+// STRATA_POLY_TWINS=DIR[;DIR...]: folders with byte-identical copies ("twins") of the model files, under the same names.  The
+// engine maps the model files, and NTFS serializes unbuffered reads of a file that has a mapping; through the file cache the same
+// reads cost a page fault every 4 KiB (Gemma 4 26B UD-Q4_K_XL, 4.6 GiB of RAM for 9.4 GiB of experts: 5.5 cores in the kernel).
+// Nothing maps a twin, so it is read past the cache, and with twins on two drives the pieces go to both at once.
+namespace {
+constexpr DWORD kPage = 4096;
+
+const std::vector<std::string>& twin_dirs() {
+    static const std::vector<std::string> dirs = [] {
+        std::vector<std::string> out;
+        const char* v = std::getenv("STRATA_POLY_TWINS");
+        for (std::string s = v ? v : ""; !s.empty();) {
+            const size_t at = s.find(';');
+            std::string one = s.substr(0, at);
+            s = at == std::string::npos ? std::string() : s.substr(at + 1);
+            while (!one.empty() && (one.back() == '/' || one.back() == '\\')) one.pop_back();
+            if (!one.empty()) out.push_back(one);
+        }
+        return out;
+    }();
+    return dirs;
+}
+
+// Shared for reading only: a file that someone writes to is not opened, and no one can change or delete one that is open.
+HANDLE open_shared(const std::string& path, DWORD flags) {
+    return CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags, nullptr);
+}
+
+bool read_page(HANDLE h, uint64_t off, uint8_t* to, DWORD& got) {
+    OVERLAPPED o{};
+    o.Offset = (DWORD) off;
+    o.OffsetHigh = (DWORD) (off >> 32);
+    return ReadFile(h, to, kPage, &got, &o) && got > 0;
+}
+
+// Another file, as long as the model's and with the same bytes at 257 places from its first page to its last?  The length alone
+// proves nothing: Windows gives a copy its full length first, so one that was cut off ends in zeros, and a new version of a
+// model can be exactly as long as the old one.
+bool is_twin(HANDLE model, HANDLE twin) {
+    BY_HANDLE_FILE_INFORMATION a{}, b{};
+    if (!GetFileInformationByHandle(model, &a) || !GetFileInformationByHandle(twin, &b)) return false;
+    if (a.nFileSizeHigh != b.nFileSizeHigh || a.nFileSizeLow != b.nFileSizeLow) return false;
+    if (a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow)
+        return false;   // a hard link: the mapped file itself
+    const uint64_t bytes = (uint64_t) a.nFileSizeHigh << 32 | a.nFileSizeLow;
+    if (!bytes) return false;
+    uint8_t* const buf = (uint8_t*) VirtualAlloc(nullptr, 2 * kPage, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    bool same = buf != nullptr;
+    for (uint64_t k = 0; same && k <= 256; ++k) {
+        const uint64_t off = (bytes - 1) / kPage * k / 256 * kPage;
+        DWORD na = 0, nb = 0;
+        same = read_page(model, off, buf, na) && read_page(twin, off, buf + kPage, nb) && na == nb && std::memcmp(buf, buf + kPage, na) == 0;
+    }
+    if (buf) VirtualFree(buf, 0, MEM_RELEASE);
+    return same;
+}
+
+// The twins of a model file, looked for once in a run and kept open until the process ends.
+const std::vector<std::string>& twins(const std::string& path) {
+    static std::mutex m;
+    static std::map<std::string, std::vector<std::string>> known;
+    std::lock_guard<std::mutex> l(m);
+    const auto [it, first] = known.try_emplace(path);
+    if (!first || twin_dirs().empty()) return it->second;
+    const size_t cut = path.find_last_of("/\\");
+    const std::string name = cut == std::string::npos ? path : path.substr(cut + 1);
+    const HANDLE model = open_shared(path, 0);
+    for (const std::string& d : twin_dirs()) {
+        const std::string p = d + "\\" + name;
+        const HANDLE f = open_shared(p, FILE_FLAG_NO_BUFFERING);   // a read through the cache would leave it a mapping
+        if (model != INVALID_HANDLE_VALUE && f != INVALID_HANDLE_VALUE && is_twin(model, f)) {
+            it->second.push_back(p);
+            continue;
+        }
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        std::fprintf(stderr, "strata-poly: %s is missing, being written, or not a complete copy of the model: not used\n", p.c_str());
+    }
+    if (model != INVALID_HANDLE_VALUE) CloseHandle(model);
+    if (!it->second.empty())
+        std::fprintf(stderr, "strata-poly: experts outside RAM are read past the file cache from %zu twin(s) of %s\n", it->second.size(),
+                     name.c_str());
+    return it->second;
+}
+}  // namespace
+
+// The first twin of a model file, or "".
+std::string twin_of(const std::string& path) {
+    const std::vector<std::string>& t = twins(path);
+    return t.empty() ? std::string() : t[0];
+}
+
+// n bytes at `off` of the model file `path`, from its twins; false when it has none or a read fails.
+bool read_twin(const std::string& path, uint64_t off, uint8_t* dst, size_t n) {
+    constexpr size_t kPiece = size_t(1) << 20, kStripe = size_t(256) << 10;
+    if (twin_dirs().empty()) return false;
+    struct Mine {
+        std::map<std::string, std::vector<HANDLE>> h;
+        uint8_t* buf = nullptr;
+        ~Mine() {
+            for (auto& [p, hs] : h)
+                for (HANDLE f : hs) CloseHandle(f);
+            if (buf) VirtualFree(buf, 0, MEM_RELEASE);
+        }
+    };
+    thread_local Mine mine;
+    auto it = mine.h.find(path);
+    if (it == mine.h.end()) {
+        it = mine.h.try_emplace(path).first;
+        for (const std::string& p : twins(path))
+            if (const HANDLE f = open_shared(p, FILE_FLAG_NO_BUFFERING); f != INVALID_HANDLE_VALUE) it->second.push_back(f);
+    }
+    const std::vector<HANDLE>& hs = it->second;
+    if (hs.empty()) return false;
+    if (!mine.buf) mine.buf = (uint8_t*) VirtualAlloc(nullptr, kPiece + 2 * kPage, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!mine.buf) return false;
+    for (size_t done = 0; done < n;) {
+        const uint64_t at = off + done, from = at & ~(uint64_t) (kPage - 1);
+        const size_t lead = (size_t) (at - from), take = std::min(n - done, kPiece);
+        const size_t want = (lead + take + kPage - 1) / kPage * kPage;
+        OVERLAPPED o{};
+        o.Offset = (DWORD) from;
+        o.OffsetHigh = (DWORD) (from >> 32);
+        DWORD got = 0;
+        if (!ReadFile(hs[(size_t) (at / kStripe) % hs.size()], mine.buf, (DWORD) want, &got, &o) || got < lead + take) return false;
+        std::memcpy(dst + done, mine.buf + lead, take);
+        done += take;
+    }
+    return true;
+}
+#else
+std::string twin_of(const std::string&) { return {}; }
+bool read_twin(const std::string&, uint64_t, uint8_t*, size_t) { return false; }
+#endif
 
 }  // namespace strata::poly
