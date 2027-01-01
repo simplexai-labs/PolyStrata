@@ -11,8 +11,8 @@
 #include "gguf_lite.h"
 #include "t2w_hift_metal.hpp"
 
-#if defined(STRATA_OMNI_CUDA)
-#include "t2w_hift_cuda.hpp"
+#if defined(STRATA_OMNI_GPU)
+#include "t2w_hift_gpu.hpp"
 #endif
 
 #if defined(__APPLE__)
@@ -415,8 +415,8 @@ struct T2wHift::Impl {
     Conv1dWeights conv_post;
     int64_t post_history = 0;
     std::unique_ptr<T2wHiftMetalDecoder> metal_dec;
-#if defined(STRATA_OMNI_CUDA)
-    std::unique_ptr<T2wHiftCudaDecoder> cuda_dec;
+#if defined(STRATA_OMNI_GPU)
+    std::unique_ptr<T2wHiftGpuDecoder> gpu_dec;
 #endif
 
     // Bounded streaming state.
@@ -558,8 +558,8 @@ struct T2wHift::Impl {
         return true;
     }
 
-#if defined(STRATA_OMNI_CUDA)
-    bool init_cuda_decoder(std::string& err) {
+#if defined(STRATA_OMNI_GPU)
+    bool init_gpu_decoder(std::string& err) {
         HiftF0WeightsView f0_view;
         for (int i = 0; i < kF0Layers; ++i) {
             const auto& cw = f0_condnet[static_cast<size_t>(i)];
@@ -572,25 +572,25 @@ struct T2wHift::Impl {
 
         HiftDecoderWeightsView dec_view;
         build_decoder_weights_view(dec_view);
-        auto cdec = std::make_unique<T2wHiftCudaDecoder>();
+        auto cdec = std::make_unique<T2wHiftGpuDecoder>();
         if (!cdec->init(f0_view, dec_view, err)) {
             return false;
         }
-        cuda_dec = std::move(cdec);
+        gpu_dec = std::move(cdec);
         release_cpu_decoder_weights(/*release_f0=*/true);
         return true;
     }
 #endif
 
-    bool load_from_gguf(const std::string& path, bool use_metal, bool use_cuda, std::string& err) {
-#if !defined(STRATA_OMNI_CUDA)
-        if (use_cuda) {
-            err = "T2wHift: CUDA backend is not built (enable STRATA_OMNI_CUDA)";
+    bool load_from_gguf(const std::string& path, bool use_metal, bool use_gpu, std::string& err) {
+#if !defined(STRATA_OMNI_GPU)
+        if (use_gpu) {
+            err = "T2wHift: GPU backend is not built (enable STRATA_OMNI_CUDA or STRATA_OMNI_HIP)";
             return false;
         }
 #endif
-        if (use_metal && use_cuda) {
-            err = "T2wHift: cannot enable Metal and CUDA simultaneously";
+        if (use_metal && use_gpu) {
+            err = "T2wHift: cannot enable Metal and GPU simultaneously";
             return false;
         }
         strata_vit::Gguf gg;
@@ -678,9 +678,9 @@ struct T2wHift::Impl {
                 return false;
             }
         }
-#if defined(STRATA_OMNI_CUDA)
-        if (use_cuda) {
-            if (!init_cuda_decoder(err)) {
+#if defined(STRATA_OMNI_GPU)
+        if (use_gpu) {
+            if (!init_gpu_decoder(err)) {
                 return false;
             }
         }
@@ -860,9 +860,9 @@ struct T2wHift::Impl {
             err = "T2wHift: empty F0 mel input";
             return false;
         }
-#if defined(STRATA_OMNI_CUDA)
-        if (cuda_dec) {
-            return cuda_dec->run_f0(mel_ct, frames, mel_stride, final, skip_f0, f0_out, err);
+#if defined(STRATA_OMNI_GPU)
+        if (gpu_dec) {
+            return gpu_dec->run_f0(mel_ct, frames, mel_stride, final, skip_f0, f0_out, err);
         }
 #endif
         const float* cur_ptr = mel_ct;
@@ -1029,9 +1029,9 @@ struct T2wHift::Impl {
 
         std::vector<float> post;
         int64_t TT = 0;
-#if defined(STRATA_OMNI_CUDA)
-        if (cuda_dec) {
-            if (!cuda_dec->run_decoder_block(mel_ct + needed, frames - needed, mel_stride,
+#if defined(STRATA_OMNI_GPU)
+        if (gpu_dec) {
+            if (!gpu_dec->run_decoder_block(mel_ct + needed, frames - needed, mel_stride,
                                              needed, final, spectrum_buf.data(), T_spec,
                                              starts, post, TT, err)) {
                 return false;
@@ -1331,9 +1331,9 @@ bool T2wHift::metal_available() {
     return T2wHiftMetalDecoder::metal_available();
 }
 
-bool T2wHift::cuda_available() {
-#if defined(STRATA_OMNI_CUDA)
-    return T2wHiftCudaDecoder::cuda_available();
+bool T2wHift::gpu_available() {
+#if defined(STRATA_OMNI_GPU)
+    return T2wHiftGpuDecoder::gpu_available();
 #else
     return false;
 #endif
@@ -1346,17 +1346,17 @@ bool T2wHift::load(const std::string& causal_hift_gguf, std::string& err) {
 bool T2wHift::load(const std::string& causal_hift_gguf, bool use_metal, std::string& err) {
     err.clear();
     auto next = std::make_unique<Impl>();
-    if (!next->load_from_gguf(causal_hift_gguf, use_metal, /*use_cuda=*/false, err)) {
+    if (!next->load_from_gguf(causal_hift_gguf, use_metal, /*use_gpu=*/false, err)) {
         return false;
     }
     impl_ = std::move(next);
     return true;
 }
 
-bool T2wHift::load_cuda(const std::string& causal_hift_gguf, std::string& err) {
+bool T2wHift::load_gpu(const std::string& causal_hift_gguf, std::string& err) {
     err.clear();
     auto next = std::make_unique<Impl>();
-    if (!next->load_from_gguf(causal_hift_gguf, /*use_metal=*/false, /*use_cuda=*/true, err)) {
+    if (!next->load_from_gguf(causal_hift_gguf, /*use_metal=*/false, /*use_gpu=*/true, err)) {
         return false;
     }
     impl_ = std::move(next);
@@ -1371,17 +1371,17 @@ bool T2wHift::using_metal() const {
     return impl_ != nullptr && impl_->metal_dec != nullptr;
 }
 
-bool T2wHift::using_cuda() const {
-#if defined(STRATA_OMNI_CUDA)
-    return impl_ != nullptr && impl_->cuda_dec != nullptr;
+bool T2wHift::using_gpu() const {
+#if defined(STRATA_OMNI_GPU)
+    return impl_ != nullptr && impl_->gpu_dec != nullptr;
 #else
     return false;
 #endif
 }
 
 size_t T2wHift::gpu_alloc_bytes() const {
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_ && impl_->cuda_dec) return impl_->cuda_dec->gpu_alloc_bytes();
+#if defined(STRATA_OMNI_GPU)
+    if (impl_ && impl_->gpu_dec) return impl_->gpu_dec->gpu_alloc_bytes();
 #endif
     return 0u;
 }

@@ -92,8 +92,8 @@ public:
     // Returns true if Metal + MPS device is available on this host.
     static bool metal_available();
 
-    // Returns true if an NVIDIA CUDA device is available in this build.
-    static bool cuda_available();
+    // Returns true if a GPU device is available in this build (CUDA or HIP).
+    static bool gpu_available();
 
     // Loads TTS 20L Llama GGUF and semantic projector GGUF (if projector_path is empty, falls back
     // to projector_semantic.* inside tts_gguf_path).
@@ -102,20 +102,20 @@ public:
               bool use_metal,
               std::string& err);
 
-    // Loads TTS 20L Llama GGUF and semantic projector GGUF onto CUDA.
-    bool load_cuda(const std::string& tts_gguf_path,
+    // Loads TTS 20L Llama GGUF and semantic projector GGUF onto the GPU (CUDA or HIP).
+    bool load_gpu(const std::string& tts_gguf_path,
                    const std::string& projector_gguf_path,
                    std::string& err);
 
     // Builds a deterministic small synthetic model for L1 unit testing (no GGUF needed).
     bool load_synthetic(const TtsLlamaConfig& cfg, bool use_metal, uint64_t seed, std::string& err);
 
-    // Builds a deterministic small synthetic model on CUDA for L1 unit testing.
-    bool load_synthetic_cuda(const TtsLlamaConfig& cfg, uint64_t seed, std::string& err);
+    // Builds a deterministic small synthetic model on the GPU (CUDA or HIP) for L1 unit testing.
+    bool load_synthetic_gpu(const TtsLlamaConfig& cfg, uint64_t seed, std::string& err);
 
     bool is_loaded() const;
     bool using_metal() const;
-    bool using_cuda() const;
+    bool using_gpu() const;
     size_t gpu_alloc_bytes() const;
     const TtsLlamaConfig& config() const;
     int n_past() const;

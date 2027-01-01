@@ -358,24 +358,24 @@ bool test_whisper_kv_wrap_and_parity() {
 
         std::printf("[PASS] test_whisper_kv_wrap_and_parity (30s wrap exact, synth cos1=%.6f cos2=%.6f, alloc=%zu B kv_delta=%zu B)\n",
                     cos1, cos2, mtl_m.gpu_alloc_bytes(), actual_delta - delta_pos_f32);
-    } else if (strata_omni::AudioWhisper::cuda_available()) {
+    } else if (strata_omni::AudioWhisper::gpu_available()) {
         strata_omni::AudioWhisper cu_m;
-        CHECK(cu_m.load_synthetic_cuda(cfg, 12345ULL, err), ("synthetic audio CUDA load failed: " + err).c_str());
-        CHECK(cu_m.using_cuda() && cu_m.gpu_alloc_bytes() > 0, "AudioWhisper CUDA state invalid");
+        CHECK(cu_m.load_synthetic_gpu(cfg, 12345ULL, err), ("synthetic audio GPU load failed: " + err).c_str());
+        CHECK(cu_m.using_gpu() && cu_m.gpu_alloc_bytes() > 0, "AudioWhisper GPU state invalid");
         cpu_m.reset();
         std::vector<float> c1, c2, g1, g2;
         int nc = 0, ng = 0;
         CHECK(cpu_m.encode(pcm1.data(), static_cast<int>(pcm1.size()), c1, nc, err), err.c_str());
         CHECK(cu_m.encode(pcm1.data(), static_cast<int>(pcm1.size()), g1, ng, err), err.c_str());
-        CHECK(nc == ng && nc == 10, "synthetic audio CUDA token count mismatch");
+        CHECK(nc == ng && nc == 10, "synthetic audio GPU token count mismatch");
         const double cos1 = cosine_sim(c1.data(), g1.data(), c1.size());
-        CHECK(cos1 >= 0.9999, "synthetic audio chunk 1 CPU vs CUDA cosine < 0.9999");
+        CHECK(cos1 >= 0.9999, "synthetic audio chunk 1 CPU vs GPU cosine < 0.9999");
 
         CHECK(cpu_m.encode(pcm1.data(), static_cast<int>(pcm1.size()), c2, nc, err), err.c_str());
         CHECK(cu_m.encode(pcm1.data(), static_cast<int>(pcm1.size()), g2, ng, err), err.c_str());
-        CHECK(cu_m.kv_len() == 100 && cpu_m.kv_len() == 100, "synthetic audio CUDA kv_len mismatch");
+        CHECK(cu_m.kv_len() == 100 && cpu_m.kv_len() == 100, "synthetic audio GPU kv_len mismatch");
         const double cos2 = cosine_sim(c2.data(), g2.data(), c2.size());
-        CHECK(cos2 >= 0.9999, "synthetic audio chunk 2 (kv=50) CPU vs CUDA cosine < 0.9999");
+        CHECK(cos2 >= 0.9999, "synthetic audio chunk 2 (kv=50) CPU vs GPU cosine < 0.9999");
 
         // Odd n_frames check: 16160 samples -> 101 mel frames -> T_tok=51 -> out_toks=10
         const auto pcm_odd = make_speech_like_pcm(16160);
@@ -388,7 +388,7 @@ bool test_whisper_kv_wrap_and_parity() {
         CHECK(nco == ngo && nco == 10, "synthetic audio odd n_frames token count mismatch");
         CHECK(cu_m.kv_len() == 51 && cpu_m.kv_len() == 51, "synthetic audio odd n_frames kv_len mismatch");
         const double cos_odd = cosine_sim(c_odd.data(), g_odd.data(), c_odd.size());
-        CHECK(cos_odd >= 0.9999, "synthetic audio odd n_frames CPU vs CUDA cosine < 0.9999");
+        CHECK(cos_odd >= 0.9999, "synthetic audio odd n_frames CPU vs GPU cosine < 0.9999");
 
         // Reset reproducibility check
         cu_m.reset();
@@ -396,12 +396,12 @@ bool test_whisper_kv_wrap_and_parity() {
         int ng_again = 0;
         CHECK(cu_m.encode(pcm1.data(), static_cast<int>(pcm1.size()), g1_again, ng_again, err), err.c_str());
         CHECK(max_abs_diff(g1.data(), g1_again.data(), g1.size()) < 1e-5f,
-              "synthetic audio CUDA reset reproducibility failed");
+              "synthetic audio GPU reset reproducibility failed");
 
-        std::printf("[PASS] test_whisper_kv_wrap_and_parity (30s wrap exact, CUDA cos1=%.6f cos2=%.6f odd=%.6f, alloc=%zu B)\n",
+        std::printf("[PASS] test_whisper_kv_wrap_and_parity (30s wrap exact, GPU cos1=%.6f cos2=%.6f odd=%.6f, alloc=%zu B)\n",
                     cos1, cos2, cos_odd, cu_m.gpu_alloc_bytes());
     } else {
-        std::printf("[PASS] test_whisper_kv_wrap_and_parity (30s wrap exact, Metal/CUDA skipped)\n");
+        std::printf("[PASS] test_whisper_kv_wrap_and_parity (30s wrap exact, Metal/GPU skipped)\n");
     }
     std::fflush(stdout);
     return true;
@@ -534,7 +534,7 @@ bool test_tts_sampler_and_synthetic_parity() {
 
         std::printf("[PASS] test_tts_sampler_and_synthetic_parity (steps=%zu, codes exact, min_cos=%.6f, alloc=%zu B kv_delta=%zu B)\n",
                     r1.step_logits.size(), min_cos, mtl_t.gpu_alloc_bytes(), actual_kv_delta);
-    } else if (strata_omni::TtsLlama::cuda_available()) {
+    } else if (strata_omni::TtsLlama::gpu_available()) {
         auto check_case = [&](const char* label,
                               const strata_omni::TtsLlamaConfig& ccfg,
                               int n_tok_case,
@@ -543,8 +543,8 @@ bool test_tts_sampler_and_synthetic_parity() {
             strata_omni::TtsLlama c_mod, g_mod;
             std::string cerr;
             CHECK(c_mod.load_synthetic(ccfg, false, seed, cerr), (std::string(label) + " CPU load: " + cerr).c_str());
-            CHECK(g_mod.load_synthetic_cuda(ccfg, seed, cerr), (std::string(label) + " CUDA load: " + cerr).c_str());
-            CHECK(g_mod.using_cuda() && g_mod.gpu_alloc_bytes() > 0, (std::string(label) + " CUDA state invalid").c_str());
+            CHECK(g_mod.load_synthetic_gpu(ccfg, seed, cerr), (std::string(label) + " GPU load: " + cerr).c_str());
+            CHECK(g_mod.using_gpu() && g_mod.gpu_alloc_bytes() > 0, (std::string(label) + " GPU state invalid").c_str());
 
             std::vector<int32_t> tids(static_cast<size_t>(n_tok_case));
             std::vector<float> hid(static_cast<size_t>(n_tok_case) * ccfg.llm_hidden_dim);
@@ -559,9 +559,9 @@ bool test_tts_sampler_and_synthetic_parity() {
             CHECK(g_mod.step(n_tok_case > 0 ? tids.data() : nullptr,
                              n_tok_case > 0 ? hid.data() : nullptr,
                              n_tok_case, max_new, sp, rg, cerr, true),
-                  (std::string(label) + " CUDA step: " + cerr).c_str());
+                  (std::string(label) + " GPU step: " + cerr).c_str());
             CHECK(rg.codes == rc.codes && rg.hit_eos == rc.hit_eos,
-                  (std::string(label) + " CPU vs CUDA greedy codes mismatch").c_str());
+                  (std::string(label) + " CPU vs GPU greedy codes mismatch").c_str());
             CHECK(g_mod.n_past() == c_mod.n_past(),
                   (std::string(label) + " n_past mismatch").c_str());
             double min_cos = 1.0;
@@ -569,8 +569,8 @@ bool test_tts_sampler_and_synthetic_parity() {
                 const double c = cosine_sim(rc.step_logits[s].data(), rg.step_logits[s].data(), ccfg.audio_vocab);
                 if (c < min_cos) min_cos = c;
             }
-            CHECK(min_cos >= 0.9999, (std::string(label) + " CPU vs CUDA cosine < 0.9999").c_str());
-            std::printf("[INFO] tts_cuda %s: n_tok=%d M=%d steps=%zu min_cos=%.6f alloc=%zu B\n",
+            CHECK(min_cos >= 0.9999, (std::string(label) + " CPU vs GPU cosine < 0.9999").c_str());
+            std::printf("[INFO] tts_gpu %s: n_tok=%d M=%d steps=%zu min_cos=%.6f alloc=%zu B\n",
                         label, n_tok_case, n_tok_case + 1, rc.step_logits.size(), min_cos, g_mod.gpu_alloc_bytes());
             std::fflush(stdout);
             return true;
@@ -596,7 +596,7 @@ bool test_tts_sampler_and_synthetic_parity() {
         odd_cfg.proj_hidden_dim = 36;
         if (!check_case("odd_k70", odd_cfg, 4, 6, 97531ULL)) return false;
 
-        // Case F: HD == 64 multi-warp decode attention + CUDA Graph lifecycle
+        // Case F: HD == 64 multi-warp decode attention + GPU Graph lifecycle
         // (1) multi-step M == 1 decode parity, (2) reset() + d_n_past rewind reproducibility
         // including k_end=1..8 boundary, (3) n_tok=70 prefill forcing ensure_scratch(71)
         // reallocation & graph invalidation + M == 1 decode recapture parity.
@@ -617,8 +617,8 @@ bool test_tts_sampler_and_synthetic_parity() {
             std::string cerr;
             CHECK(c_hd.load_synthetic(hd64_cfg, false, 314159ULL, cerr),
                   ("hd64_graph_lifecycle CPU load: " + cerr).c_str());
-            CHECK(g_hd.load_synthetic_cuda(hd64_cfg, 314159ULL, cerr),
-                  ("hd64_graph_lifecycle CUDA load: " + cerr).c_str());
+            CHECK(g_hd.load_synthetic_gpu(hd64_cfg, 314159ULL, cerr),
+                  ("hd64_graph_lifecycle GPU load: " + cerr).c_str());
 
             auto make_inputs = [&](int n_t, float phase, std::vector<int32_t>& tids, std::vector<float>& hid) {
                 tids.resize(static_cast<size_t>(n_t));
@@ -643,7 +643,7 @@ bool test_tts_sampler_and_synthetic_parity() {
             CHECK(c_hd.step(tids4.data(), hid4.data(), 4, 12, sp, rc1, cerr, true),
                   ("hd64_graph_lifecycle step1 CPU: " + cerr).c_str());
             CHECK(g_hd.step(tids4.data(), hid4.data(), 4, 12, sp, rg1, cerr, true),
-                  ("hd64_graph_lifecycle step1 CUDA: " + cerr).c_str());
+                  ("hd64_graph_lifecycle step1 GPU: " + cerr).c_str());
             CHECK(rc1.codes.size() >= 2, "hd64_graph_lifecycle step1 expected >= 2 decoded codes");
             CHECK(rg1.codes == rc1.codes && rg1.hit_eos == rc1.hit_eos,
                   "hd64_graph_lifecycle step1 greedy codes mismatch");
@@ -658,14 +658,14 @@ bool test_tts_sampler_and_synthetic_parity() {
             CHECK(c_hd.step(tids4.data(), hid4.data(), 4, 12, sp, rc2, cerr, true),
                   ("hd64_graph_lifecycle step2 CPU: " + cerr).c_str());
             CHECK(g_hd.step(tids4.data(), hid4.data(), 4, 12, sp, rg2, cerr, true),
-                  ("hd64_graph_lifecycle step2 CUDA: " + cerr).c_str());
+                  ("hd64_graph_lifecycle step2 GPU: " + cerr).c_str());
             CHECK(rg2.codes == rg1.codes && rg2.hit_eos == rg1.hit_eos,
-                  "hd64_graph_lifecycle reset did not reproduce identical CUDA codes");
+                  "hd64_graph_lifecycle reset did not reproduce identical GPU codes");
             CHECK(rg2.codes == rc2.codes && rg2.hit_eos == rc2.hit_eos,
-                  "hd64_graph_lifecycle step2 CPU vs CUDA codes mismatch");
+                  "hd64_graph_lifecycle step2 CPU vs GPU codes mismatch");
             for (size_t s = 0; s < rg1.step_logits.size(); ++s) {
                 CHECK(max_abs_diff(rg1.step_logits[s].data(), rg2.step_logits[s].data(), hd64_cfg.audio_vocab) < 1e-5f,
-                      "hd64_graph_lifecycle reset did not reproduce identical CUDA logits");
+                      "hd64_graph_lifecycle reset did not reproduce identical GPU logits");
             }
             const double cos2 = min_logits_cos(rc2, rg2);
             CHECK(cos2 >= 0.9999, "hd64_graph_lifecycle step2 cosine < 0.9999");
@@ -676,7 +676,7 @@ bool test_tts_sampler_and_synthetic_parity() {
             CHECK(c_hd.step(nullptr, nullptr, 0, 8, sp, rc_bos, cerr, true),
                   ("hd64_graph_lifecycle bos CPU: " + cerr).c_str());
             CHECK(g_hd.step(nullptr, nullptr, 0, 8, sp, rg_bos, cerr, true),
-                  ("hd64_graph_lifecycle bos CUDA: " + cerr).c_str());
+                  ("hd64_graph_lifecycle bos GPU: " + cerr).c_str());
             CHECK(rg_bos.codes == rc_bos.codes && rg_bos.hit_eos == rc_bos.hit_eos,
                   "hd64_graph_lifecycle bos greedy codes mismatch");
             const double cos_bos = min_logits_cos(rc_bos, rg_bos);
@@ -693,7 +693,7 @@ bool test_tts_sampler_and_synthetic_parity() {
             CHECK(c_hd.step(tids70.data(), hid70.data(), 70, 10, sp, rc3, cerr, true),
                   ("hd64_graph_lifecycle step3 CPU: " + cerr).c_str());
             CHECK(g_hd.step(tids70.data(), hid70.data(), 70, 10, sp, rg3, cerr, true),
-                  ("hd64_graph_lifecycle step3 CUDA: " + cerr).c_str());
+                  ("hd64_graph_lifecycle step3 GPU: " + cerr).c_str());
             CHECK(rc3.codes.size() >= 2, "hd64_graph_lifecycle step3 expected >= 2 decoded codes");
             CHECK(rg3.codes == rc3.codes && rg3.hit_eos == rc3.hit_eos,
                   "hd64_graph_lifecycle step3 (post-realloc) greedy codes mismatch");
@@ -701,11 +701,11 @@ bool test_tts_sampler_and_synthetic_parity() {
             const double cos3 = min_logits_cos(rc3, rg3);
             CHECK(cos3 >= 0.9999, "hd64_graph_lifecycle step3 cosine < 0.9999");
 
-            std::printf("[INFO] tts_cuda hd64_graph_lifecycle: cos1=%.6f cos2=%.6f cos_bos=%.6f cos3=%.6f alloc=%zu B\n",
+            std::printf("[INFO] tts_gpu hd64_graph_lifecycle: cos1=%.6f cos2=%.6f cos_bos=%.6f cos3=%.6f alloc=%zu B\n",
                         cos1, cos2, cos_bos, cos3, g_hd.gpu_alloc_bytes());
             std::fflush(stdout);
 
-            // (4) Kill-switch STRATA_OMNI_TTS_CUDA_GRAPH=0 eager parity vs CPU (restores env on scope exit)
+            // (4) Kill-switch STRATA_OMNI_TTS_GPU_GRAPH=0 eager parity vs CPU (restores env on scope exit)
             {
                 struct ScopedEnvGuard {
                     const char* name;
@@ -731,11 +731,11 @@ bool test_tts_sampler_and_synthetic_parity() {
                         else unsetenv(name);
 #endif
                     }
-                } eager_env("STRATA_OMNI_TTS_CUDA_GRAPH", "0");
+                } eager_env("STRATA_OMNI_TTS_GPU_GRAPH", "0");
 
                 strata_omni::TtsLlama g_eager;
-                CHECK(g_eager.load_synthetic_cuda(hd64_cfg, 314159ULL, cerr),
-                      ("hd64_eager_killswitch CUDA load: " + cerr).c_str());
+                CHECK(g_eager.load_synthetic_gpu(hd64_cfg, 314159ULL, cerr),
+                      ("hd64_eager_killswitch GPU load: " + cerr).c_str());
                 strata_omni::TtsStepResult re1, re3;
                 CHECK(g_eager.step(tids4.data(), hid4.data(), 4, 12, sp, re1, cerr, true),
                       ("hd64_eager_killswitch step1: " + cerr).c_str());
@@ -751,7 +751,7 @@ bool test_tts_sampler_and_synthetic_parity() {
                       "hd64_eager_killswitch step3 greedy codes mismatch");
                 const double cos_e3 = min_logits_cos(rc3, re3);
                 CHECK(cos_e3 >= 0.9999, "hd64_eager_killswitch step3 cosine < 0.9999");
-                std::printf("[INFO] tts_cuda hd64_eager_killswitch: cos_e1=%.6f cos_e3=%.6f\n", cos_e1, cos_e3);
+                std::printf("[INFO] tts_gpu hd64_eager_killswitch: cos_e1=%.6f cos_e3=%.6f\n", cos_e1, cos_e3);
                 std::fflush(stdout);
             }
 
@@ -761,9 +761,9 @@ bool test_tts_sampler_and_synthetic_parity() {
             if (!check_case("hd64_gqa_h4_kv2", hd64_gqa_cfg, 4, 10, 271828ULL)) return false;
         }
 
-        std::printf("[PASS] test_tts_sampler_and_synthetic_parity (sampler + CPU reset/wrap + CUDA A..G OK)\n");
+        std::printf("[PASS] test_tts_sampler_and_synthetic_parity (sampler + CPU reset/wrap + GPU A..G OK)\n");
     } else {
-        std::printf("[PASS] test_tts_sampler_and_synthetic_parity (sampler + CPU reset/wrap OK, Metal/CUDA skipped)\n");
+        std::printf("[PASS] test_tts_sampler_and_synthetic_parity (sampler + CPU reset/wrap OK, Metal/GPU skipped)\n");
     }
     std::fflush(stdout);
     return true;
@@ -799,16 +799,16 @@ bool test_tts_text_eos_synthetic() {
     sp.temp = 0.0f;
 
     auto run_backend = [&](bool use_metal,
-                           bool use_cuda,
+                           bool use_gpu,
                            strata_omni::TtsStepResult& res_eos_out,
                            strata_omni::TtsStepResult& res_flush_out) -> bool {
         auto load_syn = [](strata_omni::TtsLlama& m, const strata_omni::TtsLlamaConfig& c,
                            bool um, bool uc, std::string& e) {
-            return uc ? m.load_synthetic_cuda(c, 248101ULL, e) : m.load_synthetic(c, um, 248101ULL, e);
+            return uc ? m.load_synthetic_gpu(c, 248101ULL, e) : m.load_synthetic(c, um, 248101ULL, e);
         };
         strata_omni::TtsLlama m;
         std::string err;
-        CHECK(load_syn(m, cfg, use_metal, use_cuda, err),
+        CHECK(load_syn(m, cfg, use_metal, use_gpu, err),
               ("synthetic TTS text_eos load failed: " + err).c_str());
 
         strata_omni::TtsStepResult r_no_eos;
@@ -840,7 +840,7 @@ bool test_tts_text_eos_synthetic() {
         strata_omni::TtsLlamaConfig bad_hi = cfg;
         bad_hi.text_eos_token_id = cfg.text_vocab;
         strata_omni::TtsLlama m_hi;
-        CHECK(load_syn(m_hi, bad_hi, use_metal, use_cuda, err), err.c_str());
+        CHECK(load_syn(m_hi, bad_hi, use_metal, use_gpu, err), err.c_str());
         strata_omni::TtsStepResult r_tmp;
         CHECK(m_hi.step(tok_ids, hidden.data(), 4, 2, sp, r_tmp, err, false, false),
               "out-of-range text_eos_token_id must not fail when append_text_eos=false");
@@ -855,7 +855,7 @@ bool test_tts_text_eos_synthetic() {
         strata_omni::TtsLlamaConfig bad_neg = cfg;
         bad_neg.text_eos_token_id = -1;
         strata_omni::TtsLlama m_neg;
-        CHECK(load_syn(m_neg, bad_neg, use_metal, use_cuda, err), err.c_str());
+        CHECK(load_syn(m_neg, bad_neg, use_metal, use_gpu, err), err.c_str());
         err.clear();
         CHECK(!m_neg.step(tok_ids, hidden.data(), 4, 2, sp, r_tmp, err, false, true) && !err.empty(),
               "negative text_eos_token_id must fail cleanly when append_text_eos=true");
@@ -864,7 +864,7 @@ bool test_tts_text_eos_synthetic() {
         strata_omni::TtsLlamaConfig tight = cfg;
         tight.n_ctx = 6;
         strata_omni::TtsLlama m_tight;
-        CHECK(load_syn(m_tight, tight, use_metal, use_cuda, err), err.c_str());
+        CHECK(load_syn(m_tight, tight, use_metal, use_gpu, err), err.c_str());
         CHECK(m_tight.step(tok_ids, hidden.data(), 4, 1, sp, r_tmp, err, false, false),
               "tight n_ctx=6 with n_tok=4 must succeed for append_text_eos=false (n_cond=5)");
         m_tight.reset();
@@ -893,21 +893,21 @@ bool test_tts_text_eos_synthetic() {
         CHECK(min_cos >= 0.9999, "synthetic TTS text_eos CPU vs Metal logits cosine < 0.9999");
         std::printf("[PASS] test_tts_text_eos_synthetic (CPU + Metal +1 n_past, 0-tok flush, bounds & parity min_cos=%.6f)\n",
                     min_cos);
-    } else if (strata_omni::TtsLlama::cuda_available()) {
+    } else if (strata_omni::TtsLlama::gpu_available()) {
         strata_omni::TtsStepResult cu_eos, cu_flush;
         if (!run_backend(false, true, cu_eos, cu_flush)) return false;
         CHECK(cu_eos.codes == cpu_eos.codes && cu_eos.hit_eos == cpu_eos.hit_eos,
-              "synthetic TTS text_eos CPU vs CUDA greedy codes mismatch");
+              "synthetic TTS text_eos CPU vs GPU greedy codes mismatch");
         CHECK(cu_flush.codes == cpu_flush.codes && cu_flush.hit_eos == cpu_flush.hit_eos,
-              "synthetic TTS 0-token text_eos flush CPU vs CUDA greedy codes mismatch");
+              "synthetic TTS 0-token text_eos flush CPU vs GPU greedy codes mismatch");
         double min_cos = 1.0;
         for (size_t s = 0; s < cpu_eos.step_logits.size(); ++s) {
             const double c = cosine_sim(cpu_eos.step_logits[s].data(), cu_eos.step_logits[s].data(),
                                         static_cast<size_t>(cfg.audio_vocab));
             if (c < min_cos) min_cos = c;
         }
-        CHECK(min_cos >= 0.9999, "synthetic TTS text_eos CPU vs CUDA logits cosine < 0.9999");
-        std::printf("[PASS] test_tts_text_eos_synthetic (CPU + CUDA +1 n_past, 0-tok flush, bounds & parity min_cos=%.6f)\n",
+        CHECK(min_cos >= 0.9999, "synthetic TTS text_eos CPU vs GPU logits cosine < 0.9999");
+        std::printf("[PASS] test_tts_text_eos_synthetic (CPU + GPU +1 n_past, 0-tok flush, bounds & parity min_cos=%.6f)\n",
                     min_cos);
     } else {
         std::printf("[PASS] test_tts_text_eos_synthetic (CPU +1 n_past, 0-tok flush & bounds OK, GPU skipped)\n");
@@ -937,19 +937,19 @@ bool test_real_audio_parity(const std::string& audio_gguf, const std::string& wa
     CHECK(cpu_toks > 0, "AudioWhisper produced 0 tokens");
 
     const int out_dim = cpu_m.config().out_dim;
-    if (!strata_omni::AudioWhisper::metal_available() && !strata_omni::AudioWhisper::cuda_available()) {
+    if (!strata_omni::AudioWhisper::metal_available() && !strata_omni::AudioWhisper::gpu_available()) {
         std::printf("[PASS] real_audio (CPU only: tokens=%d, out_dim=%d, %.2f ms)\n", cpu_toks, out_dim, cpu_ms);
         std::fflush(stdout);
         return true;
     }
 
-    const bool use_cuda = !strata_omni::AudioWhisper::metal_available();
-    const char* bname = use_cuda ? "cuda" : "metal";
+    const bool use_gpu = !strata_omni::AudioWhisper::metal_available();
+    const char* bname = use_gpu ? strata_omni::omni_gpu_backend_name() : "metal";
     size_t vram_free_before = 0, vram_total = 0, vram_free_after = 0;
-    if (use_cuda) (void)strata_omni::omni_cuda_mem_info(vram_free_before, vram_total);
+    if (use_gpu) (void)strata_omni::omni_gpu_mem_info(vram_free_before, vram_total);
 
     strata_omni::AudioWhisper gpu_m;
-    const bool loaded_ok = use_cuda ? gpu_m.load_cuda(audio_gguf, err)
+    const bool loaded_ok = use_gpu ? gpu_m.load_gpu(audio_gguf, err)
                                     : gpu_m.load(audio_gguf, true, err);
     CHECK(loaded_ok, (std::string("AudioWhisper ") + bname + " load failed: " + err).c_str());
 
@@ -960,10 +960,10 @@ bool test_real_audio_parity(const std::string& audio_gguf, const std::string& wa
           (std::string("AudioWhisper ") + bname + " warmup failed: " + err).c_str());
     gpu_m.reset();
 
-    if (use_cuda) {
-        (void)strata_omni::omni_cuda_mem_info(vram_free_after, vram_total);
+    if (use_gpu) {
+        (void)strata_omni::omni_gpu_mem_info(vram_free_after, vram_total);
         const long long vram_delta = static_cast<long long>(vram_free_before) - static_cast<long long>(vram_free_after);
-        std::printf("[INFO] real_audio cuda vram_delta=%lld B (alloc_bytes=%zu B, total=%zu B)\n",
+        std::printf("[INFO] real_audio gpu vram_delta=%lld B (alloc_bytes=%zu B, total=%zu B)\n",
                     vram_delta, gpu_m.gpu_alloc_bytes(), vram_total);
         std::fflush(stdout);
     } else {
@@ -1048,20 +1048,20 @@ bool test_real_tts_parity(const std::string& tts_gguf, const std::string& proj_g
           ("TtsLlama CPU step failed: " + err).c_str());
     const double cpu_ms = elapsed_ms(t_c0);
 
-    if (!strata_omni::TtsLlama::metal_available() && !strata_omni::TtsLlama::cuda_available()) {
+    if (!strata_omni::TtsLlama::metal_available() && !strata_omni::TtsLlama::gpu_available()) {
         std::printf("[PASS] real_tts (CPU only: codes=%zu, eos=%d, %.2f ms)\n",
                     cpu_res.codes.size(), cpu_res.hit_eos ? 1 : 0, cpu_ms);
         std::fflush(stdout);
         return true;
     }
 
-    const bool use_cuda = !strata_omni::TtsLlama::metal_available();
-    const char* bname = use_cuda ? "cuda" : "metal";
+    const bool use_gpu = !strata_omni::TtsLlama::metal_available();
+    const char* bname = use_gpu ? strata_omni::omni_gpu_backend_name() : "metal";
     size_t vram_free_before = 0, vram_total = 0, vram_free_after = 0;
-    if (use_cuda) (void)strata_omni::omni_cuda_mem_info(vram_free_before, vram_total);
+    if (use_gpu) (void)strata_omni::omni_gpu_mem_info(vram_free_before, vram_total);
 
     strata_omni::TtsLlama gpu_t;
-    const bool loaded_ok = use_cuda ? gpu_t.load_cuda(tts_gguf, proj_gguf, err)
+    const bool loaded_ok = use_gpu ? gpu_t.load_gpu(tts_gguf, proj_gguf, err)
                                     : gpu_t.load(tts_gguf, proj_gguf, true, err);
     CHECK(loaded_ok, (std::string("TtsLlama ") + bname + " load failed: " + err).c_str());
 
@@ -1071,10 +1071,10 @@ bool test_real_tts_parity(const std::string& tts_gguf, const std::string& proj_g
           (std::string("TtsLlama ") + bname + " warmup failed: " + err).c_str());
     gpu_t.reset();
 
-    if (use_cuda) {
-        (void)strata_omni::omni_cuda_mem_info(vram_free_after, vram_total);
+    if (use_gpu) {
+        (void)strata_omni::omni_gpu_mem_info(vram_free_after, vram_total);
         const long long vram_delta = static_cast<long long>(vram_free_before) - static_cast<long long>(vram_free_after);
-        std::printf("[INFO] real_tts cuda vram_delta=%lld B (alloc_bytes=%zu B, total=%zu B)\n",
+        std::printf("[INFO] real_tts gpu vram_delta=%lld B (alloc_bytes=%zu B, total=%zu B)\n",
                     vram_delta, gpu_t.gpu_alloc_bytes(), vram_total);
         std::fflush(stdout);
     } else {
@@ -1127,7 +1127,7 @@ bool test_real_tts_parity(const std::string& tts_gguf, const std::string& proj_g
               "TtsLlama GPU reset reproducibility logits mismatch");
     }
 
-    // Real-weight M > 16 prefill check (exercises cuBLAS FP16-activation branch on CUDA)
+    // Real-weight M > 16 prefill check (exercises cuBLAS FP16-activation branch on GPU)
     {
         const int n_tok_p = 20;
         const int max_steps_p = 5;
@@ -1440,8 +1440,8 @@ bool test_malformed_gguf_rejection() {
     return true;
 }
 
-bool test_whisper_cuda_kbias_gguf() {
-    if (!strata_omni::AudioWhisper::cuda_available()) return true;
+bool test_whisper_gpu_kbias_gguf() {
+    if (!strata_omni::AudioWhisper::gpu_available()) return true;
     const std::string pid = std::to_string(OMNI_GETPID());
     const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path();
     const std::string p = (tmp_dir / ("strata_omni_kbias_" + pid + ".gguf")).string();
@@ -1488,14 +1488,14 @@ bool test_whisper_cuda_kbias_gguf() {
     strata_omni::AudioWhisper aw_cpu, aw_cu;
     std::string err;
     CHECK(aw_cpu.load(p, false, err), ("AudioWhisper::load CPU with k_bias failed: " + err).c_str());
-    CHECK(aw_cu.load_cuda(p, err), ("AudioWhisper::load_cuda with k_bias failed: " + err).c_str());
+    CHECK(aw_cu.load_gpu(p, err), ("AudioWhisper::load_gpu with k_bias failed: " + err).c_str());
     const auto pcm = make_speech_like_pcm(16000);
     std::vector<float> out_cpu, out_cu;
     int nc = 0, ng = 0;
     CHECK(aw_cpu.encode(pcm.data(), static_cast<int>(pcm.size()), out_cpu, nc, err),
           ("AudioWhisper CPU k_bias encode failed: " + err).c_str());
     CHECK(aw_cu.encode(pcm.data(), static_cast<int>(pcm.size()), out_cu, ng, err),
-          ("AudioWhisper CUDA k_bias encode failed: " + err).c_str());
+          ("AudioWhisper GPU k_bias encode failed: " + err).c_str());
     CHECK(nc == 10 && ng == 10 && out_cpu.size() == 10u * 64u && out_cu.size() == 10u * 64u,
           "k_bias output shape mismatch");
     double norm_sq = 0.0;
@@ -1512,8 +1512,8 @@ bool test_whisper_cuda_kbias_gguf() {
         if (c < min_cos) min_cos = c;
     }
     const float mad = max_abs_diff(out_cpu.data(), out_cu.data(), out_cpu.size());
-    CHECK(min_cos >= 0.9999, "AudioWhisper CUDA k_bias GGUF CPU vs CUDA min_cos < 0.9999");
-    std::printf("[PASS] test_whisper_cuda_kbias_gguf (has_k_bias=true non-zero, min_cos=%.6f max_abs=%.6f)\n",
+    CHECK(min_cos >= 0.9999, "AudioWhisper GPU k_bias GGUF CPU vs GPU min_cos < 0.9999");
+    std::printf("[PASS] test_whisper_gpu_kbias_gguf (has_k_bias=true non-zero, min_cos=%.6f max_abs=%.6f)\n",
                 min_cos, mad);
     std::fflush(stdout);
     return true;
@@ -1815,7 +1815,7 @@ static constexpr int32_t kOfficialT2wTokens[94] = {
 };
 
 bool test_real_t2w_conformer_parity(const std::string& t2w_dir) {
-    if (!strata_omni::T2wConformer::cuda_available()) return true;
+    if (!strata_omni::T2wConformer::gpu_available()) return true;
     const std::filesystem::path dir(t2w_dir);
     const std::string enc_path = (dir / "encoder.gguf").string();
     const std::string extra_path = (dir / "flow_extra.gguf").string();
@@ -1827,22 +1827,22 @@ bool test_real_t2w_conformer_parity(const std::string& t2w_dir) {
           ("T2wConformer CPU load failed: " + err).c_str());
 
     size_t vram_free_before = 0, vram_total = 0, vram_free_after = 0;
-    (void)strata_omni::omni_cuda_mem_info(vram_free_before, vram_total);
+    (void)strata_omni::omni_gpu_mem_info(vram_free_before, vram_total);
 
     strata_omni::T2wConformer cu_conf;
-    CHECK(cu_conf.load_cuda(enc_path, extra_path, cache_path, err),
-          ("T2wConformer CUDA load failed: " + err).c_str());
-    CHECK(cu_conf.using_cuda() && cu_conf.gpu_alloc_bytes() > 0u,
-          "T2wConformer CUDA state invalid");
-    (void)strata_omni::omni_cuda_mem_info(vram_free_after, vram_total);
+    CHECK(cu_conf.load_gpu(enc_path, extra_path, cache_path, err),
+          ("T2wConformer GPU load failed: " + err).c_str());
+    CHECK(cu_conf.using_gpu() && cu_conf.gpu_alloc_bytes() > 0u,
+          "T2wConformer GPU state invalid");
+    (void)strata_omni::omni_gpu_mem_info(vram_free_after, vram_total);
     const long long vram_delta =
         static_cast<long long>(vram_free_before) - static_cast<long long>(vram_free_after);
 
-    // Warmup + reset so steady-state CUDA timing excludes first-call cuBLAS JIT/paging.
+    // Warmup + reset so steady-state GPU timing excludes first-call cuBLAS JIT/paging.
     std::vector<float> warm_mu;
     int warm_frames = 0;
     CHECK(cu_conf.encode_chunk(kOfficialT2wTokens, 28, /*is_final=*/false, warm_mu, warm_frames, err),
-          ("T2wConformer CUDA warmup failed: " + err).c_str());
+          ("T2wConformer GPU warmup failed: " + err).c_str());
     cu_conf.reset_to_prompt();
 
     struct ChunkSpec {
@@ -1874,20 +1874,20 @@ bool test_real_t2w_conformer_parity(const std::string& t2w_dir) {
 
         const auto tg0 = Clock::now();
         CHECK(cu_conf.encode_chunk(kOfficialT2wTokens + cs.off, cs.n, cs.is_final, cu_mu, cu_f, err),
-              ("T2wConformer CUDA chunk failed: " + err).c_str());
+              ("T2wConformer GPU chunk failed: " + err).c_str());
         const double cu_ms = elapsed_ms(tg0);
 
         sum_cpu_ms += cpu_ms;
         sum_cu_ms += cu_ms;
 
         CHECK(cu_f == cpu_f && cu_mu.size() == cpu_mu.size(),
-              "T2wConformer CPU vs CUDA output shape mismatch");
+              "T2wConformer CPU vs GPU output shape mismatch");
         CHECK(cu_conf.current_mel_cache_frames() == cpu_conf.current_mel_cache_frames(),
-              "T2wConformer CPU vs CUDA mel cache length mismatch");
+              "T2wConformer CPU vs GPU mel cache length mismatch");
         if (pre_mel + cpu_f > prompt_mel + 100 && cpu_conf.current_mel_cache_frames() == prompt_mel + 100) {
             saw_trim = true;
         }
-        for (float v : cu_mu) CHECK(std::isfinite(v), "T2wConformer CUDA output contains NaN/Inf");
+        for (float v : cu_mu) CHECK(std::isfinite(v), "T2wConformer GPU output contains NaN/Inf");
 
         double min_cos = 1.0, sum_cos = 0.0;
         for (int t = 0; t < cpu_f; ++t) {
@@ -1899,12 +1899,12 @@ bool test_real_t2w_conformer_parity(const std::string& t2w_dir) {
         }
         const double mean_cos = sum_cos / static_cast<double>(cpu_f);
         const float mad = max_abs_diff(cpu_mu.data(), cu_mu.data(), cpu_mu.size());
-        std::printf("[INFO] real_t2w_conformer cuda chunk%d (n=%d final=%d T=%d mel_cache=%d->%d): "
-                    "cpu=%.2f ms cuda=%.2f ms min_cos=%.6f mean_cos=%.6f max_abs=%.6f\n",
+        std::printf("[INFO] real_t2w_conformer gpu chunk%d (n=%d final=%d T=%d mel_cache=%d->%d): "
+                    "cpu=%.2f ms gpu=%.2f ms min_cos=%.6f mean_cos=%.6f max_abs=%.6f\n",
                     ci, cs.n, cs.is_final ? 1 : 0, cpu_f, pre_mel, cu_conf.current_mel_cache_frames(),
                     cpu_ms, cu_ms, min_cos, mean_cos, mad);
         std::fflush(stdout);
-        CHECK(min_cos >= 0.9999, "T2wConformer CPU vs CUDA min_cos < 0.9999");
+        CHECK(min_cos >= 0.9999, "T2wConformer CPU vs GPU min_cos < 0.9999");
         if (ci == 0) cu_chunk0 = cu_mu;
     }
     CHECK(saw_trim, "T2wConformer parity test did not trigger maybe_trim_o5_cache()");
@@ -1927,12 +1927,12 @@ bool test_real_t2w_conformer_parity(const std::string& t2w_dir) {
         const double cpu_ms = elapsed_ms(tc0);
         const auto tg0 = Clock::now();
         CHECK(cu_conf.encode_chunk(big_toks.data(), 80, /*is_final=*/false, gm, gf, err),
-              ("T2wConformer CUDA large chunk failed: " + err).c_str());
+              ("T2wConformer GPU large chunk failed: " + err).c_str());
         const double cu_ms = elapsed_ms(tg0);
         CHECK(pre_mel + cf > prompt_mel + 228,
               "large chunk did not exceed initial mel_cap (prompt_mel + 228)");
         CHECK(cu_conf.gpu_alloc_bytes() > pre_grow_alloc,
-              "large chunk did not grow CUDA KV/PE/scratch buffers");
+              "large chunk did not grow GPU KV/PE/scratch buffers");
         CHECK(cf == 154 && gf == cf && gm.size() == cm.size(),
               "T2wConformer large chunk shape mismatch");
         CHECK(cu_conf.current_mel_cache_frames() == cpu_conf.current_mel_cache_frames(),
@@ -1946,8 +1946,8 @@ bool test_real_t2w_conformer_parity(const std::string& t2w_dir) {
             sum_c += c;
         }
         const float mad = max_abs_diff(cm.data(), gm.data(), cm.size());
-        std::printf("[INFO] real_t2w_conformer cuda large_n80 (mel_cache=%d+%d->%d): "
-                    "cpu=%.2f ms cuda=%.2f ms min_cos=%.6f mean_cos=%.6f max_abs=%.6f "
+        std::printf("[INFO] real_t2w_conformer gpu large_n80 (mel_cache=%d+%d->%d): "
+                    "cpu=%.2f ms gpu=%.2f ms min_cos=%.6f mean_cos=%.6f max_abs=%.6f "
                     "alloc=%zu->%zu B\n",
                     pre_mel, cf, cu_conf.current_mel_cache_frames(),
                     cpu_ms, cu_ms, min_c, sum_c / static_cast<double>(cf), mad,
@@ -1961,10 +1961,10 @@ bool test_real_t2w_conformer_parity(const std::string& t2w_dir) {
     std::vector<float> cu_chunk0_rep;
     int rep_f = 0;
     CHECK(cu_conf.encode_chunk(kOfficialT2wTokens, 28, /*is_final=*/false, cu_chunk0_rep, rep_f, err),
-          ("T2wConformer CUDA post-reset chunk 0 failed: " + err).c_str());
-    CHECK(cu_chunk0_rep.size() == cu_chunk0.size(), "T2wConformer CUDA reset output size mismatch");
+          ("T2wConformer GPU post-reset chunk 0 failed: " + err).c_str());
+    CHECK(cu_chunk0_rep.size() == cu_chunk0.size(), "T2wConformer GPU reset output size mismatch");
     const float reset_diff = max_abs_diff(cu_chunk0.data(), cu_chunk0_rep.data(), cu_chunk0.size());
-    CHECK(reset_diff < 1e-5f, "T2wConformer CUDA reset reproducibility failed");
+    CHECK(reset_diff < 1e-5f, "T2wConformer GPU reset reproducibility failed");
 
     // Edge case: minimum non-final chunk (n=4, is_final=false -> T=2)
     {
@@ -2011,15 +2011,15 @@ bool test_real_t2w_conformer_parity(const std::string& t2w_dir) {
     }
 
     const double speedup = (sum_cu_ms > 0.0) ? (sum_cpu_ms / sum_cu_ms) : 0.0;
-    std::printf("[INFO] real_t2w_conformer cuda summary: total_cpu=%.2f ms total_cuda=%.2f ms "
+    std::printf("[INFO] real_t2w_conformer gpu summary: total_cpu=%.2f ms total_cuda=%.2f ms "
                 "speedup=%.2fx reset_diff=%.7f alloc=%zu B vram_delta=%lld B\n",
                 sum_cpu_ms, sum_cu_ms, speedup, reset_diff, cu_conf.gpu_alloc_bytes(), vram_delta);
 
     cu_conf.unload();
-    CHECK(!cu_conf.is_loaded() && !cu_conf.using_cuda() && cu_conf.gpu_alloc_bytes() == 0u,
-          "T2wConformer CUDA unload did not clear state");
+    CHECK(!cu_conf.is_loaded() && !cu_conf.using_gpu() && cu_conf.gpu_alloc_bytes() == 0u,
+          "T2wConformer GPU unload did not clear state");
 
-    std::printf("[PASS] test_real_t2w_conformer_parity (cuda, trim+final+small+reset+unload)\n");
+    std::printf("[PASS] test_real_t2w_conformer_parity (gpu, trim+final+small+reset+unload)\n");
     std::fflush(stdout);
     return true;
 }
@@ -2065,13 +2065,13 @@ bool test_real_t2w_dit_parity(const std::string& t2w_dir) {
     CHECK(cpu_mel_ct.size() == static_cast<size_t>(T) * 80u, "T2wDit CPU output size mismatch");
     for (float v : cpu_mel_ct) CHECK(std::isfinite(v), "T2wDit CPU output contains NaN/Inf");
 
-    if (!strata_omni::T2wDit::metal_available() && !strata_omni::T2wDit::cuda_available()) {
+    if (!strata_omni::T2wDit::metal_available() && !strata_omni::T2wDit::gpu_available()) {
         std::printf("[PASS] test_real_t2w_dit_parity (CPU only: T=%d, %.2f ms)\n", T, cpu_ms);
         return true;
     }
 
-    if (strata_omni::T2wDit::cuda_available() && !strata_omni::T2wDit::metal_available()) {
-        // Prepare chunk 2 inputs from Conformer so we verify multi-chunk CUDA Graph & cache update.
+    if (strata_omni::T2wDit::gpu_available() && !strata_omni::T2wDit::metal_available()) {
+        // Prepare chunk 2 inputs from Conformer so we verify multi-chunk GPU Graph & cache update.
         std::vector<float> mu_tc2;
         int T2 = 0;
         CHECK(conf.encode_chunk(kOfficialT2wTokens + 25, 28, /*is_final=*/false, mu_tc2, T2, err),
@@ -2083,61 +2083,61 @@ bool test_real_t2w_dit_parity(const std::string& t2w_dir) {
         for (float& v : noise2) v = nd2(nrng2);
 
         size_t vram_free_before = 0, vram_total = 0, vram_free_after = 0;
-        (void)strata_omni::omni_cuda_mem_info(vram_free_before, vram_total);
+        (void)strata_omni::omni_gpu_mem_info(vram_free_before, vram_total);
 
         strata_omni::T2wDit cu_dit;
-        CHECK(cu_dit.load_cuda(dit_path, err), ("T2wDit CUDA load failed: " + err).c_str());
-        CHECK(cu_dit.using_cuda(), "T2wDit CUDA load must report using_cuda");
+        CHECK(cu_dit.load_gpu(dit_path, err), ("T2wDit GPU load failed: " + err).c_str());
+        CHECK(cu_dit.using_gpu(), "T2wDit GPU load must report using_gpu");
         CHECK(cu_dit.init_prompt_cache(pinfo.est_cnn_cache.data(), pinfo.est_cnn_cache.size(),
                                        pinfo.est_att_cache.data(), pinfo.est_att_cache.size(),
                                        pinfo.prompt_frames, pinfo.n_timesteps, err),
-              ("T2wDit CUDA init_prompt_cache failed: " + err).c_str());
-        (void)strata_omni::omni_cuda_mem_info(vram_free_after, vram_total);
+              ("T2wDit GPU init_prompt_cache failed: " + err).c_str());
+        (void)strata_omni::omni_gpu_mem_info(vram_free_after, vram_total);
         const long long vram_delta =
             static_cast<long long>(vram_free_before) - static_cast<long long>(vram_free_after);
 
         // Warmup eager chunk 1 & reset for steady-state eager timing.
-        cu_dit.set_cuda_graph_enabled(false);
+        cu_dit.set_gpu_graph_enabled(false);
         std::vector<float> cu_warm, cu_eager_1, cu_eager_2, cu_graph_1, cu_graph_2, cu_graph_1_rep;
         CHECK(cu_dit.run_chunk(mu_tc.data(), T, pinfo.spk_proj.data(), 1.0f,
                                cu_warm, err, noise.data()),
-              ("T2wDit CUDA eager warmup failed: " + err).c_str());
+              ("T2wDit GPU eager warmup failed: " + err).c_str());
         cu_dit.reset_to_prompt(42u);
 
         const auto t_e0 = Clock::now();
         CHECK(cu_dit.run_chunk(mu_tc.data(), T, pinfo.spk_proj.data(), 1.0f,
                                cu_eager_1, err, noise.data()),
-              ("T2wDit CUDA eager chunk 1 failed: " + err).c_str());
+              ("T2wDit GPU eager chunk 1 failed: " + err).c_str());
         const double eager_ms = elapsed_ms(t_e0);
         const int t_cache_1 = pinfo.prompt_frames;
         const int t_cache_2 = cu_dit.current_cache_frames();
         CHECK(cu_dit.run_chunk(mu_tc2.data(), T2, pinfo.spk_proj.data(), 1.0f,
                                cu_eager_2, err, noise2.data()),
-              ("T2wDit CUDA eager chunk 2 failed: " + err).c_str());
+              ("T2wDit GPU eager chunk 2 failed: " + err).c_str());
 
-        // Capture + run CUDA Graph for chunk 1 and chunk 2.
+        // Capture + run GPU Graph for chunk 1 and chunk 2.
         cu_dit.reset_to_prompt(42u);
-        cu_dit.set_cuda_graph_enabled(true);
+        cu_dit.set_gpu_graph_enabled(true);
         const auto t_cap0 = Clock::now();
         CHECK(cu_dit.run_chunk(mu_tc.data(), T, pinfo.spk_proj.data(), 1.0f,
                                cu_graph_1, err, noise.data()),
-              ("T2wDit CUDA graph chunk 1 (capture+run) failed: " + err).c_str());
+              ("T2wDit GPU graph chunk 1 (capture+run) failed: " + err).c_str());
         const double capture_ms = elapsed_ms(t_cap0);
         CHECK(cu_dit.run_chunk(mu_tc2.data(), T2, pinfo.spk_proj.data(), 1.0f,
                                cu_graph_2, err, noise2.data()),
-              ("T2wDit CUDA graph chunk 2 (capture+run) failed: " + err).c_str());
+              ("T2wDit GPU graph chunk 2 (capture+run) failed: " + err).c_str());
 
-        // Steady-state CUDA Graph replay timing + reset reproducibility.
+        // Steady-state GPU Graph replay timing + reset reproducibility.
         cu_dit.reset_to_prompt(42u);
         const auto t_g0 = Clock::now();
         CHECK(cu_dit.run_chunk(mu_tc.data(), T, pinfo.spk_proj.data(), 1.0f,
                                cu_graph_1_rep, err, noise.data()),
-              ("T2wDit CUDA graph replay chunk 1 failed: " + err).c_str());
+              ("T2wDit GPU graph replay chunk 1 failed: " + err).c_str());
         const double graph_ms = elapsed_ms(t_g0);
 
-        CHECK(cu_graph_1.size() == cpu_mel_ct.size(), "T2wDit CUDA output size mismatch");
-        for (float v : cu_graph_1) CHECK(std::isfinite(v), "T2wDit CUDA output contains NaN/Inf");
-        for (float v : cu_graph_2) CHECK(std::isfinite(v), "T2wDit CUDA chunk 2 output contains NaN/Inf");
+        CHECK(cu_graph_1.size() == cpu_mel_ct.size(), "T2wDit GPU output size mismatch");
+        for (float v : cu_graph_1) CHECK(std::isfinite(v), "T2wDit GPU output contains NaN/Inf");
+        for (float v : cu_graph_2) CHECK(std::isfinite(v), "T2wDit GPU chunk 2 output contains NaN/Inf");
 
         auto per_frame_cos = [](const std::vector<float>& a, const std::vector<float>& b,
                                 int n_frames, double& min_c, double& mean_c) {
@@ -2166,7 +2166,7 @@ bool test_real_t2w_dit_parity(const std::string& t2w_dir) {
         const float eg_mad2 = max_abs_diff(cu_eager_2.data(), cu_graph_2.data(), cu_eager_2.size());
         const float rep_diff = max_abs_diff(cu_graph_1.data(), cu_graph_1_rep.data(), cu_graph_1.size());
 
-        std::printf("[INFO] real_t2w_dit cuda: T=%d T_cache1=%d T_cache2=%d cpu=%.2f ms eager=%.2f ms graph_capture=%.2f ms graph=%.2f ms "
+        std::printf("[INFO] real_t2w_dit gpu: T=%d T_cache1=%d T_cache2=%d cpu=%.2f ms eager=%.2f ms graph_capture=%.2f ms graph=%.2f ms "
                     "min_cos=%.6f mean_cos=%.6f max_abs=%.5f eg1_min_cos=%.9f eg1_max_abs=%.6f "
                     "eg2_min_cos=%.9f eg2_max_abs=%.6f reset_diff=%.6f alloc=%zu B vram_delta=%lld B\n",
                     T, t_cache_1, t_cache_2, cpu_ms, eager_ms, capture_ms, graph_ms,
@@ -2174,17 +2174,17 @@ bool test_real_t2w_dit_parity(const std::string& t2w_dir) {
                     cu_dit.gpu_alloc_bytes(), vram_delta);
         std::fflush(stdout);
 
-        CHECK(min_cos >= 0.999, "T2wDit CPU vs CUDA min_cos < 0.999");
-        CHECK(mean_cos >= 0.9995, "T2wDit CPU vs CUDA mean_cos < 0.9995");
-        CHECK(eg_min1 >= 0.999999, "T2wDit CUDA eager vs graph chunk 1 min_cos < 0.999999");
-        CHECK(eg_min2 >= 0.999999, "T2wDit CUDA eager vs graph chunk 2 min_cos < 0.999999");
-        CHECK(rep_diff < 1e-5f, "T2wDit CUDA reset_to_prompt reproducibility failed");
+        CHECK(min_cos >= 0.999, "T2wDit CPU vs GPU min_cos < 0.999");
+        CHECK(mean_cos >= 0.9995, "T2wDit CPU vs GPU mean_cos < 0.9995");
+        CHECK(eg_min1 >= 0.999999, "T2wDit GPU eager vs graph chunk 1 min_cos < 0.999999");
+        CHECK(eg_min2 >= 0.999999, "T2wDit GPU eager vs graph chunk 2 min_cos < 0.999999");
+        CHECK(rep_diff < 1e-5f, "T2wDit GPU reset_to_prompt reproducibility failed");
 
-        // Post-release init_prompt_cache regression checks on CUDA:
+        // Post-release init_prompt_cache regression checks on GPU:
         CHECK(cu_dit.init_prompt_cache(pinfo.est_cnn_cache.data(), pinfo.est_cnn_cache.size(),
                                        pinfo.est_att_cache.data(), pinfo.est_att_cache.size(),
                                        pinfo.prompt_frames, pinfo.n_timesteps, err),
-              ("T2wDit CUDA same-n_timesteps re-init failed: " + err).c_str());
+              ("T2wDit GPU same-n_timesteps re-init failed: " + err).c_str());
 
         const int alt_ts = pinfo.n_timesteps + 1;
         const size_t alt_slots = static_cast<size_t>(alt_ts) * 16u;
@@ -2194,19 +2194,19 @@ bool test_real_t2w_dit_parity(const std::string& t2w_dir) {
         CHECK(!cu_dit.init_prompt_cache(alt_cnn.data(), alt_cnn.size(),
                                         alt_att.data(), alt_att.size(),
                                         1, alt_ts, alt_err),
-              "T2wDit CUDA init_prompt_cache with different n_timesteps must fail after adaLN release");
-        CHECK(!alt_err.empty(), "T2wDit CUDA rejected re-init must populate err");
+              "T2wDit GPU init_prompt_cache with different n_timesteps must fail after adaLN release");
+        CHECK(!alt_err.empty(), "T2wDit GPU rejected re-init must populate err");
 
         cu_dit.reset_to_prompt(42u);
         std::vector<float> cu_mel_reinit;
         CHECK(cu_dit.run_chunk(mu_tc.data(), T, pinfo.spk_proj.data(), 1.0f,
                                cu_mel_reinit, err, noise.data()),
-              ("T2wDit CUDA run_chunk after rejected re-init failed: " + err).c_str());
-        CHECK(cu_mel_reinit.size() == cu_graph_1.size(), "T2wDit CUDA post-reinit output size mismatch");
+              ("T2wDit GPU run_chunk after rejected re-init failed: " + err).c_str());
+        CHECK(cu_mel_reinit.size() == cu_graph_1.size(), "T2wDit GPU post-reinit output size mismatch");
         CHECK(max_abs_diff(cu_graph_1.data(), cu_mel_reinit.data(), cu_graph_1.size()) < 1e-4f,
-              "T2wDit CUDA post-reinit output drifted");
+              "T2wDit GPU post-reinit output drifted");
 
-        std::printf("[PASS] test_real_t2w_dit_parity (cuda)\n");
+        std::printf("[PASS] test_real_t2w_dit_parity (gpu)\n");
         std::fflush(stdout);
         return true;
     }
@@ -2295,7 +2295,7 @@ struct T2wMelChunk {
 
 bool generate_official_mel_chunks(const std::string& t2w_dir,
                                   bool use_metal,
-                                  bool use_cuda,
+                                  bool use_gpu,
                                   std::vector<T2wMelChunk>& chunks,
                                   size_t& total_mel_frames,
                                   std::string& err) {
@@ -2313,7 +2313,7 @@ bool generate_official_mel_chunks(const std::string& t2w_dir,
     const auto& pinfo = conf.prompt_info();
     strata_omni::T2wDit dit;
     const std::string dit_path = (dir / "flow_matching.gguf").string();
-    const bool dit_ok = use_cuda ? dit.load_cuda(dit_path, err)
+    const bool dit_ok = use_gpu ? dit.load_gpu(dit_path, err)
                                  : dit.load(dit_path, use_metal, err);
     if (!dit_ok ||
         !dit.init_prompt_cache(pinfo.est_cnn_cache.data(), pinfo.est_cnn_cache.size(),
@@ -2371,7 +2371,7 @@ bool test_real_t2w_hift_metal_parity(const std::string& t2w_dir) {
     std::vector<T2wMelChunk> chunks;
     size_t total_mel_frames = 0;
     CHECK(generate_official_mel_chunks(t2w_dir, strata_omni::T2wDit::metal_available(),
-                                       /*use_cuda=*/false, chunks, total_mel_frames, err),
+                                       /*use_gpu=*/false, chunks, total_mel_frames, err),
           ("mel generation failed: " + err).c_str());
     CHECK(total_mel_frames > 0u, "expected non-empty mel frames for HiFT parity test");
 
@@ -2461,15 +2461,15 @@ bool test_real_t2w_hift_metal_parity(const std::string& t2w_dir) {
 }
 
 bool test_real_t2w_hift_parity(const std::string& t2w_dir) {
-    if (!strata_omni::T2wHift::cuda_available()) return true;
+    if (!strata_omni::T2wHift::gpu_available()) return true;
     const std::filesystem::path dir(t2w_dir);
     std::string err;
     std::vector<T2wMelChunk> chunks;
     size_t total_mel_frames = 0;
-    CHECK(generate_official_mel_chunks(t2w_dir, /*use_metal=*/false, /*use_cuda=*/true,
+    CHECK(generate_official_mel_chunks(t2w_dir, /*use_metal=*/false, /*use_gpu=*/true,
                                        chunks, total_mel_frames, err),
-          ("mel generation (CUDA) failed: " + err).c_str());
-    CHECK(total_mel_frames > 0u, "expected non-empty mel frames for HiFT CUDA parity test");
+          ("mel generation (GPU) failed: " + err).c_str());
+    CHECK(total_mel_frames > 0u, "expected non-empty mel frames for HiFT GPU parity test");
 
     auto stream_all = [&](strata_omni::T2wHift& voc, std::vector<float>& pcm_all, double& ms_out) -> bool {
         pcm_all.clear();
@@ -2511,45 +2511,45 @@ bool test_real_t2w_hift_parity(const std::string& t2w_dir) {
           "T2wHift CPU PCM sample count mismatch");
 
     size_t vram_free_before = 0, vram_total = 0, vram_free_after = 0;
-    (void)strata_omni::omni_cuda_mem_info(vram_free_before, vram_total);
+    (void)strata_omni::omni_gpu_mem_info(vram_free_before, vram_total);
     strata_omni::T2wHift cu_hift;
-    CHECK(cu_hift.load_cuda(hift_path, err), ("T2wHift CUDA load failed: " + err).c_str());
-    CHECK(cu_hift.using_cuda() && cu_hift.gpu_alloc_bytes() > 0u, "T2wHift CUDA state invalid");
+    CHECK(cu_hift.load_gpu(hift_path, err), ("T2wHift GPU load failed: " + err).c_str());
+    CHECK(cu_hift.using_gpu() && cu_hift.gpu_alloc_bytes() > 0u, "T2wHift GPU state invalid");
 
     std::vector<float> cu_warm, cu_pcm, cu_pcm2;
     double warm_ms = 0.0, cu_ms = 0.0, cu_ms2 = 0.0;
     cu_hift.reset(42u);
-    CHECK(stream_all(cu_hift, cu_warm, warm_ms), ("T2wHift CUDA warmup failed: " + err).c_str());
-    (void)strata_omni::omni_cuda_mem_info(vram_free_after, vram_total);
+    CHECK(stream_all(cu_hift, cu_warm, warm_ms), ("T2wHift GPU warmup failed: " + err).c_str());
+    (void)strata_omni::omni_gpu_mem_info(vram_free_after, vram_total);
     const long long vram_delta =
         static_cast<long long>(vram_free_before) - static_cast<long long>(vram_free_after);
 
     cu_hift.reset(42u);
-    CHECK(stream_all(cu_hift, cu_pcm, cu_ms), ("T2wHift CUDA run 1 failed: " + err).c_str());
+    CHECK(stream_all(cu_hift, cu_pcm, cu_ms), ("T2wHift GPU run 1 failed: " + err).c_str());
     cu_hift.reset(42u);
-    CHECK(stream_all(cu_hift, cu_pcm2, cu_ms2), ("T2wHift CUDA run 2 failed: " + err).c_str());
+    CHECK(stream_all(cu_hift, cu_pcm2, cu_ms2), ("T2wHift GPU run 2 failed: " + err).c_str());
 
     bool cu_fin = false, cu_fin2 = false;
     const float rms_cu = compute_rms(cu_pcm, cu_fin);
     (void)compute_rms(cu_pcm2, cu_fin2);
-    CHECK(cu_fin && cu_fin2, "T2wHift CUDA PCM contains NaN/Inf");
-    CHECK(cu_pcm.size() == cpu_pcm.size(), "T2wHift CUDA vs CPU sample count mismatch");
-    CHECK(cu_pcm2.size() == cu_pcm.size(), "T2wHift CUDA reset sample count mismatch");
+    CHECK(cu_fin && cu_fin2, "T2wHift GPU PCM contains NaN/Inf");
+    CHECK(cu_pcm.size() == cpu_pcm.size(), "T2wHift GPU vs CPU sample count mismatch");
+    CHECK(cu_pcm2.size() == cu_pcm.size(), "T2wHift GPU reset sample count mismatch");
 
     const double cos = cosine_sim(cpu_pcm.data(), cu_pcm.data(), cpu_pcm.size());
     const float mad = max_abs_diff(cpu_pcm.data(), cu_pcm.data(), cpu_pcm.size());
     const float det_diff = max_abs_diff(cu_pcm.data(), cu_pcm2.data(), cu_pcm.size());
     const double speedup = (cu_ms > 0.0) ? (cpu_ms / cu_ms) : 0.0;
-    std::printf("[INFO] real_t2w_hift cuda: samples=%zu cpu=%.2f ms cuda=%.2f ms speedup=%.2fx "
+    std::printf("[INFO] real_t2w_hift gpu: samples=%zu cpu=%.2f ms gpu=%.2f ms speedup=%.2fx "
                 "min_cos=%.6f rms_cpu=%.5f rms_cuda=%.5f max_abs=%.5f reset_diff=%.6f "
                 "alloc=%zu B vram_delta=%lld B\n",
                 cpu_pcm.size(), cpu_ms, cu_ms, speedup, cos, rms_cpu, rms_cu, mad, det_diff,
                 cu_hift.gpu_alloc_bytes(), vram_delta);
     std::fflush(stdout);
 
-    CHECK(cos >= 0.9999, "T2wHift CPU vs CUDA min_cos < 0.9999");
-    CHECK(det_diff < 1e-4f, "T2wHift CUDA reset max_diff >= 1e-4");
-    std::printf("[PASS] test_real_t2w_hift_parity (cuda)\n");
+    CHECK(cos >= 0.9999, "T2wHift CPU vs GPU min_cos < 0.9999");
+    CHECK(det_diff < 1e-4f, "T2wHift GPU reset max_diff >= 1e-4");
+    std::printf("[PASS] test_real_t2w_hift_parity (gpu)\n");
     std::fflush(stdout);
     return true;
 }
@@ -2558,8 +2558,8 @@ bool test_real_t2w_end_to_end(const std::string& t2w_dir, const std::string& out
     strata_omni::Token2Wav t2w;
     std::string err;
     const bool use_metal = strata_omni::T2wDit::metal_available();
-    const bool use_cuda = !use_metal && strata_omni::T2wDit::cuda_available();
-    const bool loaded_ok = use_cuda ? t2w.load_cuda(t2w_dir, err)
+    const bool use_gpu = !use_metal && strata_omni::T2wDit::gpu_available();
+    const bool loaded_ok = use_gpu ? t2w.load_gpu(t2w_dir, err)
                                     : t2w.load(t2w_dir, use_metal, err);
     CHECK(loaded_ok, ("Token2Wav load failed: " + err).c_str());
 
@@ -2619,7 +2619,7 @@ bool test_real_t2w_end_to_end(const std::string& t2w_dir, const std::string& out
     compute_rms_peak(pcm1, rms1, peak1, fin1);
     const double audio_s = static_cast<double>(pcm1.size()) / static_cast<double>(t2w.sample_rate());
     const double rtf = (audio_s > 0.0) ? ((ms1 / 1000.0) / audio_s) : 0.0;
-    const char* t2w_bname = t2w.using_metal() ? "metal" : (t2w.using_cuda() ? "cuda" : "cpu");
+    const char* t2w_bname = t2w.using_metal() ? "metal" : (t2w.using_gpu() ? strata_omni::omni_gpu_backend_name() : "cpu");
     std::printf("[INFO] real_t2w_e2e (%s): samples=%zu audio_s=%.3f conf=%.2f ms dit=%.2f ms hift=%.2f ms total=%.2f ms RTF=%.4f rms=%.5f peak=%.5f alloc=%zu B\n",
                 t2w_bname,
                 pcm1.size(), audio_s, st1.conformer_ms, st1.dit_ms, st1.hift_ms, ms1, rtf, rms1, peak1,
@@ -2684,9 +2684,9 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::printf("[INFO] backend_avail: metal=%d cuda=%d\n",
+    std::printf("[INFO] backend_avail: metal=%d gpu=%d\n",
                 strata_omni::AudioWhisper::metal_available() ? 1 : 0,
-                strata_omni::AudioWhisper::cuda_available() ? 1 : 0);
+                strata_omni::AudioWhisper::gpu_available() ? 1 : 0);
     std::fflush(stdout);
 
     test_mel_stft();
@@ -2696,7 +2696,7 @@ int main(int argc, char** argv) {
     test_tts_sampler_and_synthetic_parity();
     test_tts_text_eos_synthetic();
     test_malformed_gguf_rejection();
-    test_whisper_cuda_kbias_gguf();
+    test_whisper_gpu_kbias_gguf();
     test_t2w_malformed_rejection();
     test_t2w_dit_synthetic_metal_parity();
 
@@ -2709,7 +2709,7 @@ int main(int argc, char** argv) {
     if (!t2w_dir.empty()) {
         test_real_t2w_conformer_parity(t2w_dir);
         test_real_t2w_dit_parity(t2w_dir);
-        if (strata_omni::T2wHift::metal_available() || !strata_omni::T2wHift::cuda_available()) {
+        if (strata_omni::T2wHift::metal_available() || !strata_omni::T2wHift::gpu_available()) {
             test_real_t2w_hift_metal_parity(t2w_dir);
         }
         test_real_t2w_hift_parity(t2w_dir);

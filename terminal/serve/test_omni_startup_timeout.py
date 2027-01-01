@@ -104,6 +104,44 @@ class TestOmniStartupTimeout(unittest.TestCase):
         self.assertEqual(OmniSidecarClient(timeout_s=90.0)._startup_timeout_s, 90.0)
         self.assertEqual(OmniSidecarClient(timeout_s=10.0, startup_timeout_s=0.25)._startup_timeout_s, 0.25)
 
+    def test_omni_child_env_overrides_reach_process(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_audio = td_path / "audio.gguf"
+            fake_audio.write_bytes(b"\x00" * 16)
+            seen = td_path / "env.json"
+            fake_exe = _write_fake_omni_exe(
+                td_path,
+                "import json, os, sys\n"
+                "print('READY audio=1 tts=0 t2w=0 backend=hip pcm16=1', flush=True)\n"
+                "for raw in sys.stdin:\n"
+                "    cmd = raw.strip().split(' ', 1)[0]\n"
+                "    if cmd == 'AUDIO_ENCODE':\n"
+                f"        with open({str(seen)!r}, 'w', encoding='utf-8') as f:\n"
+                "            json.dump({k: os.environ.get(k) for k in ('LD_LIBRARY_PATH', 'HIP_VISIBLE_DEVICES', 'OMNI_TEST_FLAG')}, f)\n"
+                "        print('AUDIO_OK tokens=1 kv_len=1 ms=1', flush=True)\n"
+                "    elif cmd == 'AUDIO_RESET':\n"
+                "        print('AUDIO_RESET_OK', flush=True)\n"
+                "    elif cmd == 'QUIT':\n"
+                "        print('BYE', flush=True)\n"
+                "        break\n",
+                "strata-omni-env",
+            )
+            overrides = {
+                "LD_LIBRARY_PATH": "/rocm/lib",
+                "HIP_VISIBLE_DEVICES": "0",
+                "OMNI_TEST_FLAG": "on",
+            }
+            omni = OmniSidecarClient(fake_exe, fake_audio, None, timeout_s=5.0, env=overrides)
+            try:
+                omni.audio_encode(b"\x00" * 6400, reset=True)
+                import json
+                got = json.loads(seen.read_text(encoding="utf-8"))
+                for key, value in overrides.items():
+                    self.assertEqual(got[key], value, key)
+            finally:
+                omni.close()
+
     def test_omni_startup_timeout_separation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)

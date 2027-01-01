@@ -47,13 +47,13 @@ public:
     // from `t2w_dir`, and initializes streaming prompt caches.
     bool load(const std::string& t2w_dir, bool use_metal, std::string& err);
 
-    // Loads Token2Wav with Conformer + DiT + HiFT on NVIDIA CUDA/cuBLAS.
-    bool load_cuda(const std::string& t2w_dir, std::string& err);
+    // Loads Token2Wav with Conformer + DiT + HiFT on the GPU (CUDA/cuBLAS or HIP/hipBLAS).
+    bool load_gpu(const std::string& t2w_dir, std::string& err);
 
     bool is_loaded() const { return loaded_; }
     bool using_metal() const { return loaded_ && dit_.using_metal(); }
-    bool using_cuda() const {
-        return loaded_ && (conformer_.using_cuda() || dit_.using_cuda() || hift_.using_cuda());
+    bool using_gpu() const {
+        return loaded_ && (conformer_.using_gpu() || dit_.using_gpu() || hift_.using_gpu());
     }
     size_t gpu_alloc_bytes() const {
         return loaded_ ? (conformer_.gpu_alloc_bytes() + dit_.gpu_alloc_bytes() + hift_.gpu_alloc_bytes()) : 0u;

@@ -7,9 +7,9 @@
 #include "gguf_lite.h"
 #include "vit_f16.h"
 
-#if defined(STRATA_OMNI_CUDA)
+#if defined(STRATA_OMNI_GPU)
 #include "audio_whisper.hpp"
-#include "tts_llama_cuda.hpp"
+#include "tts_llama_gpu.hpp"
 #endif
 
 #if defined(__APPLE__)
@@ -489,9 +489,9 @@ struct TtsCpuLayer {
     std::vector<float> k_cache, v_cache;
 };
 
-enum class TtsBackend { Cpu, Metal, Cuda };
+enum class TtsBackend { Cpu, Metal, Gpu };
 
-#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_CUDA)
+#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_GPU)
 struct TtsPackedMat {
     size_t offset = 0;
     int rows = 0;
@@ -617,10 +617,10 @@ void pack_tts_synthetic_arenas(const TtsLlamaConfig& cfg,
 }
 #endif
 
-#if defined(STRATA_OMNI_CUDA)
-TtsLlamaCudaLayout to_cuda_layout(const TtsPackedLayout& src) {
-    auto cvt = [](const TtsPackedMat& m) { return TtsLlamaCudaMat{m.offset, m.rows, m.cols}; };
-    TtsLlamaCudaLayout dst;
+#if defined(STRATA_OMNI_GPU)
+TtsLlamaGpuLayout to_gpu_layout(const TtsPackedLayout& src) {
+    auto cvt = [](const TtsPackedMat& m) { return TtsLlamaGpuMat{m.offset, m.rows, m.cols}; };
+    TtsLlamaGpuLayout dst;
     dst.inv_freq_off = src.inv_freq_off;
     dst.output_norm_off = src.output_norm_off;
     dst.head_code_w = cvt(src.head_code_w);
@@ -780,7 +780,7 @@ struct TtsLlama::Impl {
     TtsLlamaConfig cfg;
     bool loaded = false;
     bool use_metal = false;
-    bool use_cuda = false;
+    bool use_gpu = false;
     bool synthetic = false;
     int n_past = 0;
     std::vector<int32_t> rep_history;
@@ -799,20 +799,20 @@ struct TtsLlama::Impl {
     // Precomputed pairwise RoPE inverse frequencies [head_dim / 2]
     std::vector<float> rope_inv_freq;
 
-    // CPU backend weights & KV cache (allocated only when !use_metal && !use_cuda)
+    // CPU backend weights & KV cache (allocated only when !use_metal && !use_gpu)
     std::vector<TtsCpuLayer> cpu_layers;
     std::vector<float> output_norm;
     std::vector<float> head_code_w;  // [audio_vocab, n_embd]
 
-#if defined(STRATA_OMNI_CUDA)
-    TtsLlamaCuda* cuda = nullptr;
+#if defined(STRATA_OMNI_GPU)
+    TtsLlamaGpu* gpu = nullptr;
 #endif
 
     ~Impl() {
-#if defined(STRATA_OMNI_CUDA)
-        if (cuda) {
-            tts_llama_cuda_destroy(cuda);
-            cuda = nullptr;
+#if defined(STRATA_OMNI_GPU)
+        if (gpu) {
+            tts_llama_gpu_destroy(gpu);
+            gpu = nullptr;
         }
 #endif
     }
@@ -1341,9 +1341,9 @@ bool TtsLlama::metal_available() {
 #endif
 }
 
-bool TtsLlama::cuda_available() {
-#if defined(STRATA_OMNI_CUDA)
-    return tts_llama_cuda_is_available();
+bool TtsLlama::gpu_available() {
+#if defined(STRATA_OMNI_GPU)
+    return tts_llama_gpu_is_available();
 #else
     return false;
 #endif
@@ -1351,13 +1351,13 @@ bool TtsLlama::cuda_available() {
 
 bool TtsLlama::is_loaded() const { return impl_->loaded; }
 bool TtsLlama::using_metal() const { return impl_->use_metal; }
-bool TtsLlama::using_cuda() const { return impl_->use_cuda; }
+bool TtsLlama::using_gpu() const { return impl_->use_gpu; }
 size_t TtsLlama::gpu_alloc_bytes() const {
 #if defined(__APPLE__) && defined(__OBJC__)
     if (impl_->use_metal) return impl_->metal_alloc_bytes();
 #endif
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_->use_cuda && impl_->cuda) return tts_llama_cuda_alloc_bytes(impl_->cuda);
+#if defined(STRATA_OMNI_GPU)
+    if (impl_->use_gpu && impl_->gpu) return tts_llama_gpu_alloc_bytes(impl_->gpu);
 #endif
     return 0u;
 }
@@ -1378,11 +1378,11 @@ bool TtsLlama::load(const std::string& tts_gguf_path,
                                  use_metal ? TtsBackend::Metal : TtsBackend::Cpu, err);
 }
 
-bool TtsLlama::load_cuda(const std::string& tts_gguf_path,
+bool TtsLlama::load_gpu(const std::string& tts_gguf_path,
                          const std::string& projector_gguf_path,
                          std::string& err) {
     impl_.reset(new Impl());
-    return impl_->load_from_gguf(tts_gguf_path, projector_gguf_path, TtsBackend::Cuda, err);
+    return impl_->load_from_gguf(tts_gguf_path, projector_gguf_path, TtsBackend::Gpu, err);
 }
 
 bool TtsLlama::Impl::load_from_gguf(const std::string& tts_gguf_path,
@@ -1395,9 +1395,9 @@ bool TtsLlama::Impl::load_from_gguf(const std::string& tts_gguf_path,
         return false;
     }
 #endif
-#if !defined(STRATA_OMNI_CUDA)
-    if (backend == TtsBackend::Cuda) {
-        err = "TtsLlama: CUDA backend is not built (enable STRATA_OMNI_CUDA)";
+#if !defined(STRATA_OMNI_GPU)
+    if (backend == TtsBackend::Gpu) {
+        err = "TtsLlama: GPU backend is not built (enable STRATA_OMNI_CUDA or STRATA_OMNI_HIP)";
         return false;
     }
 #endif
@@ -1422,13 +1422,13 @@ bool TtsLlama::Impl::load_from_gguf(const std::string& tts_gguf_path,
     if (!read_u32_bounded(gg, {"llama.context_length", "tts.context_length"},
                           1u, 65536u, "context_length", cfg_local.n_ctx, has_ctx, err)) return false;
     if (has_ctx && cfg_local.n_ctx > 4096) cfg_local.n_ctx = 4096;
-#if defined(STRATA_OMNI_CUDA)
-    if (backend == TtsBackend::Cuda && cfg_local.n_ctx > 2048) {
+#if defined(STRATA_OMNI_GPU)
+    if (backend == TtsBackend::Gpu && cfg_local.n_ctx > 2048) {
         size_t free_b = 0;
         size_t total_b = 0;
-        if (omni_cuda_mem_info(free_b, total_b)) {
+        if (omni_gpu_mem_info(free_b, total_b)) {
             const bool low_free = (free_b > 0 && free_b < (3ULL << 30));
-            // Windows WDDM cudaMemGetInfo can over-report free VRAM held by other processes; also cap 8 GB cards.
+            // Windows WDDM GPU memory info can over-report free VRAM held by other processes; also cap 8 GB cards.
             const bool small_card = (total_b > 0 && total_b < (9ULL << 30));
             if (low_free || small_card) {
                 std::fprintf(stderr,
@@ -1606,8 +1606,8 @@ bool TtsLlama::Impl::load_from_gguf(const std::string& tts_gguf_path,
 
     const int kv_dim = cfg.n_kv_head * cfg.head_dim;
 
-#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_CUDA)
-    if (backend == TtsBackend::Metal || backend == TtsBackend::Cuda) {
+#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_GPU)
+    if (backend == TtsBackend::Metal || backend == TtsBackend::Gpu) {
         std::vector<uint8_t> f16_arena;
         std::vector<uint8_t> f32_arena;
         TtsPackedLayout layout;
@@ -1625,11 +1625,11 @@ bool TtsLlama::Impl::load_from_gguf(const std::string& tts_gguf_path,
             return true;
         }
 #endif
-#if defined(STRATA_OMNI_CUDA)
-        if (backend == TtsBackend::Cuda) {
-            cuda = tts_llama_cuda_create(cfg, f16_arena, f32_arena, to_cuda_layout(layout), err);
-            if (!cuda) return false;
-            use_cuda = true;
+#if defined(STRATA_OMNI_GPU)
+        if (backend == TtsBackend::Gpu) {
+            gpu = tts_llama_gpu_create(cfg, f16_arena, f32_arena, to_gpu_layout(layout), err);
+            if (!gpu) return false;
+            use_gpu = true;
             loaded = true;
             return true;
         }
@@ -1659,7 +1659,7 @@ bool TtsLlama::Impl::load_from_gguf(const std::string& tts_gguf_path,
     if (!read_mat_f32(gg, t_head, cfg.n_embd, cfg.audio_vocab, "head_code.0.weight", head_code_w, err)) return false;
 
     use_metal = false;
-    use_cuda = false;
+    use_gpu = false;
     loaded = true;
     return true;
 }
@@ -1669,9 +1669,9 @@ bool TtsLlama::load_synthetic(const TtsLlamaConfig& cfg_in, bool use_metal, uint
     return impl_->load_from_synthetic(cfg_in, use_metal ? TtsBackend::Metal : TtsBackend::Cpu, seed, err);
 }
 
-bool TtsLlama::load_synthetic_cuda(const TtsLlamaConfig& cfg_in, uint64_t seed, std::string& err) {
+bool TtsLlama::load_synthetic_gpu(const TtsLlamaConfig& cfg_in, uint64_t seed, std::string& err) {
     impl_.reset(new Impl());
-    return impl_->load_from_synthetic(cfg_in, TtsBackend::Cuda, seed, err);
+    return impl_->load_from_synthetic(cfg_in, TtsBackend::Gpu, seed, err);
 }
 
 bool TtsLlama::Impl::load_from_synthetic(const TtsLlamaConfig& cfg_in,
@@ -1684,9 +1684,9 @@ bool TtsLlama::Impl::load_from_synthetic(const TtsLlamaConfig& cfg_in,
         return false;
     }
 #endif
-#if !defined(STRATA_OMNI_CUDA)
-    if (backend == TtsBackend::Cuda) {
-        err = "TtsLlama: CUDA backend is not built (enable STRATA_OMNI_CUDA)";
+#if !defined(STRATA_OMNI_GPU)
+    if (backend == TtsBackend::Gpu) {
+        err = "TtsLlama: GPU backend is not built (enable STRATA_OMNI_CUDA or STRATA_OMNI_HIP)";
         return false;
     }
 #endif
@@ -1751,8 +1751,8 @@ bool TtsLlama::Impl::load_from_synthetic(const TtsLlamaConfig& cfg_in,
     fill_vec(out_norm, cfg.n_embd, 1.0f, 0.05f);
     fill_f16_mat(head_w, static_cast<size_t>(cfg.audio_vocab) * cfg.n_embd, s_d);
 
-#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_CUDA)
-    if (backend == TtsBackend::Metal || backend == TtsBackend::Cuda) {
+#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_GPU)
+    if (backend == TtsBackend::Metal || backend == TtsBackend::Gpu) {
         std::vector<uint8_t> f16_arena;
         std::vector<uint8_t> f32_arena;
         TtsPackedLayout layout;
@@ -1768,11 +1768,11 @@ bool TtsLlama::Impl::load_from_synthetic(const TtsLlamaConfig& cfg_in,
             return true;
         }
 #endif
-#if defined(STRATA_OMNI_CUDA)
-        if (backend == TtsBackend::Cuda) {
-            cuda = tts_llama_cuda_create(cfg, f16_arena, f32_arena, to_cuda_layout(layout), err);
-            if (!cuda) return false;
-            use_cuda = true;
+#if defined(STRATA_OMNI_GPU)
+        if (backend == TtsBackend::Gpu) {
+            gpu = tts_llama_gpu_create(cfg, f16_arena, f32_arena, to_gpu_layout(layout), err);
+            if (!gpu) return false;
+            use_gpu = true;
             loaded = true;
             return true;
         }
@@ -1789,7 +1789,7 @@ bool TtsLlama::Impl::load_from_synthetic(const TtsLlamaConfig& cfg_in,
     output_norm = std::move(out_norm);
     head_code_w = std::move(head_w);
     use_metal = false;
-    use_cuda = false;
+    use_gpu = false;
     loaded = true;
     return true;
 }
@@ -1881,9 +1881,9 @@ bool TtsLlama::step(const int32_t* tok_ids,
             return impl_->forward_metal(x_in, M, want_logits, want_logits ? logits.data() : nullptr, err);
         }
 #endif
-#if defined(STRATA_OMNI_CUDA)
-        if (impl_->use_cuda) {
-            if (!tts_llama_cuda_forward(impl_->cuda, x_in, M, impl_->n_past, want_logits,
+#if defined(STRATA_OMNI_GPU)
+        if (impl_->use_gpu) {
+            if (!tts_llama_gpu_forward(impl_->gpu, x_in, M, impl_->n_past, want_logits,
                                         want_logits ? logits.data() : nullptr, err)) {
                 return false;
             }

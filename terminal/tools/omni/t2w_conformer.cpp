@@ -6,8 +6,8 @@
 
 #include "gguf_lite.h"
 
-#if defined(STRATA_OMNI_CUDA)
-#include "t2w_conformer_cuda.hpp"
+#if defined(STRATA_OMNI_GPU)
+#include "t2w_conformer_gpu.hpp"
 #endif
 
 #if defined(__APPLE__)
@@ -529,7 +529,7 @@ void trim_head_cache(HeadCache& cache, int prompt_len, int cur_len, int keep_tai
     }
 }
 
-#if defined(STRATA_OMNI_CUDA)
+#if defined(STRATA_OMNI_GPU)
 inline size_t align256_conf(size_t n) {
     return (n + 255u) & ~size_t(255u);
 }
@@ -542,8 +542,8 @@ size_t append_f32_arena(std::vector<uint8_t>& arena, const std::vector<float>& s
     return off;
 }
 
-T2wConfCudaConvLayout append_conv_arena(std::vector<uint8_t>& arena, const Conv1dLayer& conv) {
-    T2wConfCudaConvLayout out;
+T2wConfGpuConvLayout append_conv_arena(std::vector<uint8_t>& arena, const Conv1dLayer& conv) {
+    T2wConfGpuConvLayout out;
     out.kernel_size = conv.kernel_size;
     out.in_ch = conv.in_ch;
     out.out_ch = conv.out_ch;
@@ -552,8 +552,8 @@ T2wConfCudaConvLayout append_conv_arena(std::vector<uint8_t>& arena, const Conv1
     return out;
 }
 
-T2wConfCudaLayerLayout append_layer_arena(std::vector<uint8_t>& arena, const ConformerLayerWeights& w) {
-    T2wConfCudaLayerLayout out;
+T2wConfGpuLayerLayout append_layer_arena(std::vector<uint8_t>& arena, const ConformerLayerWeights& w) {
+    T2wConfGpuLayerLayout out;
     out.norm_mha_w = append_f32_arena(arena, w.norm_mha_w);
     out.norm_mha_b = append_f32_arena(arena, w.norm_mha_b);
     out.q_w = append_f32_arena(arena, w.q_w);
@@ -624,14 +624,14 @@ void clear_layer(ConformerLayerWeights& w) {
 
 struct T2wConformer::Impl {
     bool loaded = false;
-    bool use_cuda = false;
+    bool use_gpu = false;
     bool cache_dirty = false;
-#if defined(STRATA_OMNI_CUDA)
-    T2wConformerCuda* cuda = nullptr;
+#if defined(STRATA_OMNI_GPU)
+    T2wConformerGpu* gpu = nullptr;
     ~Impl() {
-        if (cuda) {
-            t2w_conformer_cuda_destroy(cuda);
-            cuda = nullptr;
+        if (gpu) {
+            t2w_conformer_gpu_destroy(gpu);
+            gpu = nullptr;
         }
     }
 #endif
@@ -720,8 +720,8 @@ struct T2wConformer::Impl {
         pe_extent = extent;
     }
 
-#if defined(STRATA_OMNI_CUDA)
-    void release_cpu_after_cuda_upload() {
+#if defined(STRATA_OMNI_GPU)
+    void release_cpu_after_gpu_upload() {
         // Keep input_emb_w (for token row lookup), sc_xs, vocab_size, and prompt_info on CPU.
         clear_vec(encoder_proj_w);
         clear_vec(encoder_proj_b);
@@ -782,11 +782,11 @@ struct T2wConformer::Impl {
 
     void reset_to_prompt() {
         if (!loaded) return;
-#if defined(STRATA_OMNI_CUDA)
-        if (use_cuda && cuda) {
+#if defined(STRATA_OMNI_GPU)
+        if (use_gpu && gpu) {
             std::string rerr;
-            if (!t2w_conformer_cuda_reset_to_prompt(cuda, rerr)) {
-                std::fprintf(stderr, "T2wConformer: CUDA reset_to_prompt failed: %s\n", rerr.c_str());
+            if (!t2w_conformer_gpu_reset_to_prompt(gpu, rerr)) {
+                std::fprintf(stderr, "T2wConformer: GPU reset_to_prompt failed: %s\n", rerr.c_str());
                 cache_dirty = true;
                 return;
             }
@@ -827,9 +827,9 @@ struct T2wConformer::Impl {
 T2wConformer::T2wConformer() : impl_(new Impl()) {}
 T2wConformer::~T2wConformer() = default;
 
-bool T2wConformer::cuda_available() {
-#if defined(STRATA_OMNI_CUDA)
-    return t2w_conformer_cuda_is_available();
+bool T2wConformer::gpu_available() {
+#if defined(STRATA_OMNI_GPU)
+    return t2w_conformer_gpu_is_available();
 #else
     return false;
 #endif
@@ -839,14 +839,14 @@ bool T2wConformer::is_loaded() const {
     return impl_->loaded;
 }
 
-bool T2wConformer::using_cuda() const {
-    return impl_->loaded && impl_->use_cuda;
+bool T2wConformer::using_gpu() const {
+    return impl_->loaded && impl_->use_gpu;
 }
 
 size_t T2wConformer::gpu_alloc_bytes() const {
-#if defined(STRATA_OMNI_CUDA)
-    return (impl_->loaded && impl_->use_cuda && impl_->cuda)
-               ? t2w_conformer_cuda_alloc_bytes(impl_->cuda)
+#if defined(STRATA_OMNI_GPU)
+    return (impl_->loaded && impl_->use_gpu && impl_->gpu)
+               ? t2w_conformer_gpu_alloc_bytes(impl_->gpu)
                : 0u;
 #else
     return 0u;
@@ -1093,21 +1093,21 @@ bool T2wConformer::load(const std::string& encoder_gguf,
     return true;
 }
 
-bool T2wConformer::load_cuda(const std::string& encoder_gguf,
+bool T2wConformer::load_gpu(const std::string& encoder_gguf,
                              const std::string& flow_extra_gguf,
                              const std::string& prompt_cache_gguf,
                              std::string& err) {
-#if !defined(STRATA_OMNI_CUDA)
+#if !defined(STRATA_OMNI_GPU)
     (void)encoder_gguf;
     (void)flow_extra_gguf;
     (void)prompt_cache_gguf;
     impl_.reset(new Impl());
-    err = "T2wConformer: built without STRATA_OMNI_CUDA support";
+    err = "T2wConformer: built without a GPU backend (enable STRATA_OMNI_CUDA or STRATA_OMNI_HIP)";
     return false;
 #else
-    if (!cuda_available()) {
+    if (!gpu_available()) {
         impl_.reset(new Impl());
-        err = "T2wConformer: CUDA backend requested but no CUDA device available";
+        err = "T2wConformer: GPU backend requested but no GPU device available";
         return false;
     }
     if (!load(encoder_gguf, flow_extra_gguf, prompt_cache_gguf, err)) {
@@ -1118,7 +1118,7 @@ bool T2wConformer::load_cuda(const std::string& encoder_gguf,
     std::vector<uint8_t> arena;
     arena.reserve(160u * 1024u * 1024u);
 
-    T2wConfCudaLayout layout;
+    T2wConfGpuLayout layout;
     layout.d_model = kDModel;
     layout.ffn_dim = kFfnDim;
     layout.n_heads = kNumHeads;
@@ -1151,8 +1151,8 @@ bool T2wConformer::load_cuda(const std::string& encoder_gguf,
     layout.encoder_proj_w = append_f32_arena(arena, st.encoder_proj_w);
     layout.encoder_proj_b = append_f32_arena(arena, st.encoder_proj_b);
 
-    st.cuda = t2w_conformer_cuda_create(arena, layout, err);
-    if (!st.cuda) {
+    st.gpu = t2w_conformer_gpu_create(arena, layout, err);
+    if (!st.gpu) {
         impl_.reset(new Impl());
         return false;
     }
@@ -1165,7 +1165,7 @@ bool T2wConformer::load_cuda(const std::string& encoder_gguf,
         pv_packed[li] = pack_head_cache(st.prompt_v[li]);
     }
 
-    if (!t2w_conformer_cuda_init_prompt_cache(st.cuda,
+    if (!t2w_conformer_gpu_init_prompt_cache(st.gpu,
                                               st.prompt_cnn_cache1.data(), st.prompt_cnn_cache1.size(),
                                               st.prompt_cnn_cache2.data(), st.prompt_cnn_cache2.size(),
                                               pk_packed, pv_packed,
@@ -1176,9 +1176,9 @@ bool T2wConformer::load_cuda(const std::string& encoder_gguf,
 
     st.token_cache_len = st.prompt_info.prompt_frames / 2;
     st.mel_cache_len = st.prompt_info.prompt_frames;
-    st.use_cuda = true;
+    st.use_gpu = true;
     st.cache_dirty = false;
-    st.release_cpu_after_cuda_upload();
+    st.release_cpu_after_gpu_upload();
     return true;
 #endif
 }
@@ -1197,7 +1197,7 @@ bool T2wConformer::encode_chunk(const int32_t* tokens,
         return false;
     }
     if (impl_->cache_dirty) {
-        err = "T2wConformer: cache is dirty after prior CUDA error; call reset_to_prompt()";
+        err = "T2wConformer: cache is dirty after prior GPU error; call reset_to_prompt()";
         return false;
     }
     if (n_tokens < 0 || n_tokens > kMaxChunkTokens) {
@@ -1239,9 +1239,9 @@ bool T2wConformer::encode_chunk(const int32_t* tokens,
         std::memcpy(dst, src, static_cast<size_t>(kDModel) * sizeof(float));
     }
 
-#if defined(STRATA_OMNI_CUDA)
-    if (st.use_cuda && st.cuda) {
-        if (!t2w_conformer_cuda_encode_chunk(st.cuda, st.sc_xs.data(), T_in, is_final,
+#if defined(STRATA_OMNI_GPU)
+    if (st.use_gpu && st.gpu) {
+        if (!t2w_conformer_gpu_encode_chunk(st.gpu, st.sc_xs.data(), T_in, is_final,
                                              st.token_cache_len, st.mel_cache_len,
                                              mu_out, out_frames, err)) {
             st.cache_dirty = true;

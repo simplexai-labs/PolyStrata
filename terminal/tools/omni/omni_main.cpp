@@ -7,7 +7,7 @@
 //
 // Line protocol (stdin -> stdout, errors return "ERR <msg>"):
 //   Startup:
-//     READY audio=<0|1> tts=<0|1> t2w=<0|1> backend=<metal|cuda|cpu> pcm16=1
+//     READY audio=<0|1> tts=<0|1> t2w=<0|1> backend=<metal|gpu|cpu> pcm16=1
 //   Commands:
 //     AUDIO_ENCODE <pcm_f32_path|pcm16:path|wav:path> <n_samples> <out_sve1_path> [reset=0|1] [fixed_floor=0|1]
 //       -> AUDIO_OK tokens=<N> kv_len=<kv_len> ms=<elapsed_ms>
@@ -334,7 +334,7 @@ void print_usage() {
                  "[--projector <proj-gguf>] [--t2w-dir <t2w-gguf-dir>] [--cpu] [--serve]\n");
 }
 
-bool is_cuda_oom_err(const std::string& e) {
+bool is_gpu_oom_err(const std::string& e) {
     std::string lower;
     lower.reserve(e.size());
     for (char c : e) {
@@ -342,7 +342,8 @@ bool is_cuda_oom_err(const std::string& e) {
     }
     return lower.find("out of memory") != std::string::npos ||
            lower.find("memory allocation") != std::string::npos ||
-           lower.find("cudaerrormemoryallocation") != std::string::npos;
+           lower.find("cudaerrormemoryallocation") != std::string::npos ||
+           lower.find("hiperroroutofmemory") != std::string::npos;
 }
 
 }  // namespace
@@ -382,19 +383,23 @@ int main(int argc, char** argv) {
         }
     }
 
+    auto gpu_label = []() -> const char* {
+        const char* name = strata_omni::omni_gpu_backend_name();
+        return (name && *name && name[0] == 'h') ? "HIP" : "CUDA";
+    };
     const bool use_metal = !force_cpu && strata_omni::AudioWhisper::metal_available();
-    const bool use_cuda = !force_cpu && !use_metal && strata_omni::AudioWhisper::cuda_available();
+    const bool use_gpu = !force_cpu && !use_metal && strata_omni::AudioWhisper::gpu_available();
     strata_omni::AudioWhisper audio;
     strata_omni::TtsLlama tts;
     strata_omni::Token2Wav t2w;
     std::string err;
 
     if (!audio_path.empty()) {
-        bool ok = use_cuda ? audio.load_cuda(audio_path, err)
+        bool ok = use_gpu ? audio.load_gpu(audio_path, err)
                            : audio.load(audio_path, use_metal, err);
-        if (!ok && use_cuda && is_cuda_oom_err(err)) {
+        if (!ok && use_gpu && is_gpu_oom_err(err)) {
             std::fprintf(stderr,
-                         "strata-omni: CUDA out of memory loading audio (%s); falling back to CPU\n",
+                         "strata-omni: %s out of memory loading audio (%s); falling back to CPU\n", gpu_label(),
                          err.c_str());
             std::fflush(stderr);
             err.clear();
@@ -406,11 +411,11 @@ int main(int argc, char** argv) {
         }
     }
     if (!tts_path.empty()) {
-        bool ok = use_cuda ? tts.load_cuda(tts_path, proj_path, err)
+        bool ok = use_gpu ? tts.load_gpu(tts_path, proj_path, err)
                            : tts.load(tts_path, proj_path, use_metal, err);
-        if (!ok && use_cuda && is_cuda_oom_err(err)) {
+        if (!ok && use_gpu && is_gpu_oom_err(err)) {
             std::fprintf(stderr,
-                         "strata-omni: CUDA out of memory loading tts (%s); falling back to CPU\n",
+                         "strata-omni: %s out of memory loading tts (%s); falling back to CPU\n", gpu_label(),
                          err.c_str());
             std::fflush(stderr);
             err.clear();
@@ -422,15 +427,15 @@ int main(int argc, char** argv) {
         }
     }
     if (!t2w_dir.empty()) {
-        if (use_cuda) {
-            std::fprintf(stderr, "strata-omni: full CUDA pipeline (AudioWhisper + TtsLlama + Token2Wav Conformer/DiT/HiFT)\n");
+        if (use_gpu) {
+            std::fprintf(stderr, "strata-omni: full %s pipeline (AudioWhisper + TtsLlama + Token2Wav Conformer/DiT/HiFT)\n", gpu_label());
             std::fflush(stderr);
         }
-        bool ok = use_cuda ? t2w.load_cuda(t2w_dir, err)
+        bool ok = use_gpu ? t2w.load_gpu(t2w_dir, err)
                            : t2w.load(t2w_dir, use_metal, err);
-        if (!ok && use_cuda && is_cuda_oom_err(err)) {
+        if (!ok && use_gpu && is_gpu_oom_err(err)) {
             std::fprintf(stderr,
-                         "strata-omni: CUDA out of memory loading t2w (%s); falling back to CPU\n",
+                         "strata-omni: %s out of memory loading t2w (%s); falling back to CPU\n", gpu_label(),
                          err.c_str());
             std::fflush(stderr);
             err.clear();
@@ -444,8 +449,9 @@ int main(int argc, char** argv) {
 
     {
         char ready[160];
-        const bool using_cuda_rt = audio.using_cuda() || tts.using_cuda() || t2w.using_cuda();
-        const char* backend = use_metal ? "metal" : (using_cuda_rt ? "cuda" : "cpu");
+        const bool using_gpu_rt = audio.using_gpu() || tts.using_gpu() || t2w.using_gpu();
+        const char* gpu_backend = strata_omni::omni_gpu_backend_name();
+        const char* backend = use_metal ? "metal" : (using_gpu_rt && *gpu_backend ? gpu_backend : "cpu");
         std::snprintf(ready, sizeof(ready), "READY audio=%d tts=%d t2w=%d backend=%s pcm16=1",
                       audio.is_loaded() ? 1 : 0,
                       tts.is_loaded() ? 1 : 0,

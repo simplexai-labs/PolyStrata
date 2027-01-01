@@ -589,6 +589,11 @@ bool Engine::try_hip_window_full_graph(const int32_t* tokens, int t, bool picks,
     if (picks && want_fuse) fused_draft_ready_ = fuse_draft_after_window(tokens, t);
     const bool folded_use = queue_fold_use();
     sync_st("window");
+    if (capture_last_hidden_) {
+        const bool raw_h = draft_ && draft_h_from_residual();
+        const float* h_cap = draft_ && !raw_h ? hn_ + n_embd_ : xn_;
+        capture_last_hidden_from_dev(h_cap + static_cast<size_t>(t - 1) * static_cast<size_t>(n_embd_));
+    }
     finish_fold_use(folded_use);
     async_rank_last_written_ = t;
     kick_async_rank(t);

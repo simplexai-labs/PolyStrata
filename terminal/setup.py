@@ -2060,6 +2060,8 @@ ESP_VECTOR = ROOT / "data" / "experimental-speed-projection" / "Qwen3.8-Flash-Ne
 VISION_GPU_SMALL_RESERVE_MIB = 1000    # the tip for images on a <= 12 GB card (the engine's LOW line asked ~1003)
 VISION = {"gpu": {"max_tokens": 1024, "reserve_mib": 700},
           "cpu": {"max_tokens": 300, "reserve_mib": 0}}      # the CPU reader takes no VRAM: no reserve (serve/server.py adds 700 only for a GPU reader)
+OMNI_HIP_RESERVE_MIB = 2560           # strata-omni's HIP weight arenas (audio 0.8 + TTS 0.5 + Token2Wav 0.5 GiB) plus margins
+VISION_GPU_RESERVE_MIB = 2048         # matches VISION_RESERVE_MIB in serve/server_parts/http_api.py
 EXE = "strata.exe" if WIN else "strata"
 VEXE = "strata-vision.exe" if WIN else "strata-vision"
 OMNI_EXE = "strata-omni.exe" if WIN else "strata-omni"
@@ -12590,6 +12592,32 @@ def _omni_cmake_declares_cuda(cmake_file: Path) -> bool:
         return False
 
 
+def _omni_cmake_declares_hip(cmake_file: Path) -> bool:
+    try:
+        return "STRATA_OMNI_HIP" in cmake_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def omni_engine_backend(eng: Path) -> str | None:
+    """The GPU backend recorded for strata-omni in an engine folder's BUILD.json ("hip", "cuda" or "cpu"), or None."""
+    try:
+        meta = json.loads((Path(eng) / "BUILD.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    backend = meta.get("omni_backend")
+    return str(backend) if backend else None
+
+
+def poly_omni_reserve_mib(fam: dict, hip: bool, vision: str, eng: Path) -> int:
+    """VRAM a model's full-duplex omni engine needs kept free on an AMD HIP card: strata-poly on HIP cannot give its
+    expert cache back during a run, so the reserve is set when setup writes the run config. A GPU picture reader adds
+    its own share."""
+    if fam.get("omni_files") and hip and omni_engine_backend(eng) == "hip":
+        return OMNI_HIP_RESERVE_MIB + (VISION_GPU_RESERVE_MIB if vision == "gpu" else 0)
+    return 0
+
+
 def _built_omni_exe(bdir: Path) -> Path:
     for cand in (bdir / "bin" / "Release" / OMNI_EXE, bdir / "bin" / OMNI_EXE,
                  bdir / "Release" / OMNI_EXE, bdir / OMNI_EXE):
@@ -12743,20 +12771,30 @@ def build_engine_poly_hip(gpu, llama, portable=False, force_build=False) -> Path
     archs = hip_build_archs(gpu.get("archs") or [gpu["arch"]])
     release = meta.get("source") == "release-hip"
     portable_same = release or bool(meta.get("portable")) == bool(portable)
+    omni_hip = has_omni and _omni_cmake_declares_hip(omni_cmake)
     engine_ok = meta.get("backend") == "hip" and (eng / POLY_EXE).exists() and meta.get("src") == src and \
         {str(x).lower() for x in archs} <= {str(x).lower() for x in meta.get("archs", [])} and portable_same and \
         not (force_build and release)
-    omni_ok = (not has_omni) or ((eng / OMNI_EXE).exists() and
-                                 (meta.get("omni_src") in (osrc, None) if release else meta.get("omni_src") == osrc) and
-                                 portable_same and not (force_build and release))
+    omni_ok = (not has_omni) or (
+        (eng / OMNI_EXE).exists() and
+        (meta.get("omni_src") in (osrc, None) if release else meta.get("omni_src") == osrc) and
+        (release or not omni_hip or (
+            meta.get("omni_backend") == "hip" and
+            {str(x).lower() for x in archs} <= {str(x).lower() for x in meta.get("omni_archs", [])})) and
+        portable_same and not (force_build and release))
     if engine_ok and omni_ok:
         ok(f"strata-poly already {'downloaded' if release else 'built'} for this PC")
+        return eng
+    if release and engine_ok and not omni_ok and not (shutil.which("c++") or shutil.which("g++")):
+        warn(f"this ready-made HIP engine has no {OMNI_EXE} and no C++ compiler was found: full-duplex voice "
+             "will be unavailable (a compiler builds the HIP omni engine)")
         return eng
     if not (shutil.which("c++") or shutil.which("g++")) or (not engine_ok and not shutil.which("git")):
         fail("a C++ compiler" + (" and git are" if not engine_ok else " is") + " needed to compile "
              + ("the AMD strata-poly" if not engine_ok else "the omni audio/TTS engine"),
              "Ubuntu/Debian: sudo apt install build-essential git   Fedora: sudo dnf install gcc-c++ git")
-    if not engine_ok:
+    root = dirs = libs = bitcode = None
+    if not engine_ok or (not omni_ok and omni_hip):
         root, dirs = rocm_root(archs)
         libs = [str(Path(d).parent) for d in dirs[1:]]
         bitcode = next((p for p in (root / "lib" / "llvm" / "amdgcn" / "bitcode", root / "amdgcn" / "bitcode") if p.is_dir()),
@@ -12765,6 +12803,7 @@ def build_engine_poly_hip(gpu, llama, portable=False, force_build=False) -> Path
                            "HIP_PATH": str(root)})
         os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(dirs + [os.environ.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
         os.environ["PATH"] = os.pathsep.join([str(root / "bin"), str(rocm_clang(root).parent), os.environ.get("PATH", "")])
+    if not engine_ok:
         say("  strata-poly's source changed: compiling it again (only what changed, a few minutes) ..."
             if meta.get("backend") == "hip" and (eng / POLY_EXE).exists()
             else f"  Compiling the strata-poly engine for your AMD GPU ({', '.join(archs)}; some minutes, once) ...")
@@ -12783,15 +12822,33 @@ def build_engine_poly_hip(gpu, llama, portable=False, force_build=False) -> Path
     else:
         out_meta = dict(meta)
     if not omni_ok:
-        say("  Compiling the omni audio/TTS engine ...")
-        cmake_build(ROOT / "tools" / "omni", ROOT / "build-omni-poly", "strata-omni",
-                    [f"-DSTRATA_PORTABLE={'ON' if portable else 'OFF'}"], None, "")
-        shutil.copy2(_built_omni_exe(ROOT / "build-omni-poly"), eng / OMNI_EXE)
+        defs = [f"-DSTRATA_PORTABLE={'ON' if portable else 'OFF'}"]
+        if omni_hip:
+            say(f"  Compiling the omni audio/TTS engine with HIP ({', '.join(archs)}) ...")
+            odir = ROOT / "build-omni-poly-hip"
+            defs += ["-DSTRATA_OMNI_HIP=ON", "-DSTRATA_OMNI_HIP_ARCHS=" + ";".join(archs),
+                     f"-DCMAKE_HIP_COMPILER={rocm_clang(root)}", f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root}",
+                     "-DCMAKE_PREFIX_PATH=" + ";".join([str(root), *libs]),
+                     f'-DCMAKE_HIP_FLAGS=-isystem "{root}/include" --rocm-path="{root}" --rocm-device-lib-path="{bitcode}"']
+        else:
+            say("  Compiling the omni audio/TTS engine ...")
+            odir = ROOT / "build-omni-poly"
+        cmake_build(ROOT / "tools" / "omni", odir, "strata-omni", defs, None, "")
+        shutil.copy2(_built_omni_exe(odir), eng / OMNI_EXE)
         out_meta["omni_src"] = osrc
+        if omni_hip:
+            out_meta["omni_backend"] = "hip"
+            out_meta["omni_archs"] = archs
+        else:
+            out_meta.pop("omni_backend", None)
+            out_meta.pop("omni_archs", None)
     elif has_omni and meta.get("omni_src"):
-        out_meta["omni_src"] = meta["omni_src"]
+        for k in ("omni_src", "omni_backend", "omni_archs"):
+            if k in meta:
+                out_meta[k] = meta[k]
     stamp.write_text(json.dumps(out_meta, indent=1))
-    ok(f"strata-poly compiled: {eng / POLY_EXE}" + (f", omni engine: {eng / OMNI_EXE}" if has_omni else ""))
+    ok(f"strata-poly compiled: {eng / POLY_EXE}"
+       + (f", omni engine: {eng / OMNI_EXE}" + (" (HIP)" if omni_hip else "") if has_omni else ""))
     return eng
 
 
@@ -13579,10 +13636,14 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
         args.append("--no-draft")
     if conv:
         args += ["--conversation-cache-mib", str(conv)]
+    omni_reserve = poly_omni_reserve_mib(fam, hip, vision, eng)
     if a.vram_reserve_mib is not None:
         args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
         ok(f"VRAM kept free for other programs: {a.vram_reserve_mib} MiB (--vram-reserve-mib"
            + (")" if dense else "; the expert cache takes that much less)"))
+    elif omni_reserve:
+        args += ["--vram-reserve-mib", str(omni_reserve)]
+        ok(f"VRAM kept free for the omni audio/TTS engine on the AMD card: {omni_reserve} MiB (--vram-reserve-mib)")
     if fam.get("tail_skip"):
         args += ["--tail-skip", str(fam["tail_skip"])]
     small = poly_small_card(a, fam, [cfg_path, adopted if adopted is not None and adopted.name == cfg_path.name else None])

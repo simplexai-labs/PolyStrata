@@ -64,8 +64,11 @@ bool write_sve1_file(const std::string& path,
 // Reads a 16 kHz mono 16-bit PCM (or 32-bit IEEE float) WAV file into float32 [-1, 1].
 bool read_wav_16k_mono(const std::string& path, std::vector<float>& pcm_out, std::string& err);
 
-// Queries free/total CUDA VRAM bytes when built with STRATA_OMNI_CUDA; returns false otherwise.
-bool omni_cuda_mem_info(size_t& free_b, size_t& total_b);
+// Queries free/total GPU VRAM bytes when built with STRATA_OMNI_CUDA or STRATA_OMNI_HIP; returns false otherwise.
+bool omni_gpu_mem_info(size_t& free_b, size_t& total_b);
+
+// Name of the compiled GPU backend ("cuda" or "hip"), or "" when built without one.
+const char* omni_gpu_backend_name();
 
 class AudioWhisper {
 public:
@@ -77,24 +80,24 @@ public:
     // Returns true if Metal + MPS device is available on this host.
     static bool metal_available();
 
-    // Returns true if an NVIDIA CUDA device is available in this build.
-    static bool cuda_available();
+    // Returns true if a GPU device is available in this build (CUDA or HIP).
+    static bool gpu_available();
 
     // Loads weights and mel filterbank from a MiniCPM-o audio GGUF file.
     bool load(const std::string& gguf_path, bool use_metal, std::string& err);
 
-    // Loads weights and mel filterbank from a MiniCPM-o audio GGUF file onto CUDA.
-    bool load_cuda(const std::string& gguf_path, std::string& err);
+    // Loads weights and mel filterbank from a MiniCPM-o audio GGUF file onto the GPU (CUDA or HIP).
+    bool load_gpu(const std::string& gguf_path, std::string& err);
 
     // Builds a deterministic small synthetic model for L1 unit testing (no GGUF needed).
     bool load_synthetic(const AudioWhisperConfig& cfg, bool use_metal, uint64_t seed, std::string& err);
 
-    // Builds a deterministic small synthetic model on CUDA for L1 unit testing.
-    bool load_synthetic_cuda(const AudioWhisperConfig& cfg, uint64_t seed, std::string& err);
+    // Builds a deterministic small synthetic model on the GPU (CUDA or HIP) for L1 unit testing.
+    bool load_synthetic_gpu(const AudioWhisperConfig& cfg, uint64_t seed, std::string& err);
 
     bool is_loaded() const;
     bool using_metal() const;
-    bool using_cuda() const;
+    bool using_gpu() const;
     size_t gpu_alloc_bytes() const;
     const AudioWhisperConfig& config() const;
     int kv_len() const;

@@ -4,10 +4,13 @@
 # Zero external ML dependencies, zero ggml, zero Strata core modifications:
 #   - Reuses ../vision/own/gguf_lite.{h,cpp} and ../vision/own/vit_f16.h read-only.
 #   - On Apple platforms: Accelerate (-DACCELERATE_NEW_LAPACK) + Metal + MPSMatrixMultiplication.
-#   - On non-Apple platforms: optional NVIDIA CUDA/cuBLAS backend (-DSTRATA_OMNI_CUDA=ON) or C++17 CPU fallback.
+#   - On non-Apple platforms: optional NVIDIA CUDA/cuBLAS backend (-DSTRATA_OMNI_CUDA=ON),
+#     AMD HIP/hipBLAS backend (-DSTRATA_OMNI_HIP=ON -DSTRATA_OMNI_HIP_ARCHS="gfx1032"), or C++17 CPU fallback.
 #
 # Standalone build:
 #   cmake -S terminal/tools/omni -B build-omni -DCMAKE_BUILD_TYPE=Release [-DSTRATA_OMNI_CUDA=ON] && cmake --build build-omni -j
+#   cmake -S terminal/tools/omni -B build-omni-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_OMNI_HIP=ON \
+#         -DSTRATA_OMNI_HIP_ARCHS="gfx1032" -DCMAKE_HIP_COMPILER=<rocm>/llvm/bin/clang++ && cmake --build build-omni-hip -j
 #   build-omni/test_omni
 #   build-omni/strata-omni --audio <audio.gguf> --tts <tts.gguf> --projector <proj.gguf> --t2w-dir <t2w-dir> --serve
 cmake_minimum_required(VERSION 3.21)
@@ -22,6 +25,11 @@ if(STRATA_PORTABLE AND MSVC)
 endif()
 
 option(STRATA_OMNI_CUDA "Build strata-omni with NVIDIA CUDA/cuBLAS backend" OFF)
+option(STRATA_OMNI_HIP "Build strata-omni with AMD HIP/hipBLAS backend" OFF)
+set(STRATA_OMNI_HIP_ARCHS "" CACHE STRING "the gfx architectures strata-omni's HIP backend is compiled for (';'-separated)")
+if(STRATA_OMNI_CUDA AND STRATA_OMNI_HIP)
+  message(FATAL_ERROR "strata_omni: STRATA_OMNI_CUDA and STRATA_OMNI_HIP are two different builds")
+endif()
 if(STRATA_OMNI_CUDA)
   if(APPLE)
     message(FATAL_ERROR "strata_omni: STRATA_OMNI_CUDA is not supported on Apple platforms")
@@ -35,6 +43,18 @@ if(STRATA_OMNI_CUDA)
       message(FATAL_ERROR "strata_omni: set CMAKE_CUDA_ARCHITECTURES explicitly on CMake < 3.24")
     endif()
   endif()
+elseif(STRATA_OMNI_HIP)
+  if(APPLE)
+    message(FATAL_ERROR "strata_omni: STRATA_OMNI_HIP is not supported on Apple platforms")
+  endif()
+  if(NOT STRATA_OMNI_HIP_ARCHS)
+    message(FATAL_ERROR "strata_omni: STRATA_OMNI_HIP needs STRATA_OMNI_HIP_ARCHS, for example \"gfx1032\"")
+  endif()
+  set(CMAKE_HIP_ARCHITECTURES "${STRATA_OMNI_HIP_ARCHS}")
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  enable_language(HIP)
+  find_package(hip REQUIRED)
+  find_package(hipblas REQUIRED)
 endif()
 
 set(STRATA_VISION_OWN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vision/own")
@@ -62,30 +82,47 @@ target_compile_features(strata_omni_core PUBLIC cxx_std_17)
 find_package(Threads REQUIRED)
 target_link_libraries(strata_omni_core PUBLIC Threads::Threads)
 
-if(STRATA_OMNI_CUDA)
-  add_library(strata_omni_cuda OBJECT
-    audio_whisper_cuda.cu
-    tts_llama_cuda.cu
-    t2w_conformer_cuda.cu
-    t2w_dit_cuda.cu
-    t2w_hift_cuda.cu
+if(STRATA_OMNI_CUDA OR STRATA_OMNI_HIP)
+  add_library(strata_omni_gpu OBJECT
+    audio_whisper_gpu.cu
+    tts_llama_gpu.cu
+    t2w_conformer_gpu.cu
+    t2w_dit_gpu.cu
+    t2w_hift_gpu.cu
   )
-  target_include_directories(strata_omni_cuda PRIVATE
+  target_include_directories(strata_omni_gpu PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${STRATA_VISION_OWN_DIR}"
   )
-  target_compile_definitions(strata_omni_cuda PRIVATE STRATA_OMNI_CUDA=1)
-  target_compile_options(strata_omni_cuda PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3>
-  )
-  target_link_libraries(strata_omni_cuda PRIVATE CUDA::cublas CUDA::cudart)
-  set_target_properties(strata_omni_cuda PROPERTIES
-    CUDA_STANDARD 17
-    CUDA_SEPARABLE_COMPILATION OFF
-  )
-  target_sources(strata_omni_core PRIVATE $<TARGET_OBJECTS:strata_omni_cuda>)
-  target_compile_definitions(strata_omni_core PUBLIC STRATA_OMNI_CUDA=1)
-  target_link_libraries(strata_omni_core PUBLIC CUDA::cublas CUDA::cudart)
+  if(STRATA_OMNI_HIP)
+    set_source_files_properties(
+      audio_whisper_gpu.cu
+      tts_llama_gpu.cu
+      t2w_conformer_gpu.cu
+      t2w_dit_gpu.cu
+      t2w_hift_gpu.cu
+      PROPERTIES LANGUAGE HIP
+    )
+    target_compile_definitions(strata_omni_gpu PRIVATE STRATA_OMNI_GPU=1 STRATA_OMNI_HIP=1)
+    target_compile_options(strata_omni_gpu PRIVATE -O3)
+    target_link_libraries(strata_omni_gpu PRIVATE hip::host roc::hipblas)
+    target_sources(strata_omni_core PRIVATE $<TARGET_OBJECTS:strata_omni_gpu>)
+    target_compile_definitions(strata_omni_core PUBLIC STRATA_OMNI_GPU=1 STRATA_OMNI_HIP=1)
+    target_link_libraries(strata_omni_core PUBLIC hip::host roc::hipblas)
+  else()
+    target_compile_definitions(strata_omni_gpu PRIVATE STRATA_OMNI_GPU=1 STRATA_OMNI_CUDA=1)
+    target_compile_options(strata_omni_gpu PRIVATE
+      $<$<COMPILE_LANGUAGE:CUDA>:-O3>
+    )
+    target_link_libraries(strata_omni_gpu PRIVATE CUDA::cublas CUDA::cudart)
+    set_target_properties(strata_omni_gpu PROPERTIES
+      CUDA_STANDARD 17
+      CUDA_SEPARABLE_COMPILATION OFF
+    )
+    target_sources(strata_omni_core PRIVATE $<TARGET_OBJECTS:strata_omni_gpu>)
+    target_compile_definitions(strata_omni_core PUBLIC STRATA_OMNI_GPU=1 STRATA_OMNI_CUDA=1)
+    target_link_libraries(strata_omni_core PUBLIC CUDA::cublas CUDA::cudart)
+  endif()
 endif()
 
 if(APPLE)

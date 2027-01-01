@@ -33,6 +33,7 @@ has both. Other AMD architectures and mixed AMD/NVIDIA runs are not supported.
 | RX 7800 XT / 7700 XT | gfx1101 | Validated by its owner |
 | RX 7600 XT | gfx1102 | Reported working, not validated |
 | RX 6800 / 6900 series, RX 6700 XT | gfx1030, gfx1031 | Has a package, not tested on a real card ([RDNA2](#rdna2-gfx1030)) |
+| RX 6600 / 6600 XT / 6650 XT | gfx1032 | Validated by its owner (MiniCPM-o text, audio, speech and vision, [RDNA2](#rdna2-gfx1030)) |
 | Ryzen AI Max (Strix Halo) | gfx1151 | [STRIX_HALO.md](STRIX_HALO.md) |
 | Radeon 780M / 760M | gfx1103 | Linux, opt-in build: [RADEON_780M.md](RADEON_780M.md) |
 | Instinct MI50 / MI60, Radeon VII | gfx906 | Source build, community-tested ([gfx906](#gfx906-instinct-mi50--mi60-radeon-vii-wave64-built-from-source)) |
@@ -523,7 +524,9 @@ with system ROCm or AMD's wheels in `.venv`, and on Windows with `.rocm-win` plu
   the one `.rocm-win` already holds is installed in its place (7 GB again, and the engine is kept until its
   source changes); a `.rocm-win` that does not say which version it holds - one made by hand - is kept, with a
   warning naming this setting.
-- Images stay off: the image encoder is a CUDA program.
+- Images on Linux come from the own tower's HIP reader (`strata-vision-hip`, built by setup for the card together
+  with the CPU fallback `strata-vision`) when you ask for them with `--vision gpu`, or from the CPU reader with
+  `--vision cpu` / `--vision yes` (the default under 24 GB of VRAM); on Windows images stay off.
 - The attention caches take their VRAM at load on an AMD card (`--kv-whole`; setup writes it into the config and
   adds it to an older one on update). On NVIDIA they grow with the conversation, and the expert cache gives VRAM
   up to them as it grows; on ROCm the VRAM that `hipMemUnmap` and `hipMemRelease` give back never returns to the
@@ -611,6 +614,58 @@ with system ROCm or AMD's wheels in `.venv`, and on Windows with `.rocm-win` plu
   products in a different order, and a near tie goes the other way. On CUDA the port changes nothing: the same
   tokens and speed as before on an RTX 5090.
 
+<a id="minicpm-o-hip"></a>
+### MiniCPM-o on AMD: audio, video frames and speech (HIP)
+
+MiniCPM-o 5.5 35B-A3B (`--family minicpmo`) adds three companions to `strata-poly`: the `strata-omni` sidecar
+(Whisper audio encoder, 20-layer TTS Llama and Token2Wav Conformer/DiT/HiFT), the picture reader (`strata-vision`) and
+the realtime `/v1/realtime` server. `strata-omni` now has one GPU source for CUDA and HIP
+(`terminal/tools/omni/*_gpu.cu`, compiled as HIP with `-DSTRATA_OMNI_HIP=ON`): it uses hipBLAS and HIP graph capture
+for the DiT and the TTS decode, prints `full HIP pipeline` and `READY ... backend=hip ...`, and needs no CUDA library.
+On Linux a source build (`main`, or `./setup.sh --build`) compiles it for the card together with `strata-poly`
+(`build_engine_poly_hip`, into `build-omni-poly-hip`) and records `omni_backend: "hip"` and the architectures in
+`engine-poly/BUILD.json`. The same `--audio` / `--tts` / `--t2w-dir` arguments and line protocol serve both backends.
+Windows setup still builds the CPU fallback; HIP omni on Windows has not been tried. The ready-made HIP release
+archives built by the current packaging scripts carry only `strata-poly` (and optional CPU `strata-vision`), not
+`strata-omni`: setup compiles it on the PC when a C++ compiler is present, and warns if it is missing.
+
+`strata-poly` on HIP cannot give expert-cache VRAM back to another process during a run, so setup keeps the sidecar's
+room free from the start in the run config: `--vram-reserve-mib 2560` for MiniCPM-o (measured `strata-omni` weight
+arenas: audio encoder ~0.8 GiB, TTS ~0.55 GiB, Token2Wav ~0.5 GiB, about 2.0 GiB total), plus 2048 MiB when
+`--vision gpu` is asked (the HIP picture reader keeps ~1.2 GiB). If `strata-omni` still cannot allocate, each piece
+falls back to its CPU path and writes the OOM to its log (stderr); the CPU path works but is far slower (the
+`test_omni` figures below). `--vram-reserve-mib N` overrides the setup value.
+
+Validated on one RX 6650 XT 8 GB (`gfx1032`, Ryzen 7 5800X, 31 GB RAM, Arch Linux, ROCm 7.13.0a20260515 wheels from
+`gfx103X-all`, engine 0.1.66, MiniCPM-o 5.5 35B-A3B `mix_q3gud_im`, `--kv q8_0 --kv-whole`):
+
+| Check (same card) | Measured |
+| --- | --- |
+| `test_omni` synthetic GPU vs CPU (all sub-tests, including the HD64 decode graph) | pass; cosine 1.000000 |
+| Real audio encoder (10.4 s 16 kHz clip, 104 tokens) | 228 ms HIP vs 57.3 s CPU; min per-token cosine 0.999985 |
+| Real TTS LM (4 steps) | 16 ms HIP vs 552 ms CPU; codes 3/3 identical; min cosine 1.000000 |
+| Token2Wav Conformer (5 chunks, 28 tokens each + reset + unload) | 23.5 ms HIP vs 3.72 s CPU (159x); min cosine 1.000000 |
+| Token2Wav DiT (`T=50`, graph cache) | 48 ms HIP vs 13.4 s CPU (~276x); graph capture worked; min cosine 1.000000 |
+| Token2Wav HiFT (3.76 s) | 152 ms HIP vs 8.54 s CPU (56x); min cosine 0.999974 |
+| Token2Wav end to end (3.92 s, warm single run) | 419 ms, RTF 0.107 (9.3x real time) |
+| Picture reader (`strata-vision-hip --gpu`, 1024-token limit) | 0.64 s vs 4.07 s CPU (6.4x); global cosine 0.9999994, max abs 0.0011; 1.17 GiB VRAM |
+| `/v1/realtime` text -> speech, 262,144 context, reserve 2560, pictures on CPU | 3.6 s first audio (cold sidecar), 0.79-0.85 s on turns 2-3 |
+| `/v1/realtime` audio in -> speech out, 262,144 context | speech detected; reply "Bienvenido, ¿en qué puedo ayudarte hoy?"; 4.6 s to first audio from connection (sidecar cold) |
+| Image -> answer with `/v1/chat/completions` (CPU and GPU readers) | test picture described correctly: yellow triangle on blue, text "AMD RDNA2" |
+| All three on the GPU (32,768 context, reserve 4608, `--vision gpu`) | image frame -> speech and audio -> speech both completed; peak 6,803 MiB of 8,176 MiB VRAM |
+
+On an 8 GB card the 262,144-token `q8_0` attention caches take 5.25 GiB with `--kv-whole`: the 2560 MiB reserve
+leaves room for the ~2.0 GiB `strata-omni` sidecar but no 35B experts in VRAM (text decode 43 tok/s from the CPU's
+copy; beside the GPU picture reader, 30 tok/s). At 32,768 tokens (0.65 GiB caches) about 136 experts fit beside omni
+and the GPU picture reader; with `--vision cpu` pictures take no VRAM on the card (a few seconds a picture on the
+CPU), leaving the reserve for the audio/speech sidecar alone. The realtime details are in
+[REALTIME.md](REALTIME.md#amd-gpus-hip).
+
+Not run: CUDA build or an NVIDIA card (no CUDA toolkit here), Windows HIP omni, any card other than `gfx1032`,
+other MiniCPM-o sizes, and other RDNA architectures (the same wave32 source builds for `gfx1030`/`gfx1031`/`gfx1100`/`gfx1201`
+but was not run there). The CUDA path shares the `.cu` sources through `omni_gpu_internal.hpp`; its mapping keeps
+the previous CUDA names behind `#if !defined(STRATA_OMNI_HIP)`.
+
 ## Community-validated cards
 
 Run by their owners, not on the maintainers' machines. Setup accepts them like gfx1100 and gfx1201. A hipBLASLt table ships
@@ -694,17 +749,21 @@ Other gfx103x and RDNA2-adjacent cards (community reports):
 | gfx1031, RX 6700 XT 12 GB (#524, #1027) | Setup knows it (`gfx103X-all` wheels, unvalidated). IQ2_XS on ROCm 7.2.4: decode 30-32 tok/s, prompt about 300 tok/s, 6 of 6 needles. The default list of `build_windows.bat` includes it. |
 | RX 6800M 12 GB, Windows, self-built (#915, #1078) | Q2_0: decode 9-27 tok/s, prompt 50-114 tok/s; experts stream from disk with 31 GB RAM |
 | gfx1030, Radeon Pro V620 32 GB, Windows 11 | Windows names it "AMD Radeon Pro V620", which no name rule maps; setup and Control read its PCI id 0x73A1 as gfx1030. Ryzen 7 7840HS, 62 GB RAM, driver 32.0.12033.5037, the card on a 2.8 GB/s host-to-device link (the engine's PCIe probe). GSQ-RCO IQ2_XS, `--max-context 262144 --kv k8v4 --kv-resident 32768`, MTP with `--spec 4 --spec-min-p 0.5`, `--conversation-cache-mib 23000`, a speed-projection control vector (`--cvec-mode project`). Engine 0.1.41: decode 47-60 tok/s, prompts of 43K-118K tokens 308-324 tok/s. Engine 0.1.44.1: decode 39-55 tok/s; a 20K-token prompt 395 tok/s; with `STRATA_HIP_PROMPT_F16=1`, prompts of 44K and 46K tokens 650 and 534 tok/s. Read from the server log, not a benchmark run |
-| gfx1032, RX 6600 / 6600 XT / 6650 XT (#1375) | Unvalidated. In the ready-made RX 6000 engine from 0.2.16 (built, not tested on a real RX 6600). One RX 6650 XT 8 GB (Fedora, ROCm 7.1.1) built the engine for gfx1032 and served a model end to end; no parity or KL run. Ran under Windows as the helper expert GPU of an RX 6800 ([SECOND_GPU.md](SECOND_GPU.md)): +8-18% decode over the 6800 alone. |
+| gfx1032, RX 6600 / 6600 XT / 6650 XT (#1375) | Unvalidated for the main engine. In the ready-made RX 6000 engine from 0.2.16 (built, not tested on a real RX 6600). One RX 6650 XT 8 GB (Fedora, ROCm 7.1.1) built the engine for gfx1032 and served a model end to end; no parity or KL run. Ran under Windows as the helper expert GPU of an RX 6800 ([SECOND_GPU.md](SECOND_GPU.md)): +8-18% decode over the 6800 alone. A second RX 6650 XT 8 GB (Arch Linux, ROCm 7.13.0a20260515 wheels) ran MiniCPM-o 5.5 35B-A3B on `strata-poly` with audio/TTS, vision and realtime speech through the HIP omni and picture readers ([MiniCPM-o on AMD](#minicpm-o-hip)). |
 | gfx1150, Radeon 890M (#1217) | Builds and runs as an unvalidated target. MINISFORUM N5 PRO, 96 GB, TheRock ROCm 7.14.1, IQ3_XXS: decode 15-19 tok/s, prompts 125-130 tok/s on plain hipBLAS and 1.5-1.7x faster with `gfx1150-hipblaslt-100401.txt`. Setup does not install for it: build with `-DCMAKE_HIP_ARCHITECTURES=gfx1150` and point `STRATA_HIPBLASLT_TUNING` at the table. [Report](bench-results/2026-10-07-community-gfx1150/README.md). |
 | gfx1152, Radeon 860M / 840M (#1625) | Builds with a warning; portable kernels; no report; setup does not install for it |
 
 On Windows, setup's ready-made engine runs an RX 6800 beside a 780M iGPU (HIP numbers the RX 6800 as 1).
-- **gfx1032** (RX 6600 / 6600 XT / 6650 XT): setup knows it (the `gfx103X-all` wheels, unvalidated). One owner ran it
+- **gfx1032** (RX 6600 / 6600 XT / 6650 XT): setup knows it (the `gfx103X-all` wheels). One owner ran it
   on Fedora with an RX 6600 XT 8 GB and 32 GB DDR5: setup built the engine for gfx1032 from the `gfx103X-all`
   7.13.0a20260515 wheels, and Qwen3.6 UD-Q4_K_M on strata-poly wrote at 69 tok/s over a 2,331-token answer with
-  71.1% of the experts from VRAM ([discussion 49](https://github.com/simplexai-labs/PolyStrata/discussions/49)). The card
-  needs no `HSA_OVERRIDE_GFX_VERSION`. One left in the shell from an older guide (10.3.0 makes the card a gfx1030)
-  stops this engine at the first request with `rms_norm: device kernel image is invalid`; unset it.
+  71.1% of the experts from VRAM ([discussion 49](https://github.com/simplexai-labs/PolyStrata/discussions/49)).
+  Another owner's RX 6650 XT 8 GB (Ryzen 7 5800X, 31 GB RAM, Arch Linux, the same ROCm wheels) ran MiniCPM-o 5.5
+  35B-A3B `mix_q3gud_im` with the HIP `strata-omni` audio/TTS engine, the HIP picture reader and `/v1/realtime`
+  text/audio/speech: HIP/CPU embedding cosine 0.999999, live first audio 3.6 s cold and 0.79-0.85 s after; details in
+  [MiniCPM-o on AMD](#minicpm-o-hip). The card needs no `HSA_OVERRIDE_GFX_VERSION`. One left in the shell from an
+  older guide (10.3.0 makes the card a gfx1030) stops this engine at the first request with
+  `rms_norm: device kernel image is invalid`; unset it.
 - **gfx1010** (RX 5600 XT / 5700 / 5700 XT, RDNA1): setup knows it (unvalidated). One owner ran an RX 5700 XT 8 GB
   under Windows 11, the engine compiled for gfx1010 from AMD's TheRock 10.2.0a20260930 Windows packages with no
   patch: the official suite at 32K for Qwen3.6, Ornith, Tiel Coder and Gemma 4, 132 requests with no errors, short
