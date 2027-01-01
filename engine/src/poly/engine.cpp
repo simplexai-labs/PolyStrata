@@ -14142,6 +14142,9 @@ void Engine::load(const Options& o) {
     gpu::metal::set_scoped_residency(o.metal_balanced);
 #endif
     opt_ = o;
+#if defined(STRATA_GPU_SYCL)
+    if (!env::env_flag_default("STRATA_SYCL_GRAPHS", true)) opt_.graphs = false;
+#endif
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     cuda_detail::cuda_autotune_validate_env();
