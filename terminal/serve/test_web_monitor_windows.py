@@ -16,6 +16,12 @@ from pathlib import Path
 WEB = Path(__file__).resolve().parent / "web"
 NODE = shutil.which("node")
 
+# The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+# code, its {placeholders} filled and the plural form by count/n. The snippets below run without i18n.js.
+TR = ("globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+      "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+      "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n")
+
 
 def block(text: str, start: str, end: str) -> str:
     a = text.index(start)
@@ -35,7 +41,7 @@ def run(script: str):
 class MonitorWindows(unittest.TestCase):
     def setUp(self):
         app = (WEB / "app.js").read_text(encoding="utf-8")
-        self.code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', title: ''});\n"
+        self.code = (TR + "const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', title: ''});\n"
                      "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                      + block(app, "const SPEED_KEPT", "async function pullSpeedWindow")
                      + block(app, "function fillSpeedRange", "\n}\n") + "\n}\n"

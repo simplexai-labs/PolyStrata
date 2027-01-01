@@ -21,6 +21,12 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "serve" / "web"
 NODE = shutil.which("node")
 
+# The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+# code, its {placeholders} filled and the plural form by count/n. experts.js is required without i18n.js.
+TR = ("globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+      "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+      "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n")
+
 
 def profile(layers: int, experts: int, pairs: list[tuple[int, int]], magic: bytes = b"STRP") -> bytes:
     return magic + struct.pack("<5I", 1, layers, experts, 0, len(pairs)) + b"".join(struct.pack("<HH", l, e) for l, e in pairs)
@@ -110,7 +116,7 @@ class Http(unittest.TestCase):
 @unittest.skipUnless(NODE, "node is needed to run the page's own code")
 class Page(unittest.TestCase):
     def test_helpers(self):
-        script = ("const X = require(process.argv[1]);\n"
+        script = (TR + "const X = require(process.argv[1]);\n"
                   "const out = {top: X.shade(0, 10), last: X.shade(9, 10), none: X.shade(-1, 10), cell: X.cellAt(150, 9, 300, 16, 2, 3),\n"
                   "  outside: X.cellAt(300, 0, 300, 16, 2, 3), saved: X.savedLine({saved_at: 0, every_min: 10}, () => '10:00'),\n"
                   "  first: X.savedLine({saved_at: null, every_min: 10}, () => ''), quit: X.savedLine({saved_at: 0, every_min: 0}, () => '10:00'),\n"

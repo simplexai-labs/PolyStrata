@@ -31,6 +31,12 @@ from serve.test_prometheus import parse as parse_prometheus  # noqa: E402
 
 GIB = 1024 ** 3
 
+# The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+# code, its {placeholders} filled and the plural form by count/n. The snippet below runs without i18n.js.
+TR = ("globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+      "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+      "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n")
+
 
 def function_source(text: str, name: str) -> str:
     start = text.index(f"function {name}(")
@@ -435,7 +441,8 @@ class MonitorWebUi(unittest.TestCase):
     def run_dom(self, body: str):
         app = (WEB / "app.js").read_text(encoding="utf-8")
         script = (
-            "const els = {};\n"
+            TR
+            + "const els = {};\n"
             "const $ = (id) => (els[id] ||= {id, hidden: false, textContent: '', dataset: {}, style: {}});\n"
             "const fmt = (n, d = 0) => (n == null || Number.isNaN(n) ? '–' : Number(n).toFixed(d));\n"
             "const gb = (b, d = 1) => (b == null ? '–' : fmt(b / 1073741824, d));\n"

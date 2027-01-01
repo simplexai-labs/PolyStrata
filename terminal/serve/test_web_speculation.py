@@ -11,10 +11,17 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parent / "web" / "app.js"
 
+# The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+# code, its {placeholders} filled and the plural form by count/n. The snippet below runs without i18n.js.
+TR = ("globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+      "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+      "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n")
+
 
 def speculation_expression() -> str:
-    line = next(ln for ln in APP.read_text(encoding="utf-8").splitlines() if ln.strip().startswith('["Speculation",'))
-    return re.match(r'\s*\["Speculation",\s*(.*)\],\s*$', line).group(1)
+    line = next(ln for ln in APP.read_text(encoding="utf-8").splitlines()
+                if ln.strip().startswith('[tr("about.factSpec", "Speculation"),'))
+    return re.match(r'\s*\[tr\("about\.factSpec", "Speculation"\),\s*(.*)\],\s*$', line).group(1)
 
 
 class SpeculationRow(unittest.TestCase):
@@ -28,7 +35,7 @@ class SpeculationRow(unittest.TestCase):
                  "mtp": {"spec": 4, "lookup": 0, "drafting": "mtp"},
                  "old": {"spec": 4, "lookup": 3},
                  "none": {"spec": 0, "drafting": "mtp"}}
-        script = "const out = {};\n" + "".join(
+        script = TR + "const out = {};\n" + "".join(
             f"{{ const eng = {json.dumps(eng)}; out[{json.dumps(k)}] = {speculation_expression()}; }}\n" for k, eng in cases.items()) + \
             "console.log(JSON.stringify(out));\n"
         with tempfile.TemporaryDirectory() as d:

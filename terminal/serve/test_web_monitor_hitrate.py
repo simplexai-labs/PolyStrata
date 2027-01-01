@@ -14,6 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "serve" / "web"
 NODE = shutil.which("node")
 
+# The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+# code, its {placeholders} filled and the plural form by count/n. The snippets below run without i18n.js.
+TR = ("globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+      "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+      "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n")
+
 
 def requests_block(text: str) -> str:
     start = text.index("  // recent requests")
@@ -24,7 +30,7 @@ def requests_block(text: str) -> str:
 class WebTable(unittest.TestCase):
     def table(self, requests):
         app = (WEB / "app.js").read_text(encoding="utf-8")
-        script = ("const els = {}; const $ = (id) => (els[id] ||= {id, innerHTML: '', hidden: false});\n"
+        script = (TR + "const els = {}; const $ = (id) => (els[id] ||= {id, innerHTML: '', hidden: false});\n"
                   "const esc = (s) => String(s); const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d)); let reqShowAll = false;\n"
                   f"function run(requests) {{\n{requests_block(app)}\n}}\nrun({json.dumps(requests)});\n"
                   "console.log(JSON.stringify({hidden: $('req-hit').hidden, body: $('req-body').innerHTML}));")
@@ -53,7 +59,7 @@ class WebTable(unittest.TestCase):
 
     def test_the_header_cell_is_the_one_the_page_hides(self):
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        self.assertRegex(html, r'<th class="num" id="req-hit"[^>]*>VRAM hit rate</th>')
+        self.assertRegex(html, r'<th class="num" id="req-hit"[^>]*><span data-i18n="req\.colHit">VRAM hit rate</span></th>')
 
 
 if __name__ == "__main__":

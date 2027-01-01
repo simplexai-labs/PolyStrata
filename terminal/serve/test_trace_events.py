@@ -17,6 +17,12 @@ if str(TERMINAL_DIR) not in sys.path:
 
 from serve import server, telemetry  # noqa: E402
 
+# The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+# code, its {placeholders} filled and the plural form by count/n. The Monitor snippets below run without i18n.js.
+TR = ("globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+      "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+      "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n")
+
 
 def test_trace_events_args_opt_in(monkeypatch, tmp_path: Path) -> None:
     exe = tmp_path / "strata-poly"
@@ -636,7 +642,8 @@ def test_monitor_ttrace_viewer_structure_and_node_aggregation() -> None:
         return js[s:e]
 
     render_stubs = (
-        "const TTRACE_STALL_MS = 1500;\n"
+        TR
+        + "const TTRACE_STALL_MS = 1500;\n"
         "const els = {};\n"
         "const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false, dataset: {}, className: '', querySelectorAll: () => []});\n"
         "const esc = (s) => String(s);\n"
@@ -1014,7 +1021,8 @@ def test_monitor_js_backward_compatible_with_ttrace_v2() -> None:
     }
 
     script = (
-        "const TTRACE_STALL_MS = 1500;\n"
+        TR
+        + "const TTRACE_STALL_MS = 1500;\n"
         "const els = {};\n"
         "const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false, dataset: {}, className: '', querySelectorAll: () => []});\n"
         "const esc = (s) => String(s);\n"

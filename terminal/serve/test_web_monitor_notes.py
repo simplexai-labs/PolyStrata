@@ -31,7 +31,13 @@ def gpu_cards_block(text: str) -> str:
     return text[start:text.index('  spark("sp-pcie"', start)]
 
 
-STUBS = """
+# The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+# code, its {placeholders} filled and the plural form by count/n. The snippets below run without i18n.js.
+TR = ("globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+      "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+      "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n")
+
+STUBS = TR + """
 const els = {};
 const $ = (id) => (els[id] ||= {id, textContent: "", innerHTML: "", title: ""});
 const esc = (s) => String(s);

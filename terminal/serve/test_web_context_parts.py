@@ -14,6 +14,12 @@ from pathlib import Path
 WEB = Path(__file__).resolve().parent / "web"
 NODE = shutil.which("node")
 
+# The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+# code, its {placeholders} filled and the plural form by count/n. The snippets below run without i18n.js.
+TR = ("globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+      "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+      "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n")
+
 
 def function_source(text: str, name: str) -> str:
     start = text.index(f"function {name}(")
@@ -24,7 +30,7 @@ def function_source(text: str, name: str) -> str:
 class ContextParts(unittest.TestCase):
     def run_js(self, body: str):
         app = (WEB / "app.js").read_text(encoding="utf-8")
-        script = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', hidden: false, dataset: {}, style: {}, attrs: {},\n"
+        script = (TR + "const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', hidden: false, dataset: {}, style: {}, attrs: {},\n"
                   "  setAttribute(k, v) { this.attrs[k] = v; }, classList: {set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }}});\n"
                   "const kfmt = (n) => String(n); const ctxfmt = (n) => String(n);\n"
                   + function_source(app, "contextParts") + function_source(app, "renderContext") + body)
@@ -87,9 +93,10 @@ process.stdout.write(JSON.stringify({cached: seg('cached'), read: seg('read'), a
 
     def test_the_legend_and_its_words(self):
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        for k, label in (("cached", "Cached"), ("read", "Reading"), ("answer", "Answer"), ("free", "Free")):
+        for k, key, label in (("cached", "ctx.cached", "Cached"), ("read", "ctx.reading", "Reading"),
+                              ("answer", "ctx.answer", "Answer"), ("free", "ctx.free", "Free")):
             self.assertIn(f'id="ctx-row-{k}"', html)
-            self.assertIn(f"<span>{label}</span>", html)
+            self.assertIn(f'<span data-i18n="{key}">{label}</span>', html)
         for tip in ("Prompt tokens the engine already had in its cache, so they were not read again.", "Prompt tokens being read now.",
                     "Tokens of the answer written so far.", "Room left in this model&rsquo;s context window."):
             self.assertIn(f'title="{tip}"', html)

@@ -43,19 +43,19 @@ function list() {
   $("requests").replaceChildren();
   if (!visible.length) {
     const empty = document.createElement("div"); empty.className = "empty";
-    empty.textContent = records.length ? "No matching requests." : "No requests yet. API calls will appear here automatically.";
+    empty.textContent = records.length ? tr("mon.emptyMatch", "No matching requests.") : tr("mon.emptyNone", "No requests yet. API calls will appear here automatically.");
     $("requests").append(empty);
   }
   for (const r of visible) {
     const button = document.createElement("button"); button.className = `request${selected === r.id ? " selected" : ""}`;
-    button.dataset.request = r.id; button.setAttribute("aria-label", `Request ${r.id}`); button.setAttribute("aria-pressed", String(selected === r.id));
+    button.dataset.request = r.id; button.setAttribute("aria-label", tr("mon.reqLabel", "Request {id}", {id: r.id})); button.setAttribute("aria-pressed", String(selected === r.id));
     const row = document.createElement("div"); row.className = "row";
     const time = document.createElement("span"); time.textContent = new Date(r.started_at * 1000).toLocaleTimeString();
     const tag = document.createElement("span"); tag.className = `tag ${r.state}`; tag.textContent = r.state;
     row.append(time, tag);
     const endpoint = document.createElement("div"); endpoint.className = "endpoint"; endpoint.textContent = `POST ${r.path}`;
     const meta = document.createElement("div"); meta.className = "small";
-    meta.textContent = `${r.id} · ${seconds(r.wallclock_s)} · ${r.stream ? "stream" : "JSON response"}${r.http_status ? ` · HTTP ${r.http_status}` : ""}`;
+    meta.textContent = `${r.id} · ${seconds(r.wallclock_s)} · ${r.stream ? tr("mon.stream", "stream") : tr("mon.jsonResponse", "JSON response")}${r.http_status ? ` · HTTP ${r.http_status}` : ""}`;
     button.append(row, endpoint, meta);
     button.onclick = async () => { selected = r.id; detail = null; list(); await showDetail(); };
     $("requests").append(button);
@@ -64,11 +64,11 @@ function list() {
 }
 function content() {
   if (!detail) return;
-  let value = detail[pane] || (pane === "response" && detail.stream ? "Streaming response: see Output and the request error, if any." : "No content.");
+  let value = detail[pane] || (pane === "response" && detail.stream ? tr("mon.streamingResp", "Streaming response: see Output and the request error, if any.") : tr("mon.noContent", "No content."));
   if (pane === "output") { try { value = JSON.stringify(JSON.parse(value), null, 2); } catch (_) {} }
   text("content", value);
-  const note = pane === "output" && detail.error ? "Raw model output retained for diagnosis. The API returned an error." : pane === "input" ? "Original request body." : pane === "output" ? "Model answer. JSON is formatted here for readability." : pane === "reasoning" ? "Separate reasoning content, when enabled." : "API response body.";
-  text("content-note", note + (detail[`${pane}_truncated`] ? " Monitor capture truncated at 256K characters; the API response was not shortened." : ""));
+  const note = pane === "output" && detail.error ? tr("mon.noteOutputRaw", "Raw model output retained for diagnosis. The API returned an error.") : pane === "input" ? tr("mon.noteInput", "Original request body.") : pane === "output" ? tr("mon.noteOutput", "Model answer. JSON is formatted here for readability.") : pane === "reasoning" ? tr("mon.noteReasoning", "Separate reasoning content, when enabled.") : tr("mon.noteResponse", "API response body.");
+  text("content-note", note + (detail[`${pane}_truncated`] ? tr("mon.truncated", " Monitor capture truncated at 256K characters; the API response was not shortened.") : ""));
 }
 async function showDetail() {
   if (!selected) return;
@@ -96,22 +96,22 @@ async function refresh() {
     }
     const inflight = Math.max(status.activity.in_flight, records.filter(active).length);
     const loading = records.some(r => r.state === "loading");
-    text("loaded", loading ? "Loading…" : inflight ? "In use" : status.loaded ? "Loaded" : "Unloaded");
+    text("loaded", loading ? tr("mon.loading", "Loading…") : inflight ? tr("mon.inUse", "In use") : status.loaded ? tr("mon.loaded", "Loaded") : tr("mon.unloaded", "Unloaded"));
     $("model-state").className = `value ${inflight || loading ? "busy" : status.loaded ? "loaded" : ""}`;
     text("model", status.model); text("count", records.length);
-    text("active", inflight ? `${inflight} active / queued` : status.auto_load ? "Loads automatically on the next request" : "No active requests");
+    text("active", inflight ? tr("mon.activeQueued", "{n} active / queued", {n: inflight}) : status.auto_load ? tr("mon.autoLoad", "Loads automatically on the next request") : tr("mon.noActive", "No active requests"));
     const last = records.find(r => !active(r));
     text("wall", last ? seconds(last.wallclock_s) : "—"); text("speed", speed(averageDecodeSpeed(records.filter(r => !active(r)))));
     $("load").disabled = operating || Boolean(inflight) || status.loaded; $("unload").disabled = operating || Boolean(inflight) || !status.loaded;
     list(); if (selected) await showDetail();
-    text("updated", `Live · updated ${new Date().toLocaleTimeString()}`);
+    text("updated", tr("mon.liveUpdated", "Live · updated {time}", {time: new Date().toLocaleTimeString()}));
     if (!operating) notice(actionError);
-  } catch (error) { notice(error.message); text("updated", "Disconnected · retrying"); $("load").disabled = $("unload").disabled = true; }
+  } catch (error) { notice(error.message); text("updated", tr("mon.disconnected", "Disconnected · retrying")); $("load").disabled = $("unload").disabled = true; }
 }
 async function control(load) {
   actionError = "";
   operating = true; $("load").disabled = $("unload").disabled = true;
-  text("loaded", load ? "Loading…" : "Unloading…");
+  text("loaded", load ? tr("mon.loading", "Loading…") : tr("mon.unloading", "Unloading…"));
   try { await api(load ? "/load" : "/unload", {}); notice(""); }
   catch (error) { actionError = error.message; notice(actionError); }
   finally { operating = false; await refresh(); }
@@ -122,6 +122,15 @@ $("auth").onsubmit = async event => { event.preventDefault(); apiKey = $("api-ke
 $("theme").onclick = () => { const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = theme; localStorage.setItem("strata.theme", theme); };
 $("search").oninput = list; $("filter").onchange = list;
 document.querySelectorAll("[data-pane]").forEach(button => { button.onclick = () => { pane = button.dataset.pane; document.querySelectorAll("[data-pane]").forEach(b => b.setAttribute("aria-selected", String(b === button))); content(); }; });
-$("copy").onclick = async () => { try { await navigator.clipboard.writeText($("content").textContent); text("copy", "Copied"); setTimeout(() => text("copy", "Copy"), 1500); } catch (_) { notice("Clipboard unavailable; select the text to copy it."); } };
+$("copy").onclick = async () => { try { await navigator.clipboard.writeText($("content").textContent); text("copy", tr("mon.copied", "Copied")); setTimeout(() => text("copy", tr("mon.copy", "Copy")), 1500); } catch (_) { notice(tr("mon.clipboardUnavailable", "Clipboard unavailable; select the text to copy it.")); } };
 async function poll() { await refresh(); setTimeout(poll, 2000); }
-poll();
+(async () => {
+  let saved = "en";
+  try {
+    const rawLang = localStorage.getItem("strata.lang");
+    if (rawLang != null && rawLang !== "") { try { saved = JSON.parse(rawLang); } catch (e) { saved = rawLang; } }
+  } catch (e) { /* ignore */ }
+  await StrataI18n.setLanguage(saved);
+  StrataI18n.apply();
+  poll();
+})();

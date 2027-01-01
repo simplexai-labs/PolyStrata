@@ -39,6 +39,11 @@ def req_avg_update_block(text: str) -> str:
 
 
 STUBS = (
+    # The page's global tr() (serve/web/i18n.js) as an English page without a catalog has it: the English text in the
+    # code, its {placeholders} filled and the plural form by count/n. These snippets run without i18n.js.
+    "globalThis.tr = (k, e, v) => { const n = v && v.count != null ? Number(v.count) : v && v.n != null ? Number(v.n) : 1; "
+    "const t = e && typeof e === 'object' ? (n === 1 ? (e.one != null ? e.one : e.other) : (e.other != null ? e.other : e.one)) : e; "
+    "return String(t == null ? k : t).replace(/\\{(\\w+)\\}/g, (m, x) => (v && x in v ? String(v[x]) : m)); };\n"
     "const fmt = (n, d = 0) => (n == null || Number.isNaN(n) ? '–' : Number(n).toFixed(d));\n"
 )
 
@@ -168,7 +173,7 @@ class ReqAvgStructureAndDisplayOnly(unittest.TestCase):
         head = head_match.group(1)
         self.assertRegex(
             head,
-            r'<div class="req-head-left">\s*<span class="card-title">Recent requests</span>\s*'
+            r'<div class="req-head-left">\s*<span class="card-title" data-i18n="req\.title">Recent requests</span>\s*'
             r'<span class="st-badge req-avg" id="req-avg" hidden></span>\s*</div>',
         )
         self.assertIn('id="req-all"', head)

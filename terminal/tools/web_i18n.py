@@ -6,7 +6,7 @@
 The English text lives in the code (see serve/web/i18n.js):
     tr("key", "English text", vars)                          in serve/web/*.js
     tr("key", {one: "{n} chat", other: "{n} chats"}, vars)   a plural
-    <span data-i18n="key">English text</span>                in serve/web/index.html (also data-i18n-title, -label, -placeholder)
+    <span data-i18n="key">English text</span>                in serve/web/index.html and monitor.html (also data-i18n-title, -label, -placeholder)
 Both must be plain string literals (no template strings, no joined strings), so that this reader and a translator see
 the same text. serve/test_web_i18n.py runs the check.
 """
@@ -121,7 +121,8 @@ def english() -> dict:
     """Every key in serve/web with its English text; the same key twice must have the same text."""
     out: dict = {}
     sources = {p.name: js_strings(p.read_text(encoding="utf-8"), p.name) for p in sorted(WEB.glob("*.js")) if p.name != "i18n.js"}
-    sources["index.html"] = html_strings((WEB / "index.html").read_text(encoding="utf-8"))
+    for page in ("index.html", "monitor.html"):
+        sources[page] = html_strings((WEB / page).read_text(encoding="utf-8"))
     for name, found in sources.items():
         for key, value in found.items():
             if key in out and out[key] != value:

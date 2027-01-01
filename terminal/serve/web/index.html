@@ -26,11 +26,11 @@
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="true" data-tab="monitor">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n="tab.monitor">Monitor</span></button>
     <button class="st-tab" role="tab" id="tab-btn-ttrace" aria-controls="ttrace" aria-selected="false" data-tab="ttrace">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-gauge"/></svg><span>TTRACE</span></button>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-gauge"/></svg><span data-i18n="tab.ttrace">TTRACE</span></button>
     <button class="st-tab" role="tab" id="tab-btn-requests" aria-controls="view-requests" aria-selected="false" data-tab="requests">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg><span>Requests</span></button>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg><span data-i18n="tab.requests">Requests</span></button>
     <button class="st-tab" role="tab" id="tab-btn-experts" aria-controls="view-experts" aria-selected="false" data-tab="experts" hidden>
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-experts"/></svg><span>Experts</span></button>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-experts"/></svg><span data-i18n="tab.experts">Experts</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span data-i18n="tab.about">About</span></button>
   </nav>
@@ -52,18 +52,18 @@
   <section class="view view--images" id="view-images" role="tabpanel" aria-labelledby="tab-btn-images" hidden>
     <div class="about">
       <form class="st-card img-form" id="img-form">
-        <span class="card-title" id="img-title">Make an image</span>
-        <textarea class="st-input img-prompt" id="img-prompt" rows="3" placeholder="Describe the image&hellip;" aria-label="Prompt"></textarea>
+        <span class="card-title" id="img-title" data-i18n="img.title">Make an image</span>
+        <textarea class="st-input img-prompt" id="img-prompt" rows="3" data-i18n-placeholder="img.promptPlaceholder" placeholder="Describe the image&hellip;" aria-label="Prompt"></textarea>
         <div class="img-row">
-          <label class="st-field">Size
+          <label class="st-field"><span data-i18n="img.size">Size</span>
             <select class="st-input" id="img-size">
               <option>1024x1024</option><option>1536x1024</option><option>1024x1536</option>
               <option>768x768</option><option>512x512</option></select></label>
-          <label class="st-field">Seed
+          <label class="st-field"><span data-i18n="img.seed">Seed</span>
             <input class="st-input" id="img-seed" type="number" min="0" placeholder="random"></label>
-          <button type="submit" class="st-btn st-btn--primary" id="img-go">Generate</button>
+          <button type="submit" class="st-btn st-btn--primary" id="img-go" data-i18n="img.generate">Generate</button>
         </div>
-        <span class="composer-hint" id="img-hint">One image at a time; a text request waits for it (and the other way round).</span>
+        <span class="composer-hint" id="img-hint" data-i18n="img.hint">One image at a time; a text request waits for it (and the other way round).</span>
       </form>
       <div class="img-results" id="img-results"></div>
     </div>
@@ -74,17 +74,17 @@
     <div class="monitor">
       <div class="st-card state-card">
         <div class="state-card__head">
-          <span class="card-title">Model state</span>
+          <span class="card-title" data-i18n="state.title">Model state</span>
           <span class="badges" id="state-badges">
-            <span class="st-badge" data-s="idle">Idle</span>
-            <span class="st-badge" data-s="unloaded">Unloaded</span>
-            <span class="st-badge st-badge--reading" data-s="reading">Reading</span>
-            <span class="st-badge st-badge--generating" data-s="generating">Generating</span>
-            <span class="st-badge st-badge--queued" data-s="queued">Queued</span>
-            <span class="st-badge st-badge--error" data-s="error">Error</span>
+            <span class="st-badge" data-s="idle" data-i18n="state.idle">Idle</span>
+            <span class="st-badge" data-s="unloaded" data-i18n="state.unloaded">Unloaded</span>
+            <span class="st-badge st-badge--reading" data-s="reading" data-i18n="state.reading">Reading</span>
+            <span class="st-badge st-badge--generating" data-s="generating" data-i18n="state.generating">Generating</span>
+            <span class="st-badge st-badge--queued" data-s="queued" data-i18n="state.queued">Queued</span>
+            <span class="st-badge st-badge--error" data-s="error" data-i18n="state.error">Error</span>
           </span>
         </div>
-        <div class="state-card__row"><span id="state-label">Waiting for a request</span><span class="muted" id="state-detail"></span></div>
+        <div class="state-card__row"><span id="state-label" data-i18n="state.waitingRequest">Waiting for a request</span><span class="muted" id="state-detail"></span></div>
         <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
         <div class="bottleneck-banner" id="bottleneck-banner" hidden data-severity="ok">
           <span class="bottleneck-banner__dot" aria-hidden="true"></span>
@@ -98,7 +98,7 @@
 
       <div class="monitor-row">
         <div class="st-card ctx-card">
-          <span class="card-title">Context fill</span>
+          <span class="card-title" data-i18n="ctx.title">Context fill</span>
           <div class="ctx-gauge">
             <svg class="st-gauge" viewBox="0 0 120 120" aria-hidden="true">
               <circle class="st-gauge__track" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-linecap="round"
@@ -114,29 +114,29 @@
           </div>
           <!-- #4636: what fills the context window, in words as well as colour; the row of what the server does now is bold -->
           <ul class="ctx-legend">
-            <li id="ctx-row-cached" title="Prompt tokens the engine already had in its cache, so they were not read again."><span class="ctx-key ctx-key--cached"></span><span>Cached</span><span class="muted" id="ctx-leg-cached">&ndash;</span></li>
-            <li id="ctx-row-read" title="Prompt tokens being read now."><span class="ctx-key ctx-key--read"></span><span>Reading</span><span class="muted" id="ctx-leg-read">&ndash;</span></li>
-            <li id="ctx-row-answer" title="Tokens of the answer written so far."><span class="ctx-key ctx-key--answer"></span><span>Answer</span><span class="muted" id="ctx-leg-answer">&ndash;</span></li>
-            <li id="ctx-row-free" title="Room left in this model&rsquo;s context window."><span class="ctx-key ctx-key--free"></span><span>Free</span><span class="muted" id="ctx-leg-free">&ndash;</span></li>
+            <li id="ctx-row-cached" data-i18n-title="ctx.cachedTip" title="Prompt tokens the engine already had in its cache, so they were not read again."><span class="ctx-key ctx-key--cached"></span><span data-i18n="ctx.cached">Cached</span><span class="muted" id="ctx-leg-cached">&ndash;</span></li>
+            <li id="ctx-row-read" data-i18n-title="ctx.readingTip" title="Prompt tokens being read now."><span class="ctx-key ctx-key--read"></span><span data-i18n="ctx.reading">Reading</span><span class="muted" id="ctx-leg-read">&ndash;</span></li>
+            <li id="ctx-row-answer" data-i18n-title="ctx.answerTip" title="Tokens of the answer written so far."><span class="ctx-key ctx-key--answer"></span><span data-i18n="ctx.answer">Answer</span><span class="muted" id="ctx-leg-answer">&ndash;</span></li>
+            <li id="ctx-row-free" data-i18n-title="ctx.freeTip" title="Room left in this model&rsquo;s context window."><span class="ctx-key ctx-key--free"></span><span data-i18n="ctx.free">Free</span><span class="muted" id="ctx-leg-free">&ndash;</span></li>
           </ul>
-          <p class="small muted ctx-note" id="ctx-note" hidden>Waiting in the queue</p>
-          <div class="bar-row"><span>Experts in VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
+          <p class="small muted ctx-note" id="ctx-note" hidden data-i18n="ctx.queuedNote">Waiting in the queue</p>
+          <div class="bar-row"><span data-i18n="ctx.experts">Experts in VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
           <div class="st-progress"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span>System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
+          <div class="bar-row"><span data-i18n="ctx.ram">System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
           <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
-          <div class="bar-row" id="swap-row" hidden><span>System Swap</span><span class="muted" id="swap-text">&ndash;</span></div>
+          <div class="bar-row" id="swap-row" hidden><span data-i18n="ctx.swap">System Swap</span><span class="muted" id="swap-text">&ndash;</span></div>
           <div class="st-progress" id="swap-progress" hidden><div class="st-progress__bar" id="swap-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span>GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
+          <div class="bar-row"><span data-i18n="ctx.gpuTemp">GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
           <div class="st-progress" data-tone="warn"><div class="st-progress__bar" id="temp-bar" style="width:0%"></div></div>
         </div>
         <div class="st-card req-card">
-          <div class="req-head"><div class="req-head-left"><span class="card-title">Recent requests</span><span class="st-badge req-avg" id="req-avg" hidden></span></div>
-            <button class="st-btn st-btn--secondary" id="req-all" hidden>Show all</button></div>
+          <div class="req-head"><div class="req-head-left"><span class="card-title" data-i18n="req.title">Recent requests</span><span class="st-badge req-avg" id="req-avg" hidden></span></div>
+            <button class="st-btn st-btn--secondary" id="req-all" hidden data-i18n="req.showAll">Show all</button></div>
           <div class="table-wrap" id="req-wrap">
             <table class="st-table">
-              <thead><tr><th>Time</th><th>Status</th><th class="num">Prompt</th><th class="num">Reused</th><th class="num">Output</th>
-                <th class="num" title="New prompt tokens per second, excluding reused cache tokens (engine prompt time)">Prefill t/s</th><th class="num">Decode t/s</th><th class="num" id="req-hit" title="While writing the answer: the share of the experts looked up that were already in VRAM. Experts the GPU read over PCIe (--pcie-frac) are not counted in it; their share of all routed experts is shown after it (+N% PCIe)">VRAM hit rate</th><th class="num">Duration</th></tr></thead>
-              <tbody id="req-body"><tr><td colspan="9" class="muted">No requests yet</td></tr></tbody>
+              <thead><tr><th data-i18n="req.colTime">Time</th><th data-i18n="req.colStatus">Status</th><th class="num" data-i18n="req.colPrompt">Prompt</th><th class="num" data-i18n="req.colReused">Reused</th><th class="num" data-i18n="req.colOutput">Output</th>
+                <th class="num" data-i18n-title="req.colPrefillTip" title="New prompt tokens per second, excluding reused cache tokens (engine prompt time)"><span data-i18n="req.colPrefill">Prefill t/s</span></th><th class="num" data-i18n="req.colDecode">Decode t/s</th><th class="num" id="req-hit" data-i18n-title="req.colHitTip" title="While writing the answer: the share of the experts looked up that were already in VRAM. Experts the GPU read over PCIe (--pcie-frac) are not counted in it; their share of all routed experts is shown after it (+N% PCIe)"><span data-i18n="req.colHit">VRAM hit rate</span></th><th class="num" data-i18n="req.colDuration">Duration</th></tr></thead>
+              <tbody id="req-body"><tr><td colspan="9" class="muted" data-i18n="req.empty">No requests yet</td></tr></tbody>
             </table>
           </div>
           <p class="muted req-totals" id="req-totals"></p>
@@ -144,11 +144,11 @@
       </div>
 
       <div class="st-card cc-card" id="cc-card">
-        <div class="req-head"><span class="card-title">Conversation cache</span><span class="muted small" id="cc-sum"></span></div>
+        <div class="req-head"><span class="card-title" data-i18n="cc.title">Conversation cache</span><span class="muted small" id="cc-sum"></span></div>
         <div class="cc-bars" id="cc-bars" hidden>
-          <div><div class="bar-row"><span>Parked conversations</span><span class="muted" id="cc-slots-text">&ndash;</span></div>
+          <div><div class="bar-row"><span data-i18n="cc.parked">Parked conversations</span><span class="muted" id="cc-slots-text">&ndash;</span></div>
             <div class="st-progress"><div class="st-progress__bar" id="cc-slots-bar" style="width:0%"></div></div></div>
-          <div><div class="bar-row"><span>Their memory (RAM)</span><span class="muted" id="cc-mem-text">&ndash;</span></div>
+          <div><div class="bar-row"><span data-i18n="cc.memory">Their memory (RAM)</span><span class="muted" id="cc-mem-text">&ndash;</span></div>
             <div class="st-progress"><div class="st-progress__bar" id="cc-mem-bar" style="width:0%"></div></div></div>
         </div>
         <dl class="facts" id="cc-facts"></dl>
@@ -159,13 +159,13 @@
         <div class="ttrace-head">
           <button class="ttrace-toggle" id="ttrace-toggle" type="button" aria-expanded="false" aria-controls="ttrace-body">
             <span class="ttrace-chev" aria-hidden="true">&#9656;</span>
-            <span class="card-title">TTRACE Bottlenecks</span>
+            <span class="card-title" data-i18n="ttrace.title">TTRACE Bottlenecks</span>
             <span class="st-badge ttrace-mode" id="ttrace-mode" hidden></span>
-            <span class="muted small ttrace-meta" id="ttrace-meta">Click to inspect prefill &amp; decode stalls</span>
+            <span class="muted small ttrace-meta" id="ttrace-meta" data-i18n="ttrace.meta">Click to inspect prefill &amp; decode stalls</span>
           </button>
           <div class="ttrace-actions" id="ttrace-actions" hidden>
-            <label class="ttrace-auto small muted"><input type="checkbox" id="ttrace-auto" checked> Auto (3s)</label>
-            <button class="st-btn st-btn--secondary" id="ttrace-refresh" type="button">Refresh</button>
+            <label class="ttrace-auto small muted"><input type="checkbox" id="ttrace-auto" checked> <span data-i18n="ttrace.auto">Auto (3s)</span></label>
+            <button class="st-btn st-btn--secondary" id="ttrace-refresh" type="button" data-i18n="ttrace.refresh">Refresh</button>
           </div>
         </div>
         <div class="ttrace-body" id="ttrace-body" hidden>
@@ -173,19 +173,19 @@
           <div class="ttrace-kpis" id="ttrace-kpis" hidden></div>
           <div class="ttrace-bars" id="ttrace-bars" hidden></div>
           <div class="ttrace-tabs" id="ttrace-tabs" role="tablist" aria-label="TTRACE tables" hidden>
-            <button class="st-btn st-btn--secondary ttrace-subtab is-active" type="button" role="tab" aria-selected="true" data-tt-tab="prefill">Slowest Prefill</button>
-            <button class="st-btn st-btn--secondary ttrace-subtab" type="button" role="tab" aria-selected="false" data-tt-tab="decode">Slowest Decode</button>
-            <button class="st-btn st-btn--secondary ttrace-subtab" type="button" role="tab" aria-selected="false" data-tt-tab="requests">Recent Requests</button>
+            <button class="st-btn st-btn--secondary ttrace-subtab is-active" type="button" role="tab" aria-selected="true" data-tt-tab="prefill" data-i18n="ttrace.tabPrefill">Slowest Prefill</button>
+            <button class="st-btn st-btn--secondary ttrace-subtab" type="button" role="tab" aria-selected="false" data-tt-tab="decode" data-i18n="ttrace.tabDecode">Slowest Decode</button>
+            <button class="st-btn st-btn--secondary ttrace-subtab" type="button" role="tab" aria-selected="false" data-tt-tab="requests" data-i18n="ttrace.tabRequests">Recent Requests</button>
           </div>
           <div class="table-wrap ttrace-table-wrap" id="ttrace-table-wrap" hidden></div>
         </div>
       </div>
 
       <div class="st-card mcp-card" id="mcp-card" hidden>
-        <div class="req-head"><span class="card-title">MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
+        <div class="req-head"><span class="card-title" data-i18n="mcp.title">MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
         <div class="mcp-list" id="mcp-list"></div>
-        <p class="muted small mcp-note">Their tools run on this PC with your rights, when the model decides to call them
-          (only for requests that ask for them with <code>"strata_mcp": true</code>).</p>
+        <p class="muted small mcp-note"><span data-i18n="mcp.note">Their tools run on this PC with your rights, when the model decides to call them</span>
+          <span data-i18n="mcp.noteOnly">(only for requests that ask for them with</span> <code>"strata_mcp": true</code><span data-i18n="mcp.noteClose">.</span></p>
       </div>
     </div>
   </section>
@@ -194,18 +194,17 @@
   <section class="view view--requests" id="view-requests" role="tabpanel" aria-labelledby="tab-btn-requests" hidden>
     <div class="about" id="requests-on" hidden>
       <div class="st-card">
-        <span class="card-title">The API monitor</span>
-        <p class="muted">The last 100 requests from every client, with their prompts, answers and timings. It opens in a tab
+        <span class="card-title" data-i18n="reqapi.title">The API monitor</span>
+        <p class="muted" data-i18n="reqapi.desc">The last 100 requests from every client, with their prompts, answers and timings. It opens in a tab
           of its own.</p>
-        <p><a class="st-btn st-btn--primary" id="requests-open" href="api-monitor" target="_blank" rel="noopener">Open the API monitor</a></p>
+        <p><a class="st-btn st-btn--primary" id="requests-open" href="api-monitor" target="_blank" rel="noopener" data-i18n="reqapi.open">Open the API monitor</a></p>
       </div>
     </div>
     <div class="about" id="requests-off" hidden>
       <div class="st-card">
-        <span class="card-title">The API monitor is off</span>
-        <p class="muted">It keeps the last 100 requests' prompts and answers in memory, so it is off by default. To turn it
-          on, add <code>"api_monitor": true</code> to the model's config file (<code>strata-&lt;model&gt;.json</code>) or
-          start the server with <code>--api-monitor</code>, then restart it.</p>
+        <span class="card-title" data-i18n="reqapi.offTitle">The API monitor is off</span>
+        <p class="muted"><span data-i18n="reqapi.offWhy">It keeps the last 100 requests' prompts and answers in memory, so it is off by default.</span>
+          <span data-i18n="reqapi.offHowOpen">To turn it on, add</span> <code>"api_monitor": true</code> <span data-i18n="reqapi.offHowCfg">to the model's config file (</span><code>strata-&lt;model&gt;.json</code><span data-i18n="reqapi.offHowClose">)</span> <span data-i18n="reqapi.offHowOr">or start the server with</span> <code>--api-monitor</code><span data-i18n="reqapi.offHowRestart">, then restart it.</span></p>
       </div>
     </div>
   </section>
@@ -214,11 +213,11 @@
   <section class="view view--experts" id="view-experts" role="tabpanel" aria-labelledby="tab-btn-experts" hidden>
     <div class="experts">
       <div class="st-card experts-card">
-        <span class="card-title">Experts</span>
+        <span class="card-title" data-i18n="experts.title">Experts</span>
         <p class="muted small" id="experts-saved"></p>
         <p class="small" id="experts-error"></p>
         <div class="experts-grid-wrap"><canvas id="experts-grid" hidden></canvas></div>
-        <p class="muted small">Darker means the model used that expert more.</p>
+        <p class="muted small" data-i18n="experts.legend">Darker means the model used that expert more.</p>
         <p class="small experts-tip" id="experts-tip" aria-live="polite"></p>
       </div>
     </div>
@@ -228,39 +227,39 @@
   <section class="view view--about" id="view-about" role="tabpanel" aria-labelledby="tab-btn-about" hidden>
     <div class="about">
       <div class="st-card">
-        <span class="card-title">Model and engine</span>
+        <span class="card-title" data-i18n="about.engineTitle">Model and engine</span>
         <dl class="facts" id="facts-engine"></dl>
       </div>
       <div class="st-card">
-        <span class="card-title">This PC</span>
+        <span class="card-title" data-i18n="about.pcTitle">This PC</span>
         <dl class="facts" id="facts-hw"></dl>
       </div>
       <div class="st-card">
-        <span class="card-title">Connect your tools</span>
-        <p class="muted">Any OpenAI- or Anthropic-compatible client works with these addresses.</p>
+        <span class="card-title" data-i18n="about.toolsTitle">Connect your tools</span>
+        <p class="muted" data-i18n="about.toolsDesc">Any OpenAI- or Anthropic-compatible client works with these addresses.</p>
         <dl class="facts" id="facts-api"></dl>
       </div>
       <div class="st-card">
-        <span class="card-title">Settings</span>
+        <span class="card-title" data-i18n="about.settingsTitle">Settings</span>
         <div class="st-field">
-          <label class="st-label" for="api-key">API key <output>only if the server was started with one</output></label>
-          <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="Not needed">
+          <label class="st-label" for="api-key"><span data-i18n="about.apiKey">API key</span> <output data-i18n="about.apiKeyHint">only if the server was started with one</output></label>
+          <input class="st-input" id="api-key" type="password" autocomplete="off" data-i18n-placeholder="about.apiKeyPlaceholder" placeholder="Not needed">
         </div>
         <div class="st-field">
           <label class="st-label" for="lang"><span data-i18n="settings.language">Language</span></label>
           <select class="st-input" id="lang"></select>
         </div>
-        <div class="toggle-row"><span>Dark theme</span>
-          <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme"></button></div>
-        <p class="muted small">Settings and the key are kept in this browser only.
-          <a href="https://github.com/VecSzn/PolyStrata" target="_blank" rel="noopener noreferrer">PolyStrata on GitHub</a></p>
+        <div class="toggle-row"><span data-i18n="about.darkTheme">Dark theme</span>
+          <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" data-i18n-label="about.darkTheme" aria-label="Dark theme"></button></div>
+        <p class="muted small"><span data-i18n="about.storageNote">Settings and the key are kept in this browser only.</span>
+          <a href="https://github.com/VecSzn/PolyStrata" target="_blank" rel="noopener noreferrer" data-i18n="header.github">PolyStrata on GitHub</a></p>
       </div>
       <div class="st-card cfg-card" id="cfg-card" hidden>
-        <div class="req-head"><span class="card-title">Model settings</span><span class="muted small" id="cfg-file"></span></div>
-        <p class="muted small">Kept in the model's run config for every client. An empty field is the default. They
+        <div class="req-head"><span class="card-title" data-i18n="cfg.title">Model settings</span><span class="muted small" id="cfg-file"></span></div>
+        <p class="muted small" data-i18n="cfg.note">Kept in the model's run config for every client. An empty field is the default. They
           take effect the next time the model starts (close PolyStrata's window and start it again).</p>
         <form class="cfg-form" id="cfg-form"></form>
-        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button">Save</button>
+        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button" data-i18n="cfg.save">Save</button>
           <span class="muted small" id="cfg-msg" role="status"></span></div>
       </div>
     </div>

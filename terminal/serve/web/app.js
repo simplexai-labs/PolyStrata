@@ -73,15 +73,15 @@ $("cvec-btn").onclick = async () => {
     const b = await r.json().catch(() => ({}));
     if (r.ok) {
       health.cvec = b;
-      $("cvec-btn").textContent = on ? "cvec: on" : "cvec: off";
-      $("cvec-btn").title = on ? "Control vector on — click to turn off for all requests"
-                               : "Control vector off — click to turn on";
-      toast("success", on ? "Control vector on" : "Control vector off", "Applies to all requests until changed.");
+      $("cvec-btn").textContent = on ? tr("cvec.btnOn", "cvec: on") : tr("cvec.btnOff", "cvec: off");
+      $("cvec-btn").title = on ? tr("cvec.onTitle", "Control vector on — click to turn off for all requests")
+                               : tr("cvec.offTitle", "Control vector off — click to turn on");
+      toast("success", on ? tr("cvec.on", "Control vector on") : tr("cvec.off", "Control vector off"), tr("cvec.toastNote", "Applies to all requests until changed."));
     } else {
-      toast("error", "Control vector toggle failed", (b.error && b.error.message) || `HTTP ${r.status}`);
+      toast("error", tr("cvec.fail", "Control vector toggle failed"), (b.error && b.error.message) || `HTTP ${r.status}`);
     }
   } catch (e) {
-    toast("error", "Control vector toggle failed", "The server did not answer.");
+    toast("error", tr("cvec.fail", "Control vector toggle failed"), tr("model.noAnswer", "The server did not answer."));
   }
 };
 
@@ -141,8 +141,8 @@ function saveApiKey(notify = false) {
   apiKey = $("api-key").value.trim();                // usable even when browser storage is blocked or full
   const saved = store.set("apikey", apiKey);
   if (notify) {
-    if (saved) toast("success", "API key saved", "Kept in this browser only.");
-    else toast("warn", "API key used for this page only", "Browser storage is unavailable. Enter it again after reloading.");
+    if (saved) toast("success", tr("apikey.saved", "API key saved"), tr("apikey.savedNote", "Kept in this browser only."));
+    else toast("warn", tr("apikey.pageOnly", "API key used for this page only"), tr("apikey.pageOnlyNote", "Browser storage is unavailable. Enter it again after reloading."));
   }
 }
 $("api-key").oninput = () => saveApiKey();
@@ -156,9 +156,9 @@ async function loadHealth() {
     if (cvBtn) {
       const cv = health.cvec || {};
       cvBtn.hidden = !cv.loaded;                       // no vector loaded: no switch at all
-      cvBtn.textContent = cv.enabled ? "cvec: on" : "cvec: off";
-      cvBtn.title = cv.enabled ? "Control vector on — click to turn off for all requests"
-                               : "Control vector off — click to turn on";
+      cvBtn.textContent = cv.enabled ? tr("cvec.btnOn", "cvec: on") : tr("cvec.btnOff", "cvec: off");
+      cvBtn.title = cv.enabled ? tr("cvec.onTitle", "Control vector on — click to turn off for all requests")
+                               : tr("cvec.offTitle", "Control vector off — click to turn on");
     }
 
     $("tab-btn-images").hidden = !health.image_generation;
@@ -214,24 +214,24 @@ $("model-select").onchange = async () => {
 
 // ------------------------------------------------------------------ Monitor
 const METRICS = [
-  {key: "model", label: "Model", icon: "info", unit: ""},
-  {key: "speed", label: "Speed", icon: "gauge", unit: "t/s", series: "tok_s"},
+  {key: "model", label: tr("metric.model", "Model"), icon: "info", unit: ""},
+  {key: "speed", label: tr("metric.speed", "Speed"), icon: "gauge", unit: "t/s", series: "tok_s"},
   // #5484: what the load is (NVML, amdgpu and the Mac report time busy, not compute in use)
-  {key: "gpu", label: "GPU load", icon: "gpu", unit: "%", series: "gpu_util", max: 100,
-   hint: "Share of the time the GPU had work to do. It does not say how much of its compute is in use."},
-  {key: "vram", label: "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
-  {key: "temp", label: "GPU temp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
-  {key: "power", label: "Power", icon: "bolt", unit: "W", series: "gpu_power"},
-  {key: "pcie", label: "PCIe", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
-  {key: "cpu", label: "CPU", icon: "cpu", unit: "%", series: "cpu", max: 100},
-  {key: "disk", label: "Disk read", icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
+  {key: "gpu", label: tr("metric.gpu", "GPU load"), icon: "gpu", unit: "%", series: "gpu_util", max: 100,
+   hint: tr("metric.gpuHint", "Share of the time the GPU had work to do. It does not say how much of its compute is in use.")},
+  {key: "vram", label: tr("metric.vram", "VRAM"), icon: "layers", unit: "GB", series: "gpu_mem_used"},
+  {key: "temp", label: tr("metric.temp", "GPU temp"), icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
+  {key: "power", label: tr("metric.power", "Power"), icon: "bolt", unit: "W", series: "gpu_power"},
+  {key: "pcie", label: tr("metric.pcie", "PCIe"), icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
+  {key: "cpu", label: tr("metric.cpu", "CPU"), icon: "cpu", unit: "%", series: "cpu", max: 100},
+  {key: "disk", label: tr("metric.disk", "Disk read"), icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
 ];
 $("metrics").innerHTML = METRICS.map((m) => `
   <div class="st-card metric-card${m.key === "model" ? " model-card" : ""}"><div class="st-metric">
     <span class="st-metric__label" id="ml-${m.key}"${m.hint ? ` title="${esc(m.hint)}"` : ""}>${icon(m.icon, "st-icon st-icon--sm")}${esc(m.label)}</span>
     ${m.key === "speed" ? `<div class="speed-values">
-      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">Decode</span><span class="st-metric__sub speed-range" id="sr-speed"></span></div>
-      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">Prefill</span><span class="st-metric__sub speed-range" id="sr-prefill"></span></div>
+      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">${tr("metric.decode", "Decode")}</span><span class="st-metric__sub speed-range" id="sr-speed"></span></div>
+      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">${tr("metric.prefill", "Prefill")}</span><span class="st-metric__sub speed-range" id="sr-prefill"></span></div>
     </div>` : m.key === "model" ? `<span class="st-metric__value model-card__name" id="mv-model">–</span>
     <span class="st-metric__sub" id="ms-model"></span>` : `<span class="st-metric__value" id="mv-${m.key}">–</span>
     <span class="st-metric__sub" id="ms-${m.key}"></span>${m.key === "temp" || m.key === "power" ? `<span class="st-metric__sub speed-range" id="sr-${m.key}"></span>` : ""}`}
@@ -467,7 +467,7 @@ function render(m) {
 function since(t) {
   if (!t) return "";
   const s = Math.max(0, Date.now() / 1000 - t);
-  return s < 60 ? "just now" : s < 3600 ? `${fmt(s / 60)} min ago` : `${fmt(s / 3600, 1)} h ago`;
+  return s < 60 ? tr("since.justNow", "just now") : s < 3600 ? tr("since.minAgo", "{n} min ago", {n: fmt(s / 60)}) : tr("since.hAgo", "{n} h ago", {n: fmt(s / 3600, 1)});
 }
 function renderConvCache(c) {
   $("cc-card").hidden = !c;
@@ -481,28 +481,28 @@ function renderConvCache(c) {
     $("cc-mem-text").textContent = `${gb(c.bytes)} / ${gb(budget)} GB`;
     $("cc-mem-bar").style.width = pct(c.bytes, budget);
   }
-  $("cc-sum").textContent = c.requests ? `${fmt(c.requests_reused)} of ${fmt(c.requests)} requests reused part of their prompt` : "";
-  const share = c.prompt_tokens ? ` (${fmt((100 * c.reused_tokens) / c.prompt_tokens)}% of all prompt tokens)` : "";
-  const event = c.last_event ? `${c.last_event === "parked" ? "Parked" : "Restored"} ${fmt(c.last_tokens)} tokens, ${since(c.last_at)}` : null;
+  $("cc-sum").textContent = c.requests ? tr("cc.sum", "{reused} of {total} requests reused part of their prompt", {reused: fmt(c.requests_reused), total: fmt(c.requests)}) : "";
+  const share = c.prompt_tokens ? tr("cc.share", " ({pct}% of all prompt tokens)", {pct: fmt((100 * c.reused_tokens) / c.prompt_tokens)}) : "";
+  const event = c.last_event ? tr("cc.event", "{kind} {tokens} tokens, {since}", {kind: c.last_event === "parked" ? tr("cc.parkedEvent", "Parked") : tr("cc.restoredEvent", "Restored"), tokens: fmt(c.last_tokens), since: since(c.last_at)}) : null;
   facts($("cc-facts"), [
-    ["Last request", c.last_prompt != null ? `${fmt(c.last_reused || 0)} of ${fmt(c.last_prompt)} prompt tokens reused` : null],
-    ["Reused since start", c.requests ? `${fmt(c.reused_tokens)} tokens${share}` : null],
-    ["Parked / restored", c.enabled ? `${fmt(c.parks)} / ${fmt(c.restores)}${c.evictions ? ` · ${fmt(c.evictions)} evicted` : ""}` : null],
-    ["Last switch", c.enabled ? event : null],
+    [tr("cc.factLast", "Last request"), c.last_prompt != null ? tr("cc.factLastVal", "{reused} of {prompt} prompt tokens reused", {reused: fmt(c.last_reused || 0), prompt: fmt(c.last_prompt)}) : null],
+    [tr("cc.factReused", "Reused since start"), c.requests ? tr("cc.factReusedVal", "{tokens} tokens{share}", {tokens: fmt(c.reused_tokens), share}) : null],
+    [tr("cc.factParked", "Parked / restored"), c.enabled ? tr("cc.factParkedVal", "{parks} / {restores}{evicted}", {parks: fmt(c.parks), restores: fmt(c.restores), evicted: c.evictions ? tr("cc.evicted", " · {n} evicted", {n: fmt(c.evictions)}) : ""}) : null],
+    [tr("cc.factLastSwitch", "Last switch"), c.enabled ? event : null],
   ]);
   $("cc-note").textContent = c.enabled
-    ? "A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full."
-    : "The engine keeps the last conversation's state, so a follow-up reads only what is new. To keep several conversations (agents taking turns), add \"--conversation-cache-mib\", \"8192\" to the run config's args (docs/DETAILS.md).";
+    ? tr("cc.noteOn", "A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full.")
+    : tr("cc.noteOff", "The engine keeps the last conversation's state, so a follow-up reads only what is new. To keep several conversations (agents taking turns), add \"--conversation-cache-mib\", \"8192\" to the run config's args (docs/DETAILS.md).");
 }
 
 function renderTotals(t) {
   if (!t || !t.requests) return "";
   const since = new Date(t.since * 1000).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
   const read = t.prompt_tokens - t.reused;
-  const pSpeed = t.prompt_ms > 0 && read > 0 ? ` at ${fmt(read / (t.prompt_ms / 1000))} tok/s` : "";
-  const oSpeed = t.decode_ms > 0 && t.output_tokens > 0 ? ` at ${fmt(t.output_tokens / (t.decode_ms / 1000), 1)} tok/s` : "";
-  return `Since ${since}: ${fmt(t.requests)} requests · ${fmt(read)} prompt tokens read${pSpeed} (${fmt(t.reused)} reused) · ` +
-         `${fmt(t.output_tokens)} written${oSpeed}`;
+  const pSpeed = t.prompt_ms > 0 && read > 0 ? tr("totals.speed", " at {rate} tok/s", {rate: fmt(read / (t.prompt_ms / 1000))}) : "";
+  const oSpeed = t.decode_ms > 0 && t.output_tokens > 0 ? tr("totals.speed", " at {rate} tok/s", {rate: fmt(t.output_tokens / (t.decode_ms / 1000), 1)}) : "";
+  return tr("totals.line", "Since {since}: {requests} requests · {read} prompt tokens read{pSpeed} ({reused} reused) · {written} written{oSpeed}",
+            {since, requests: fmt(t.requests), read: fmt(read), pSpeed, reused: fmt(t.reused), written: fmt(t.output_tokens), oSpeed});
 }
 function renderReqAvg(t) {
   if (!t || !(t.requests > 0) || !(t.decode_ms > 0) || !(t.output_tokens > 0)) return null;
@@ -511,9 +511,10 @@ function renderReqAvg(t) {
   const read = Math.max(0, (t.prompt_tokens || 0) - (t.reused || 0));
   const prefill = t.prompt_ms > 0 && read > 0 ? read / (t.prompt_ms / 1000) : null;
   return {
-    text: `Avg ${fmt(decode, 1)} tok/s`,
-    title: `Token-weighted average decode speed across ${fmt(t.requests)} requests (${fmt(t.output_tokens)} tokens in ${fmt(t.decode_ms / 1000, 1)} s)` +
-           (prefill != null && Number.isFinite(prefill) ? ` · Prefill avg ${fmt(prefill)} tok/s` : ""),
+    text: tr("avg.decode", "Avg {decode} tok/s", {decode: fmt(decode, 1)}),
+    title: tr("avg.title", "Token-weighted average decode speed across {requests} requests ({tokens} tokens in {secs} s){prefill}",
+      {requests: fmt(t.requests), tokens: fmt(t.output_tokens), secs: fmt(t.decode_ms / 1000, 1),
+       prefill: prefill != null && Number.isFinite(prefill) ? tr("avg.prefill", " · Prefill avg {rate} tok/s", {rate: fmt(prefill)}) : ""}),
   };
 }
 /* The machine's PCIe link for the PCIe card: with several cards the one with the slowest link (gpu_pcie_bottleneck, which the server names
@@ -559,8 +560,8 @@ function fillSpeedRange() {
   const range = speedRange([...speedWin.values()]);
   for (const [id, key, d] of [["sr-speed", "decode", 1], ["sr-prefill", "prefill", 0]]) {
     const r = range[key], el = $(id);
-    el.textContent = r ? `min ${fmt(r.min, d)} · max ${fmt(r.max, d)}` : "";
-    el.title = r ? `The slowest and the fastest of the last ${fmt(r.n)} requests. The server keeps up to 500.` : "";
+    el.textContent = r ? tr("range.minMax", "min {min} · max {max}", {min: fmt(r.min, d), max: fmt(r.max, d)}) : "";
+    el.title = r ? tr("range.title", "The slowest and the fastest of the last {n} requests. The server keeps up to 500.", {n: fmt(r.n)}) : "";
   }
 }
 // Power and temperature averages (#4968): a sample is taken at each poll while the server is working (queued, reading or generating;
@@ -596,16 +597,16 @@ function sampleHw(hw, working, key) {
   const avg = hwAverages(hwWin), span = spanText(avg.seconds);
   const pe = $("sr-power");
   if (pe) {
-    pe.textContent = avg.power != null ? `avg ${fmt(avg.power)} W` : "";
-    pe.title = avg.power != null ? `Average power while the server was working, over the ${span} this page has watched. Idle time is left out.` : "";
+    pe.textContent = avg.power != null ? tr("power.avg", "avg {power} W", {power: fmt(avg.power)}) : "";
+    pe.title = avg.power != null ? tr("power.title", "Average power while the server was working, over the {span} this page has watched. Idle time is left out.", {span}) : "";
   }
   const te = $("sr-temp");
   if (te) {
     const any = avg.temps.some((x) => x != null);
-    te.textContent = any ? `avg ${avg.temps.map((x) => (x == null ? "–" : fmt(x))).join(" / ")}` : "";
+    te.textContent = any ? tr("temp.avg", "avg {temps}", {temps: avg.temps.map((x) => (x == null ? "–" : fmt(x))).join(" / ")}) : "";
     const names = hwWin.length ? hwWin[hwWin.length - 1].names : [];
     const detail = avg.temps.map((x, i) => (x == null || !names[i] ? null : `${names[i]}: ${fmt(x)} °C`)).filter(Boolean).join(" · ");
-    te.title = any ? `${detail ? detail + "\n" : ""}Average temperature of each card while the server was working, over the ${span} this page has watched. Idle time is left out.` : "";
+    te.title = any ? tr("temp.title", "{detail}Average temperature of each card while the server was working, over the {span} this page has watched. Idle time is left out.", {detail: detail ? detail + "\n" : "", span}) : "";
   }
 }
 
@@ -661,21 +662,21 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
     b.classList.toggle("on", lit);
   }
   const prog = $("state-progress");
-  let label = "Waiting for a request", detail = "", pct = 0;
+  let label = tr("state.waitingRequest", "Waiting for a request"), detail = "", pct = 0;
   if (modelOp === "load") {
-    label = "Loading";
+    label = tr("state.loading", "Loading");
     delete prog.dataset.tone;
-    detail = "The model is loading.";
+    detail = tr("state.detailLoading", "The model is loading.");
   } else if (imageNow && (live.state === "unloaded" || live.state === "reading" || live.state === "generating" || live.state === "idle")) {
-    label = live.state === "unloaded" ? "Loading" : "Generating image";
+    label = live.state === "unloaded" ? tr("state.loading", "Loading") : tr("state.imageGenerating", "Generating image");
     delete prog.dataset.tone;
-    detail = live.state === "unloaded" ? "The model is loading." : "An image is generating. It finishes on its own.";
+    detail = live.state === "unloaded" ? tr("state.detailLoading", "The model is loading.") : tr("state.detailImage", "An image is generating. It finishes on its own.");
   } else if (modelOp === "unload") {
-    label = "Unloading";
+    label = tr("state.unloading", "Unloading");
     delete prog.dataset.tone;
-    detail = "Freeing the GPU.";
+    detail = tr("state.detailFreeing", "Freeing the GPU.");
   } else if (live.state === "reading") {
-    label = "Reading prompt";
+    label = tr("state.readingPrompt", "Reading prompt");
     prog.dataset.tone = "info";
     if (live.prompt_total) {
       pct = (100 * live.prompt_read) / live.prompt_total;
@@ -684,17 +685,17 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
       detail = `${fmt(live.prompt_tokens)} tokens`;
     }
   } else if (live.state === "generating") {
-    label = live.phase ? live.phase[0].toUpperCase() + live.phase.slice(1) : "Generating";
+    label = live.phase ? live.phase[0].toUpperCase() + live.phase.slice(1) : tr("state.generating", "Generating");
     delete prog.dataset.tone;
     pct = live.max_tokens ? Math.min(100, (100 * live.generated) / live.max_tokens) : 0;
     detail = `${fmt(live.generated)} tokens · ${fmt(live.tok_s, 1)} tok/s`;
   } else if (live.state === "unloaded") {
-    label = "Unloaded";
+    label = tr("state.unloaded", "Unloaded");
     delete prog.dataset.tone;
-    detail = "Load brings it back. A message does too.";
+    detail = tr("state.detailReload", "Load brings it back. A message does too.");
   } else if (last) {
     delete prog.dataset.tone;
-    detail = `last: ${fmt(last.output_tokens)} tokens${last.decode_tok_s ? ` at ${fmt(last.decode_tok_s, 1)} tok/s` : ""}`;
+    detail = tr("state.lastPrefix", "last: {tokens} tokens{speed}", {tokens: fmt(last.output_tokens), speed: last.decode_tok_s ? ` at ${fmt(last.decode_tok_s, 1)} tok/s` : ""});
   }
   $("state-label").textContent = label;
   $("state-detail").textContent = detail;
@@ -708,11 +709,11 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
   const avgPrefill = totals && totals.prompt_ms > 0 && readTokens > 0 ? readTokens / (totals.prompt_ms / 1000) : null;
   const speed = live.state === "generating" ? live.tok_s : avgDecode != null ? avgDecode : last ? last.decode_tok_s : null;
   setMetric("speed", speed == null ? null : fmt(speed, 1), "t/s",
-            live.state === "generating" ? "Decode now" : avgDecode != null ? "Decode · run average" : last ? "Decode last request" : "Decode");
+            live.state === "generating" ? tr("decode.now", "Decode now") : avgDecode != null ? tr("decode.avg", "Decode · run average") : last ? tr("decode.last", "Decode last request") : tr("metric.decode", "Decode"));
   const prefill = live.state !== "idle" ? live.prefill_tok_s_mean
                 : avgPrefill != null ? avgPrefill : last && last.prompt_ms > 0 ? Math.max(0, last.prompt_tokens - (last.reused || 0)) / (last.prompt_ms / 1000) : null;
   setMetric("prefill", prefill == null ? null : fmt(prefill), "t/s",
-            live.state === "reading" ? "Prefill now" : live.state === "generating" ? "Prefill this request" : avgPrefill != null ? "Prefill · run average" : last ? "Prefill last request" : "Prefill");
+            live.state === "reading" ? tr("prefill.now", "Prefill now") : live.state === "generating" ? tr("prefill.this", "Prefill this request") : avgPrefill != null ? tr("prefill.avg", "Prefill · run average") : last ? tr("prefill.last", "Prefill last request") : tr("metric.prefill", "Prefill"));
   spark("sp-speed", h.tok_s);
   spark("sp-prefill", h.prefill_tok_s_mean);
   if (speedWinSince !== (totals && totals.since)) { speedWin = new Map(); speedWinSince = totals && totals.since; pullSpeedWindow(); }
@@ -723,7 +724,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
   const per = (f) => (hw.gpus || []).map((g) => `GPU ${g.index} ${f(g)}`).join(" · ");
   const multi = (hw.gpus || []).length > 1;
   setMetric("gpu", hw.gpu_util == null ? null : fmt(hw.gpu_util), "%",
-            multi ? per((g) => (g.util == null ? "–" : `${fmt(g.util)}%`)) : st.gpu_name || (st.gpu_note ? "not available" : ""));
+            multi ? per((g) => (g.util == null ? "–" : `${fmt(g.util)}%`)) : st.gpu_name || (st.gpu_note ? tr("hw.unavailable", "not available") : ""));
   spark("sp-gpu", h.gpu_util, 100);
   const hasVramAlloc = !multi && (hw.gpu_mem_alloc != null || (eng.vram_used_mib || 0) > 0);
   let vramSub, vramTip = "";
@@ -731,15 +732,15 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
     vramSub = per((g) => (g.mem_used == null ? "–" : `${gb(g.mem_used)} GB`));
   } else if (hasVramAlloc) {
     const parts = [];
-    if ((eng.vram_used_mib || 0) > 0) parts.push(`Engine ${gb(eng.vram_used_mib * 1048576)} GB`);
-    if (hw.gpu_mem_alloc != null) parts.push(`Alloc ${gb(hw.gpu_mem_alloc)} GB`);
-    if (eng.expert_slots) parts.push(`${fmt(eng.expert_slots)} experts`);
+    if ((eng.vram_used_mib || 0) > 0) parts.push(tr("vram.engine", "Engine {gb} GB", {gb: gb(eng.vram_used_mib * 1048576)}));
+    if (hw.gpu_mem_alloc != null) parts.push(tr("vram.alloc", "Alloc {gb} GB", {gb: gb(hw.gpu_mem_alloc)}));
+    if (eng.expert_slots) parts.push(tr("vram.experts", "{n} experts", {n: fmt(eng.expert_slots)}));
     vramSub = parts.join(" · ");
     vramTip = hw.gpu_mem_alloc != null
-      ? "Main figure is resident GPU memory (In use). Engine and Alloc show Metal allocated buffers; when Alloc is much higher than In use, macOS may have compressed or paged out GPU buffers under memory pressure."
-      : "Main figure is GPU memory in use. Engine shows buffers allocated by the inference engine.";
+      ? tr("vram.tipMac", "Main figure is resident GPU memory (In use). Engine and Alloc show Metal allocated buffers; when Alloc is much higher than In use, macOS may have compressed or paged out GPU buffers under memory pressure.")
+      : tr("vram.tipInUse", "Main figure is GPU memory in use. Engine shows buffers allocated by the inference engine.");
   } else {
-    vramSub = eng.expert_slots ? `${fmt(eng.expert_slots)} experts cached` : (st.gpu_note ? "not available on Windows AMD yet" : "");
+    vramSub = eng.expert_slots ? tr("vram.cachedExperts", "{n} experts cached", {n: fmt(eng.expert_slots)}) : (st.gpu_note ? tr("vram.amd", "not available on Windows AMD yet") : "");
   }
   const vramLabel = $("ml-vram"), vramValue = $("mv-vram");
   if (vramLabel) vramLabel.title = vramTip;
@@ -753,13 +754,13 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
   // says so, with the server's own reason, whether or not the GPU has a name
   const unread = (v) => v == null && !multi && !!st.gpu_note;
   setMetric("temp", hw.gpu_temp == null ? null : fmt(hw.gpu_temp), "°C",
-            multi ? per((g) => (g.temp == null ? "–" : `${fmt(g.temp)}°`)) : unread(hw.gpu_temp) ? "not available" : "",
+            multi ? per((g) => (g.temp == null ? "–" : `${fmt(g.temp)}°`)) : unread(hw.gpu_temp) ? tr("hw.unavailable", "not available") : "",
             unread(hw.gpu_temp) ? st.gpu_note : "");
   spark("sp-temp", h.gpu_temp, 90);
   setMetric("power", hw.gpu_power == null ? null : fmt(hw.gpu_power), "W",
             multi ? per((g) => (g.power == null ? "–" : `${fmt(g.power)} W` +
-                                             (g.power_limit ? ` of ${fmt(g.power_limit)} W limit` : "")))
-                  : hw.gpu_power_limit ? `of ${fmt(hw.gpu_power_limit)} W limit` : unread(hw.gpu_power) ? "not available" : "",
+                                             (g.power_limit ? tr("power.limit", "of {limit} W limit", {limit: fmt(g.power_limit)}) : "")))
+                  : hw.gpu_power_limit ? tr("power.limit", "of {limit} W limit", {limit: fmt(hw.gpu_power_limit)}) : unread(hw.gpu_power) ? tr("hw.unavailable", "not available") : "",
             unread(hw.gpu_power) ? st.gpu_note : "");
   spark("sp-power", h.gpu_power, hw.gpu_power_limit);
   // each card trains its own link: with several cards the big number is the weakest card's and the line under it
@@ -779,19 +780,19 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
   const rx = hw.gpu_pcie_rx_mb == null ? ""
            : `${fmt(hw.gpu_pcie_rx_mb, hw.gpu_pcie_rx_mb < 10 ? 1 : 0)} MB/s`;
   setMetric("pcie", gen ? `Gen${gen}` : null, width,
-            multi ? `${per(link)}${rx ? ` · ${rx} total` : ""}`
-                  : rx === "" ? (unread(gen || null) ? "not available" : "") : `to GPU ${rx}` +
-                  (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? ` · idle Gen${hw.gpu_pcie_gen}` : ""),
+            multi ? `${per(link)}${rx ? ` · ${tr("pcie.total", "{rx} total", {rx})}` : ""}`
+                  : rx === "" ? (unread(gen || null) ? tr("hw.unavailable", "not available") : "") : `${tr("pcie.toGpu", "to GPU {rx}", {rx})}` +
+                  (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? ` · ${tr("pcie.idleGen", "idle Gen{gen}", {gen: hw.gpu_pcie_gen})}` : ""),
             unread(gen || null) ? st.gpu_note : "");
   spark("sp-pcie", h.gpu_pcie_rx_mb);
-  setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", st.threads ? `${st.cores ? `${st.cores} cores · ` : ""}${st.threads} threads` : "");
+  setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", st.threads ? `${st.cores ? `${tr("cpu.cores", "{cores} cores", {cores: st.cores})} · ` : ""}${tr("cpu.threads", "{threads} threads", {threads: st.threads})}` : "");
   spark("sp-cpu", h.cpu, 100);
   if (hw.disk_read_mb == null) {
-    setMetric("disk", null, "", st.psutil ? "" : "needs psutil (setup installs it)");
+    setMetric("disk", null, "", st.psutil ? "" : tr("disk.needsPsutil", "needs psutil (setup installs it)"));
   } else {
     const big = hw.disk_read_mb >= 1000;
     setMetric("disk", big ? fmt(hw.disk_read_mb / 1024, 2) : fmt(hw.disk_read_mb, hw.disk_read_mb < 10 ? 1 : 0), big ? "GB/s" : "MB/s",
-              hw.disk_write_mb == null ? "" : `write ${fmt(hw.disk_write_mb, 1)} MB/s`);
+              hw.disk_write_mb == null ? "" : tr("disk.write", "write {mb} MB/s", {mb: fmt(hw.disk_write_mb, 1)}));
   }
   spark("sp-disk", h.disk_read_mb);
   // power and temperature averages (#4968); after the cards block above so that block stays self-contained
@@ -799,30 +800,30 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
 
   // the model card (#4968, from PR #4968 by noahark): which model this is (the name appears nowhere else on this tab) and the averages of
   // the server's own totals since it started. Tooltips are plain title= text, like the rest of this tab.
-  $("ml-model").title = "Which model this server runs. Apps ask for it by this exact name.";
+  $("ml-model").title = tr("model.cardTip", "Which model this server runs. Apps ask for it by this exact name.");
   $("mv-model").textContent = eng.model || "–";
   $("mv-model").title = eng.model || "";
-  $("ms-model").textContent = [eng.max_context ? `${ctxfmt(eng.max_context)} context` : null,
-                               eng.version ? `engine v${eng.version}` : null].filter(Boolean).join(" · ");
-  $("ms-model").title = "The context window this model runs with, and the engine's version.";
+  $("ms-model").textContent = [eng.max_context ? tr("model.context", "{ctx} context", {ctx: ctxfmt(eng.max_context)}) : null,
+                               eng.version ? tr("model.engineVersion", "engine v{version}", {version: eng.version}) : null].filter(Boolean).join(" · ");
+  $("ms-model").title = tr("model.subTip", "The context window this model runs with, and the engine's version.");
   const avg = [];
   if (totals && totals.requests) {
     const read = totals.prompt_tokens - totals.reused;
-    avg.push(["Decode avg", totals.decode_ms > 0 && totals.output_tokens ? `${fmt(totals.output_tokens / (totals.decode_ms / 1000), 1)} t/s` : "–",
-              "Average answer speed since the server started: answer tokens divided by the time spent writing them. Waiting in the queue and reading the prompt are not counted."]);
-    avg.push(["Prefill avg", totals.prompt_ms > 0 && read > 0 ? `${fmt(read / (totals.prompt_ms / 1000))} t/s` : "–",
-              "Average prompt speed since the server started, counting only the tokens that were really read. What came from the cache is left out."]);
-    avg.push(["Per request", `${fmt(totals.prompt_tokens / totals.requests)} in · ${fmt(totals.output_tokens / totals.requests, 1)} out`,
-              "The average prompt and answer length of one request."]);
-    avg.push(["Prompt reused", totals.prompt_tokens ? `${fmt((100 * totals.reused) / totals.prompt_tokens)}%` : "–",
-              "How much of each prompt came from the engine's cache instead of being read again. High means follow-ups are fast."]);
+    avg.push([tr("modelFact.decodeAvg", "Decode avg"), totals.decode_ms > 0 && totals.output_tokens ? `${fmt(totals.output_tokens / (totals.decode_ms / 1000), 1)} t/s` : "–",
+              tr("modelFact.decodeAvgTip", "Average answer speed since the server started: answer tokens divided by the time spent writing them. Waiting in the queue and reading the prompt are not counted.")]);
+    avg.push([tr("modelFact.prefillAvg", "Prefill avg"), totals.prompt_ms > 0 && read > 0 ? `${fmt(read / (totals.prompt_ms / 1000))} t/s` : "–",
+              tr("modelFact.prefillAvgTip", "Average prompt speed since the server started, counting only the tokens that were really read. What came from the cache is left out.")]);
+    avg.push([tr("modelFact.perRequest", "Per request"), `${fmt(totals.prompt_tokens / totals.requests)} in · ${fmt(totals.output_tokens / totals.requests, 1)} out`,
+              tr("modelFact.perRequestTip", "The average prompt and answer length of one request.")]);
+    avg.push([tr("modelFact.promptReused", "Prompt reused"), totals.prompt_tokens ? `${fmt((100 * totals.reused) / totals.prompt_tokens)}%` : "–",
+              tr("modelFact.promptReusedTip", "How much of each prompt came from the engine's cache instead of being read again. High means follow-ups are fast.")]);
     const t0 = new Date(totals.since * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-    avg.push(["Since", `${t0} · ${fmt(totals.requests)} requests`,
-              "When this server began counting, and how many requests it has served. Loading or unloading the model does not reset it."]);
+    avg.push([tr("modelFact.since", "Since"), `${t0} · ${fmt(totals.requests)} requests`,
+              tr("modelFact.sinceTip", "When this server began counting, and how many requests it has served. Loading or unloading the model does not reset it.")]);
   }
   $("model-facts").innerHTML = avg.length
     ? avg.map(([k, v, tip]) => `<span class="mf-k" title="${esc(tip)}">${esc(k)}</span><span class="mf-v">${esc(v)}</span>`).join("")
-    : `<span class="mf-k mf-k--wide">Averages start with the first request.</span>`;
+    : `<span class="mf-k mf-k--wide">${tr("modelFact.empty", "Averages start with the first request.")}</span>`;
 
   // context fill (#4636): the running request in its parts, else the last one
   renderContext(live, eng, last, on);
@@ -844,18 +845,18 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
   const anyHit = requests.some((r) => r.hit_rate != null);
   $("req-hit").hidden = !anyHit;
   if (!requests.length) {
-    body.innerHTML = `<tr><td colspan="${anyHit ? 9 : 8}" class="muted">No requests yet</td></tr>`;
+    body.innerHTML = `<tr><td colspan="${anyHit ? 9 : 8}" class="muted">${tr("req.empty", "No requests yet")}</td></tr>`;
   } else {
-    const badge = {stop: ["", "Done"], length: ["", "Max tokens"], cancel: ["st-badge--queued", "Stopped"],
-                   disconnect: ["st-badge--queued", "Closed"], error: ["st-badge--error", "Error"],
-                   timeout: ["st-badge--queued", "Timeout"]};
+    const badge = {stop: ["", tr("req.done", "Done")], length: ["", tr("req.maxTokens", "Max tokens")], cancel: ["st-badge--queued", tr("req.stopped", "Stopped")],
+                   disconnect: ["st-badge--queued", tr("req.closed", "Closed")], error: ["st-badge--error", tr("req.error", "Error")],
+                   timeout: ["st-badge--queued", tr("req.timeout", "Timeout")]};
     body.innerHTML = requests.slice(0, reqShowAll ? requests.length : 12).map((r) => {
       const [cls, text] = badge[r.finish] || ["", r.finish || "–"];
       const t = new Date(r.time * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
-      const proj = r.projection == null ? "" : ` <span class="st-badge${r.projection ? " st-badge--reading" : ""}" title="experimental speed projection ${r.projection ? "on" : "off"}">${r.projection ? "ESP" : "stock"}</span>`;
+      const proj = r.projection == null ? "" : ` <span class="st-badge${r.projection ? " st-badge--reading" : ""}" title="${tr("req.projTip", "experimental speed projection {onoff}", {onoff: r.projection ? "on" : "off"})}">${r.projection ? tr("req.esp", "ESP") : tr("req.stock", "stock")}</span>`;
       // #588: the VRAM share; the PCIe share (--pcie-frac) beside it when there is one
       const hit = r.hit_rate == null ? "–" : `${(r.hit_rate * 100).toFixed(1)}%` +
-        (r.pcie_share ? ` <span class="muted" title="routed experts the GPU read over PCIe (--pcie-frac) or another GPU computed">+${(r.pcie_share * 100).toFixed(1)}% PCIe</span>` : "");
+        (r.pcie_share ? ` <span class="muted" title="${tr("req.pcieTip", "routed experts the GPU read over PCIe (--pcie-frac) or another GPU computed")}">+${(r.pcie_share * 100).toFixed(1)}% PCIe</span>` : "");
       // Reused tokens are not prefetched again. Match the Monitor's existing Prefill metric.
       const fresh = r.prompt_tokens == null ? null : Math.max(0, r.prompt_tokens - (r.reused || 0));
       const prefillRate = fresh > 0 && r.prompt_ms > 0 ? fresh / (r.prompt_ms / 1000) : null;
@@ -867,7 +868,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
   const all = $("req-all");
   kept = kept == null ? requests.length : kept;
   all.hidden = kept <= 12;
-  all.textContent = reqShowAll ? "Show fewer" : `Show all (${kept})`;
+  all.textContent = reqShowAll ? tr("req.showFewer", "Show fewer") : tr("req.showAllN", "Show all ({n})", {n: kept});
   $("req-wrap").classList.toggle("all", reqShowAll);
   $("req-totals").textContent = renderTotals(totals);
   const avgEl = $("req-avg");
@@ -909,7 +910,7 @@ function renderSwap(hw) {
   const hasUsed = typeof hw.swap_used === "number" && hw.swap_used >= 0;
   const used = hasUsed ? hw.swap_used : 0;
   const pressure = hw.memory_pressure;
-  const pressureTag = pressure === "critical" ? " · critical pressure" : pressure === "warn" ? " · warn pressure" : "";
+  const pressureTag = pressure === "critical" ? tr("swap.pressureCritical", " · critical pressure") : pressure === "warn" ? tr("swap.pressureWarn", " · warn pressure") : "";
   text.textContent = `${hasUsed ? gb(used) : "–"} / ${gb(total)} GB${pressureTag}`;
   bar.style.width = `${Math.min(100, Math.max(0, (100 * used) / total))}%`;
   const usedGib = used / 1073741824;
@@ -926,36 +927,37 @@ function projectionText(c) {
   if (!c || c === "0" || c === 0) return null;
   const [mode, range, single] = String(c).split(":");
   const [a, b] = (range || "").split("-");
-  return `${mode === "project" ? "Projection" : "Additive"} control vector on layers ${a}–${b}` +
-         `${single ? ` (layer ${single.replace("single", "")}'s direction)` : ""}. Its package ` +
-         "describes the vector as a refusal-direction projection; measure the speed yourself";
+  const kind = mode === "project" ? tr("proj.projection", "Projection") : tr("proj.additive", "Additive");
+  const singlePart = single ? tr("proj.layerSingle", " (layer {n}'s direction)", {n: single.replace("single", "")}) : "";
+  return tr("proj.text", "{kind} control vector on layers {a}–{b}{single}. Its package describes the vector as a refusal-direction projection; measure the speed yourself",
+            {kind, a, b, single: singlePart});
 }
 function renderAbout(eng, hw, st) {
   const kv = {int8: "8-bit", q4_0: "4-bit (Hadamard-rotated)", fp16: "16-bit"}[eng.kv] || eng.kv;
   facts($("facts-engine"), [
-    ["Model", eng.model],
-    ["Engine", eng.version ? `v${eng.version}` : "built from source"],
-    ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
-    ["KV cache", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
-    ["Experts in VRAM", eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
+    [tr("about.factModel", "Model"), eng.model],
+    [tr("about.factEngine", "Engine"), eng.version ? `v${eng.version}` : tr("engine.builtFromSource", "built from source")],
+    [tr("about.factContext", "Context"), eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
+    [tr("about.factKv", "KV cache"), kv ? `${kv}${eng.kv_resident ? tr("kv.streamed", ", streamed: {n} positions per layer in VRAM, the rest in RAM", {n: fmt(eng.kv_resident)}) : tr("kv.allVram", ", all in VRAM")}` : null],
+    [tr("about.factExperts", "Experts in VRAM"), eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
     // #5080: the MTP line only when the MTP is the drafter (eng.drafting, strata_control/drafting.py engine_info; an engine too old to say had only the MTP)
-    ["Speculation", eng.spec && (eng.drafting == null || eng.drafting === "mtp") ? `MTP drafts up to ${Math.max(0, (eng.mtp_max || eng.spec) - 1)} tokens${eng.lookup ? ", prompt lookup on" : ""}` : null],
-    ["Images", eng.images ? "on" : "off"],
-    ["Experimental speed projection", projectionText(eng.cvec)],
+    [tr("about.factSpec", "Speculation"), eng.spec && (eng.drafting == null || eng.drafting === "mtp") ? tr("spec.mtp", "MTP drafts up to {n} tokens", {n: Math.max(0, (eng.mtp_max || eng.spec) - 1)}) + (eng.lookup ? tr("spec.lookup", ", prompt lookup on") : "") : null],
+    [tr("about.factImages", "Images"), eng.images ? tr("images.on", "on") : tr("images.off", "off")],
+    [tr("about.factProj", "Experimental speed projection"), projectionText(eng.cvec)],
   ]);
   facts($("facts-hw"), [
     // #5457: the server's reason for the readings it lacks is shown beside a named GPU too (a Mac always has a name)
-    ["GPU", st.gpu_name ? `${st.gpu_name}${hw.gpu_mem_total ? `, ${gb(hw.gpu_mem_total, 0)} GB` : ""}${st.gpu_note ? ` · ${st.gpu_note}` : ""}` : (st.gpu_note || "not readable (NVML)")],
-    ["CPU", st.cpu_name ? `${st.cpu_name}${st.threads ? `, ${st.threads} threads` : ""}` : null],
-    ["RAM", hw.ram_total ? `${gb(hw.ram_total, 0)} GB` : null],
+    [tr("about.factGpu", "GPU"), st.gpu_name ? `${st.gpu_name}${hw.gpu_mem_total ? `, ${gb(hw.gpu_mem_total, 0)} GB` : ""}${st.gpu_note ? ` · ${st.gpu_note}` : ""}` : (st.gpu_note || tr("gpu.unreadable", "not readable (NVML)"))],
+    [tr("about.factCpu", "CPU"), st.cpu_name ? `${st.cpu_name}${st.threads ? tr("cpu.threadsComma", ", {threads} threads", {threads: st.threads}) : ""}` : null],
+    [tr("about.factRam", "RAM"), hw.ram_total ? `${gb(hw.ram_total, 0)} GB` : null],
     // the PC's real network IP (no port - that is in the base URLs above); the server sends nothing when it has none
-    ["Server", st.server_ip || null],
+    [tr("about.factServer", "Server"), st.server_ip || null],
   ]);
   const base = location.origin;
   facts($("facts-api"), [
-    ["OpenAI base URL", `${base}/v1`, true],
-    ["Anthropic base URL", base, true],
-    ["Model name", eng.model, true],
+    [tr("about.factOpenAi", "OpenAI base URL"), `${base}/v1`, true],
+    [tr("about.factAnthropic", "Anthropic base URL"), base, true],
+    [tr("about.factModelName", "Model name"), eng.model, true],
   ]);
 }
 document.addEventListener("click", (e) => {
@@ -1171,7 +1173,7 @@ function setTtraceOpen(open, opts = {}) {
   } else {
     stopTtraceTimer();
     const meta = $("ttrace-meta");
-    if (meta && !lastTtrace) meta.textContent = "Click to inspect prefill & decode stalls";
+    if (meta && !lastTtrace) meta.textContent = tr("ttrace.meta", "Click to inspect prefill & decode stalls");
   }
 }
 
@@ -1183,16 +1185,16 @@ async function loadTtrace() {
   try {
     const r = await fetch("v1/trace", {headers: headers()});
     if (r.status === 401) {
-      ttraceErr = {kind: "auth", message: "API key required to read /v1/trace — enter your key under About \u2192 Settings."};
+      ttraceErr = {kind: "auth", message: tr("ttrace.errAuth", "API key required to read /v1/trace — enter your key under About → Settings.")};
       lastTtrace = null;
     } else if (!r.ok) {
-      ttraceErr = {kind: "http", message: `Failed to load /v1/trace (HTTP ${r.status}).`};
+      ttraceErr = {kind: "http", message: tr("ttrace.errHttp", "Failed to load /v1/trace (HTTP {code}).", {code: r.status})};
     } else {
       lastTtrace = await r.json();
       ttraceErr = null;
     }
   } catch (e) {
-    ttraceErr = {kind: "net", message: "Could not reach /v1/trace."};
+    ttraceErr = {kind: "net", message: tr("ttrace.errNet", "Could not reach /v1/trace.")};
   } finally {
     ttraceInflight = false;
     renderTtrace();
@@ -1226,14 +1228,14 @@ function renderTtraceTable(summary) {
   if (!wrap) return;
   if (ttraceSubTab === "prefill") {
     const rows = summary.slowest_prefill;
-    wrap.innerHTML = `<table class="st-table"><thead><tr><th>Time</th><th class="num">dur_ms</th><th class="num">chunk_tokens</th>` +
+    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${tr("req.colTime", "Time")}</th><th class="num">dur_ms</th><th class="num">chunk_tokens</th>` +
       `<th class="num">route_wait</th><th class="num">stage_wait</th><th class="num">cpu</th><th class="num">htod MB</th><th class="num">batch_cached %</th></tr></thead><tbody>` +
       (rows.length ? rows.map((r) => `<tr><td>${r.ts_ms ? esc(timeStr(r.ts_ms)) : "–"}</td>` +
         `<td class="num">${fmt(r.dur_ms, 1)} ms</td><td class="num">${fmt(r.chunk_tokens)}</td>` +
         `<td class="num">${fmt(r.route_wait_ms, 1)} ms</td><td class="num">${fmt(r.stage_wait_ms, 1)} ms</td>` +
         `<td class="num">${fmt(r.cpu_ms, 1)} ms</td><td class="num">${fmt(r.htod_mb, 1)}</td>` +
         `<td class="num">${r.batch_cached_pct == null ? "–" : `${fmt(r.batch_cached_pct, 1)}%`}</td></tr>`).join("")
-        : `<tr><td colspan="8" class="muted">No prefill_chunk events captured yet</td></tr>`) +
+        : `<tr><td colspan="8" class="muted">${tr("ttrace.emptyPrefill", "No prefill_chunk events captured yet")}</td></tr>`) +
       `</tbody></table>`;
   } else if (ttraceSubTab === "decode") {
     const rows = summary.slowest_decode;
@@ -1246,7 +1248,7 @@ function renderTtraceTable(summary) {
       }
       return r.active_slots > 0 ? fmt(r.active_slots) : "–";
     };
-    wrap.innerHTML = `<table class="st-table"><thead><tr><th>Time</th><th class="num">dur_ms</th><th class="num">tokens</th>` +
+    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${tr("req.colTime", "Time")}</th><th class="num">dur_ms</th><th class="num">tokens</th>` +
       `<th class="num">slots</th><th class="num">route_wait</th>` +
       (showStage ? `<th class="num">stage_wait</th>` : "") +
       `<th class="num">cpu</th><th class="num">gpu / cpu experts</th><th class="num">swapped</th><th class="num">drafts</th>` +
@@ -1262,23 +1264,23 @@ function renderTtraceTable(summary) {
         `<td class="num">${r.drafts_offered > 0 ? `${fmt(r.drafts_accepted)}/${fmt(r.drafts_offered)}` : "–"}</td>` +
         (showWide ? `<td class="num">${r.wide_cap == null ? "–" : fmt(r.wide_cap)}${r.wide_backoffs != null ? ` / ${fmt(r.wide_backoffs)}` : ""}</td>` : "") +
         `<td class="num">${fmt(r.htod_mb, 1)}</td></tr>`).join("")
-        : `<tr><td colspan="${cols}" class="muted">No decode_window events captured yet</td></tr>`) +
+        : `<tr><td colspan="${cols}" class="muted">${tr("ttrace.emptyDecode", "No decode_window events captured yet")}</td></tr>`) +
       `</tbody></table>`;
   } else {
     const rows = summary.recent_requests;
     const showReqDrafts = rows.some((r) => r.drafts_offered > 0);
     const reqCols = 8 + (showReqDrafts ? 1 : 0);
-    wrap.innerHTML = `<table class="st-table"><thead><tr><th>Time</th><th class="num">prompt_tokens</th><th class="num">reused %</th>` +
+    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${tr("req.colTime", "Time")}</th><th class="num">prompt_tokens</th><th class="num">reused %</th>` +
       `<th class="num">prompt_ms</th><th class="num">generated</th><th class="num">decode_ms</th><th class="num">decode tok/s</th>` +
       (showReqDrafts ? `<th class="num">drafts</th>` : "") +
-      `<th>Finish</th></tr></thead><tbody>` +
+      `<th>${tr("ttrace.finish", "Finish")}</th></tr></thead><tbody>` +
       (rows.length ? rows.map((r) => `<tr><td>${r.ts_ms ? esc(timeStr(r.ts_ms)) : "–"}</td>` +
         `<td class="num">${fmt(r.prompt_tokens)}</td><td class="num">${fmt(r.reused_pct, 1)}%</td>` +
         `<td class="num">${fmt(r.prompt_ms, 0)} ms</td><td class="num">${fmt(r.generated)}</td>` +
         `<td class="num">${fmt(r.decode_ms, 0)} ms</td><td class="num">${r.decode_tps == null ? "–" : fmt(r.decode_tps, 1)}</td>` +
         (showReqDrafts ? `<td class="num">${r.drafts_offered > 0 ? `${fmt(r.drafts_accepted)}/${fmt(r.drafts_offered)}` : "–"}</td>` : "") +
         `<td>${esc(r.finish || "–")}${r.batch ? ` <span class="st-badge st-badge--queued">batch${r.slot != null ? ` #${fmt(r.slot)}` : ""}</span>` : ""}</td></tr>`).join("")
-        : `<tr><td colspan="${reqCols}" class="muted">No request_done events captured yet</td></tr>`) +
+        : `<tr><td colspan="${reqCols}" class="muted">${tr("ttrace.emptyReq", "No request_done events captured yet")}</td></tr>`) +
       `</tbody></table>`;
   }
 }
@@ -1290,11 +1292,11 @@ function renderTtrace() {
 
   if (ttraceErr) {
     if (modeEl) modeEl.hidden = true;
-    if (metaEl) metaEl.textContent = ttraceErr.kind === "auth" ? "API key needed" : "Unavailable";
+    if (metaEl) metaEl.textContent = ttraceErr.kind === "auth" ? tr("pill.keyNeeded", "API key needed") : tr("ttrace.unavailable", "Unavailable");
     noticeEl.hidden = false;
     noticeEl.dataset.tone = ttraceErr.kind === "auth" ? "warn" : "danger";
     noticeEl.innerHTML = `<span>${esc(ttraceErr.message)}</span>` +
-      (ttraceErr.kind === "auth" ? `<button class="st-btn st-btn--secondary" id="ttrace-open-settings" type="button">Open Settings</button>` : "");
+      (ttraceErr.kind === "auth" ? `<button class="st-btn st-btn--secondary" id="ttrace-open-settings" type="button">${tr("ttrace.openSettings", "Open Settings")}</button>` : "");
     const btn = $("ttrace-open-settings");
     if (btn) btn.onclick = () => { showTab("about"); $("api-key").focus(); };
     kpisEl.hidden = barsEl.hidden = tabsEl.hidden = wrapEl.hidden = true;
@@ -1306,11 +1308,11 @@ function renderTtrace() {
   if (modeEl) {
     modeEl.hidden = false;
     modeEl.className = `st-badge ttrace-mode ${s.binary_trace ? "st-badge--generating" : "st-badge--queued"}`;
-    modeEl.textContent = s.binary_trace ? "binary_trace: on" : (s.fallback_only ? "history fallback" : "binary_trace: off");
+    modeEl.textContent = s.binary_trace ? tr("ttrace.modeOn", "binary_trace: on") : (s.fallback_only ? tr("ttrace.modeFallback", "history fallback") : tr("ttrace.modeOff", "binary_trace: off"));
   }
   if (metaEl) {
     const updated = lastTtrace.server_time_ms ? timeStr(lastTtrace.server_time_ms) : "";
-    metaEl.textContent = `${fmt(s.total_events)} events · ${fmt(s.total_requests)} requests${updated ? ` · updated ${updated}` : ""}`;
+    metaEl.textContent = tr("ttrace.metaSummary", "{n} events · {req} requests{updated}", {n: fmt(s.total_events), req: fmt(s.total_requests), updated: updated ? tr("ttrace.metaUpdated", " · updated {time}", {time: updated}) : ""});
   }
 
   if (!s.has_live_ttrace) {
@@ -1331,13 +1333,13 @@ function renderTtrace() {
   const maxWinTone = s.max_decode_win_ms != null && s.max_decode_win_ms >= TTRACE_STALL_MS ? "danger"
     : (s.max_decode_win_ms != null && s.max_decode_win_ms >= 800 ? "warn" : "");
   const kpiHtml = [
-    {lbl: "Total requests", val: fmt(s.total_requests), sub: `${fmt(s.prefill.count)} prefill · ${fmt(s.decode.count)} decode`, tone: ""},
-    {lbl: "Stalls \u2265 1.5s", val: fmt(s.stall_count), sub: s.stall_count > 0 ? "decode windows stalled" : "zero decode stalls", tone: stallTone},
-    {lbl: "Max decode window", val: s.max_decode_win_ms == null ? "–" : `${fmt(s.max_decode_win_ms, 0)} ms`, sub: s.decode.count ? `${fmt(s.decode.count)} windows` : "no decode windows", tone: maxWinTone},
-    {lbl: "Decode GPU hit", val: s.decode_gpu_hit_pct == null ? "–" : `${fmt(s.decode_gpu_hit_pct, 1)}%`, sub: s.decode_gpu_hit_pct == null ? "no expert counts" : `${kfmt(s.decode_gpu_experts)} / ${kfmt(s.decode_gpu_experts + s.decode_cpu_experts)}`, tone: ""},
-    {lbl: "Draft accept", val: s.draft_accept_pct == null ? "–" : `${fmt(s.draft_accept_pct, 1)}%`, sub: s.drafts_offered > 0 ? `${kfmt(s.drafts_accepted)} / ${kfmt(s.drafts_offered)}` : "no draft counts", tone: ""},
-    {lbl: "Avg warm prefill", val: s.avg_warm_prefill_tps == null ? "–" : `${fmt(s.avg_warm_prefill_tps, 1)} tok/s`, sub: s.warm_prefill_label, tone: ""},
-    {lbl: "Avg decode", val: s.avg_decode_tps == null ? "–" : `${fmt(s.avg_decode_tps, 1)} tok/s`, sub: s.binary_trace ? "binary TTRACE" : "history fallback", tone: ""},
+    {lbl: tr("kpi.totalRequests", "Total requests"), val: fmt(s.total_requests), sub: tr("kpi.totalRequestsSub", "{p} prefill · {d} decode", {p: fmt(s.prefill.count), d: fmt(s.decode.count)}), tone: ""},
+    {lbl: tr("kpi.stalls", "Stalls ≥ 1.5s"), val: fmt(s.stall_count), sub: s.stall_count > 0 ? tr("kpi.stallSubOn", "decode windows stalled") : tr("kpi.stallSubOff", "zero decode stalls"), tone: stallTone},
+    {lbl: tr("kpi.maxWin", "Max decode window"), val: s.max_decode_win_ms == null ? "–" : `${fmt(s.max_decode_win_ms, 0)} ms`, sub: s.decode.count ? tr("kpi.winSub", "{n} windows", {n: fmt(s.decode.count)}) : tr("kpi.winNone", "no decode windows"), tone: maxWinTone},
+    {lbl: tr("kpi.gpuHit", "Decode GPU hit"), val: s.decode_gpu_hit_pct == null ? "–" : `${fmt(s.decode_gpu_hit_pct, 1)}%`, sub: s.decode_gpu_hit_pct == null ? tr("kpi.hitNone", "no expert counts") : `${kfmt(s.decode_gpu_experts)} / ${kfmt(s.decode_gpu_experts + s.decode_cpu_experts)}`, tone: ""},
+    {lbl: tr("kpi.draft", "Draft accept"), val: s.draft_accept_pct == null ? "–" : `${fmt(s.draft_accept_pct, 1)}%`, sub: s.drafts_offered > 0 ? `${kfmt(s.drafts_accepted)} / ${kfmt(s.drafts_offered)}` : tr("kpi.draftNone", "no draft counts"), tone: ""},
+    {lbl: tr("kpi.warmPrefill", "Avg warm prefill"), val: s.avg_warm_prefill_tps == null ? "–" : `${fmt(s.avg_warm_prefill_tps, 1)} tok/s`, sub: s.warm_prefill_label, tone: ""},
+    {lbl: tr("kpi.avgDecode", "Avg decode"), val: s.avg_decode_tps == null ? "–" : `${fmt(s.avg_decode_tps, 1)} tok/s`, sub: s.binary_trace ? tr("kpi.subBinary", "binary TTRACE") : tr("kpi.subFallback", "history fallback"), tone: ""},
   ].map((k) => `<div class="ttrace-kpi"${k.tone ? ` data-tone="${k.tone}"` : ""}>` +
     `<span class="ttrace-kpi__lbl">${esc(k.lbl)}</span><span class="ttrace-kpi__val">${esc(k.val)}</span>` +
     `<span class="ttrace-kpi__sub">${esc(k.sub)}</span></div>`).join("");
@@ -1346,13 +1348,13 @@ function renderTtrace() {
 
   if (s.prefill.count > 0 || s.decode.count > 0) {
     barsEl.innerHTML =
-      renderTtraceBar("Prefill time budget", s.prefill.total_ms, [
+      renderTtraceBar(tr("ttrace.barPrefill", "Prefill time budget"), s.prefill.total_ms, [
         {label: "route_wait", ms: s.prefill.route_wait_ms, cls: "route"},
         {label: "stage_wait", ms: s.prefill.stage_wait_ms, cls: "stage"},
         {label: "cpu", ms: s.prefill.cpu_ms, cls: "cpu"},
         {label: "other", ms: s.prefill.other_ms, cls: "other"},
       ]) +
-      renderTtraceBar("Decode time budget", s.decode.total_ms, [
+      renderTtraceBar(tr("ttrace.barDecode", "Decode time budget"), s.decode.total_ms, [
         {label: "route_wait", ms: s.decode.route_wait_ms, cls: "route"},
         {label: "stage_wait", ms: s.decode.stage_wait_ms, cls: "stage"},
         {label: "cpu", ms: s.decode.cpu_ms, cls: "cpu"},
@@ -1418,13 +1420,13 @@ async function loadMcp() {
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
 }
-const MCP_STATE = {ready: ["st-badge--generating", "Connected"], starting: ["st-badge--reading", "Starting"],
-                   failed: ["st-badge--error", "Failed"], stopped: ["st-badge--queued", "Stopped"], idle: ["", "Waiting"]};
+const MCP_STATE = {ready: ["st-badge--generating", tr("mcp.ready", "Connected")], starting: ["st-badge--reading", tr("mcp.starting", "Starting")],
+                   failed: ["st-badge--error", tr("mcp.failed", "Failed")], stopped: ["st-badge--queued", tr("mcp.stopped", "Stopped")], idle: ["", tr("mcp.waiting", "Waiting")]};
 function renderMcp() {
   const servers = mcpInfo.servers || [];
   $("mcp-card").hidden = !servers.length;
   const ready = servers.filter((s) => s.status === "ready" || s.status === "stopped");
-  $("mcp-sum").textContent = servers.length ? `${fmt(mcpInfo.tools)} tools · ${ready.length} of ${servers.length} servers connected` : "";
+  $("mcp-sum").textContent = servers.length ? tr("mcp.sum", "{tools} tools · {ready} of {total} servers connected", {tools: fmt(mcpInfo.tools), ready: ready.length, total: servers.length}) : "";
   $("mcp-list").innerHTML = servers.map((s) => {
     const [cls, text] = MCP_STATE[s.status] || ["", s.status];
     const info = s.info && s.info.name ? ` · ${s.info.name}${s.info.version ? ` ${s.info.version}` : ""}` : "";
@@ -1451,14 +1453,14 @@ async function loadConfig() {
     const id = `cfg-${i}`, v = k.value;
     let input;
     if (k.kind === "bool" || k.kind === "enum") {
-      const opts = k.kind === "bool" ? [["true", "on"], ["false", "off"]] : k.choices.map((x) => [x, x]);
+      const opts = k.kind === "bool" ? [["true", tr("cfg.on", "on")], ["false", tr("cfg.off", "off")]] : k.choices.map((x) => [x, x]);
       const cur = v == null ? "" : String(v);
-      input = `<select class="st-input" id="${id}"><option value=""${cur === "" ? " selected" : ""}>default</option>` +
+      input = `<select class="st-input" id="${id}"><option value=""${cur === "" ? " selected" : ""}>${tr("cfg.default", "default")}</option>` +
         opts.map(([val, text]) => `<option value="${esc(val)}"${cur === val ? " selected" : ""}>${esc(text)}</option>`).join("") + `</select>`;
     } else {
       const text = v == null ? "" : Array.isArray(v) ? v.join(", ") : String(v);
       input = `<input class="st-input" id="${id}" ${k.kind === "number" ? 'type="number" step="any" min="0"' : 'type="text"'} ` +
-        `value="${esc(text)}" placeholder="default" autocomplete="off">`;
+        `value="${esc(text)}" placeholder="${tr("cfg.default", "default")}" autocomplete="off">`;
     }
     return `<label for="${id}" title="${esc(k.help)}">${esc(k.help)}<code>${esc(k.key)}</code></label>${input}`;
   }).join("");
@@ -1478,17 +1480,17 @@ $("cfg-save").addEventListener("click", async () => {
     const old = Array.isArray(k.value) ? k.value.join(", ") : k.value;
     if (JSON.stringify(v) !== JSON.stringify(old ?? null)) set[k.key] = v;
   });
-  if (!Object.keys(set).length) { $("cfg-msg").textContent = "Nothing changed."; return; }
+  if (!Object.keys(set).length) { $("cfg-msg").textContent = tr("cfg.nothingChanged", "Nothing changed."); return; }
   try {
     const r = await fetch("config", {method: "POST", headers: headers(true), body: JSON.stringify({set})});
     const b = await r.json();
     if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
     $("cfg-msg").textContent = b.changed.length
-      ? `Saved (${b.changed.join(", ")}); the earlier file is ${b.file}.bak. Start the model again to use it.` : "Nothing changed.";
+      ? tr("cfg.saved", "Saved ({changed}); the earlier file is {file}.bak. Start the model again to use it.", {changed: b.changed.join(", "), file: b.file}) : tr("cfg.nothingChanged", "Nothing changed.");
     loadConfig();
   } catch (e) {
     $("cfg-msg").textContent = "";
-    toast("error", "Not saved", String(e.message || e), 6000);
+    toast("error", tr("cfg.notSaved", "Not saved"), String(e.message || e), 6000);
   }
 });
 
@@ -1530,7 +1532,7 @@ $("img-form").onsubmit = async (ev) => {
   $("img-go").disabled = true;
   paintLive();
   const t0 = performance.now();
-  $("img-hint").textContent = "Generating\u2026 (a minute or more on a small GPU)";
+  $("img-hint").textContent = tr("img.generating", "Generating… (a minute or more on a small GPU)");
   try {
     const r = await fetch("v1/images/generations", {method: "POST", headers: headers(true), body: JSON.stringify(body)});
     const j = await r.json();
@@ -1545,10 +1547,10 @@ $("img-form").onsubmit = async (ev) => {
       fig.append(img, cap);
       $("img-results").prepend(fig);
     }
-    $("img-hint").textContent = "Done. Right-click an image to save it.";
+    $("img-hint").textContent = tr("img.done", "Done. Right-click an image to save it.");
   } catch (e) {
     $("img-hint").textContent = "";
-    toast("error", "No image", String(e.message || e), 8000);
+    toast("error", tr("img.noImage", "No image"), String(e.message || e), 8000);
   } finally {
     imageBusy = false;
     $("img-go").disabled = false;

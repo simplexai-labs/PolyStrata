@@ -31,14 +31,14 @@
   }
   function savedLine(h, timeStr) {
     const every = h.every_min;
-    if (h.saved_at == null) return every > 0 ? `It saves every ${every} minutes and when it stops.` : "";
+    if (h.saved_at == null) return every > 0 ? tr("experts.everyMinutes", "It saves every {n} minutes and when it stops.", {n: every}) : "";
     const at = timeStr(h.saved_at * 1000);
-    return every > 0 ? `Saved by the engine at ${at}. It saves every ${every} minutes and when it stops.` : `Saved by the engine at ${at}.`;
+    return every > 0 ? tr("experts.savedAtEvery", "Saved by the engine at {at}. It saves every {n} minutes and when it stops.", {at, n: every}) : tr("experts.savedAt", "Saved by the engine at {at}.", {at});
   }
   function tipFor(h, cell) {
     if (!cell) return "";
     const r = h.rank[cell.layer * h.experts + cell.expert];
-    return r >= 0 ? `Layer ${cell.layer}, expert ${cell.expert}: rank ${r + 1} of ${h.ranked}` : "";
+    return r >= 0 ? tr("experts.tip", "Layer {layer}, expert {expert}: rank {rank} of {ranked}", {layer: cell.layer, expert: cell.expert, rank: r + 1, ranked: h.ranked}) : "";
   }
 
   function draw() {
