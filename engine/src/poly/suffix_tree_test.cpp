@@ -906,8 +906,99 @@ void test_hostile_rollback_and_mutations() {
         const int64_t saved_logical = sam.logical_size();
         const int64_t saved_size = sam.size();
         sam.clear_stats();
-        check(sam.rebuild_count() == 0u && sam.logical_size() == saved_logical && sam.size() == saved_size,
-              "clear_stats: resets rebuild_count only");
+        check(sam.rebuild_count() == 0u && sam.rehash_count() == 0u &&
+                  sam.logical_size() == saved_logical && sam.size() == saved_size,
+              "clear_stats: resets rebuild_count and rehash_count only");
+    }
+}
+
+// 6. Bulk prompt restore skips intermediate edge-table rehashes and preserves exact proposals.
+void test_bulk_restore_skips_rehashes() {
+    std::vector<int32_t> prompt;
+    prompt.reserve(65536u);
+    for (int i = 0; i < 16384; ++i) {
+        // High-branching root/token transitions force extra_pool_ overflow across the 64K restore.
+        prompt.push_back(10 + i);
+        prompt.push_back(1);
+        prompt.push_back(2);
+        prompt.push_back(3);
+    }
+
+    ContextSuffixAutomaton bulk;
+    bulk.feed(prompt.data(), static_cast<int>(prompt.size()));
+    check(bulk.rehash_count() <= 1u, "bulk_restore: 64K prompt feed performs at most 1 edge-table rehash");
+
+    // Verify exact proposals match a token-by-token reference build across boundary offsets.
+    ContextSuffixAutomaton step_by_step;
+    for (int32_t tok : prompt) step_by_step.push(tok);
+    for (size_t off : {size_t(0), size_t(1022), size_t(32768)}) {
+        bulk.feed(prompt.data() + off, 16);
+        step_by_step.feed(prompt.data() + off, 16);
+        check(propose_equal(query_sam(bulk, 16), query_sam(step_by_step, 16)),
+              "bulk_restore: exact proposal parity vs incremental push");
+    }
+}
+
+// 7. Draft-prefix recovery recovers historical continuations even when left-context suffix missed.
+void test_draft_prefix_recovery() {
+    std::vector<int32_t> hist;
+    // Earlier block: [500, 100, 101, 102, 103, 104, 105, 106, 107]
+    hist.insert(hist.end(), {500, 100, 101, 102, 103, 104, 105, 106, 107});
+    for (int i = 0; i < 120; ++i) hist.push_back(3000 + i);
+    // Current tail has shifted left context [999, 100]: propose() sees match_len == 1 (< 2) -> misses!
+    hist.push_back(999);
+    hist.push_back(100);
+
+    ContextSuffixAutomaton sam;
+    sam.feed(hist.data(), static_cast<int>(hist.size()));
+    int m_plain = 0;
+    std::array<int32_t, 16> out_plain{};
+    const int k_plain = sam.propose(8, out_plain.data(), &m_plain);
+    check(k_plain == 0 && m_plain == 0, "draft_prefix_recovery: plain propose misses on 1-token shifted tail");
+
+    // Neural draft agrees on first 3 tokens [101, 102, 103] and diverges at 4th token (777 vs 104).
+    const std::array<int32_t, 5> draft = {101, 102, 103, 777, 888};
+    std::array<int32_t, 16> rec{};
+    int rec_match = 0, rec_agree = 0;
+    const int rec_k = sam.propose_via_draft_prefix(100, draft.data(), static_cast<int>(draft.size()),
+                                                   12, rec.data(), &rec_match, &rec_agree);
+    check(rec_agree == 3 && rec_match == 4 && rec_k >= 7,
+          "draft_prefix_recovery: recovers shifted historical match via 3-token draft prefix");
+    check(rec[0] == 101 && rec[1] == 102 && rec[2] == 103 && rec[3] == 104 && rec[4] == 105 && rec[5] == 106,
+          "draft_prefix_recovery: exact recovered continuation tokens after anchor");
+
+    // Short draft (< 3 agreeing tokens) must fail closed.
+    const std::array<int32_t, 4> short_draft = {101, 102, 777, 888};
+    const int rec_short = sam.propose_via_draft_prefix(100, short_draft.data(), 4, 12, rec.data(), &rec_match, &rec_agree);
+    check(rec_short == 0 && rec_match == 0 && rec_agree == 0,
+          "draft_prefix_recovery: rejects < 3 agreeing draft tokens");
+
+    // Left-context off-by-one regression checks:
+    // (a) 1-token-shifted tail [20, 30, 999, 100] must yield left_bonus == 0 (rec_match == 4, not 6).
+    {
+        std::vector<int32_t> h = {10, 20, 30, 100, 101, 102, 103, 104, 105};
+        for (int i = 0; i < 64; ++i) h.push_back(4000 + i);
+        h.insert(h.end(), {20, 30, 999, 100});
+        ContextSuffixAutomaton s2;
+        s2.feed(h.data(), static_cast<int>(h.size()));
+        int m2 = 0, a2 = 0;
+        const int k2 = s2.propose_via_draft_prefix(100, draft.data(), static_cast<int>(draft.size()),
+                                                   12, rec.data(), &m2, &a2);
+        check(k2 >= 5 && a2 == 3 && m2 == 4,
+              "draft_prefix_recovery: 1-shifted tail [20,30,999,100] gets left_bonus == 0");
+    }
+    // (b) 3-token matching left context [10, 20, 30, 100] must yield left_bonus == 3 (rec_match == 7).
+    {
+        std::vector<int32_t> h = {10, 20, 30, 100, 101, 102, 103, 104, 105};
+        for (int i = 0; i < 64; ++i) h.push_back(5000 + i);
+        h.insert(h.end(), {10, 20, 30, 100});
+        ContextSuffixAutomaton s3;
+        s3.feed(h.data(), static_cast<int>(h.size()));
+        int m3 = 0, a3 = 0;
+        const int k3 = s3.propose_via_draft_prefix(100, draft.data(), static_cast<int>(draft.size()),
+                                                   12, rec.data(), &m3, &a3);
+        check(k3 >= 5 && a3 == 3 && m3 == 7,
+              "draft_prefix_recovery: 3-token matching left context [10,20,30,100] gets left_bonus == 3");
     }
 }
 
@@ -919,6 +1010,8 @@ int main() {
     test_truncated_long_context();
     test_sliding_compaction_boundary();
     test_hostile_rollback_and_mutations();
+    test_bulk_restore_skips_rehashes();
+    test_draft_prefix_recovery();
     if (g_failed != 0) {
         std::fprintf(stderr, "poly_suffix_tree_test: %d of %d checks failed\n", g_failed, g_checks);
         return 1;

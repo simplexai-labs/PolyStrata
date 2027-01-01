@@ -34,6 +34,7 @@ public:
         edge_table_.assign(1024u, HashSlot{kEmptyKey, -1});
         edge_mask_ = 1023u;
         edge_count_ = 0;
+        pending_append_ = 0;
         base_offset_ = 0;
         cur_ = 0;
         last_match_len_ = 0;
@@ -42,21 +43,40 @@ public:
         last_match_state_ = 0;
     }
 
-    void clear_stats() noexcept { rebuild_count_ = 0; }
+    void clear_stats() noexcept {
+        rebuild_count_ = 0;
+        rehash_count_ = 0;
+    }
 
     int64_t size() const noexcept { return static_cast<int64_t>(tokens_.size()); }
     int64_t logical_size() const noexcept { return static_cast<int64_t>(base_offset_ + tokens_.size()); }
     uint64_t rebuild_count() const noexcept { return rebuild_count_; }
+    uint64_t rehash_count() const noexcept { return rehash_count_; }
     bool truncated() const noexcept { return base_offset_ > 0u; }
 
     /// Append a batch of tokens (prompt prefill or accepted decode tokens).
     void feed(const int32_t* toks, int n) {
         if (!toks || n <= 0) return;
         const size_t want_tok = tokens_.size() + static_cast<size_t>(n);
-        if (want_tok > tokens_.capacity()) tokens_.reserve(std::min<size_t>(want_tok, static_cast<size_t>(kMaxStates)));
+        if (want_tok > tokens_.capacity()) {
+            const size_t next_tok = std::max(want_tok, std::max<size_t>(1024u, tokens_.capacity() * 2u));
+            tokens_.reserve(std::min<size_t>(next_tok, static_cast<size_t>(kMaxStates)));
+        }
         const size_t want_st = states_.size() + static_cast<size_t>(n) * 2u;
-        if (want_st > states_.capacity()) states_.reserve(std::min<size_t>(want_st, static_cast<size_t>(kMaxStates)));
-        for (int i = 0; i < n; ++i) push(toks[i]);
+        if (want_st > states_.capacity()) {
+            const size_t next_st = std::max(want_st, std::max<size_t>(1024u, states_.capacity() * 2u));
+            states_.reserve(std::min<size_t>(next_st, static_cast<size_t>(kMaxStates)));
+        }
+        struct PendingGuard {
+            size_t& slot;
+            size_t prev;
+            ~PendingGuard() noexcept { slot = prev; }
+        } guard{pending_append_, pending_append_};
+        const size_t un = static_cast<size_t>(n);
+        for (size_t i = 0; i < un; ++i) {
+            pending_append_ = un - i;
+            push(toks[i]);
+        }
     }
 
     /// Append one token and maintain exact longest-earlier-suffix match (top-2 occurrences) at the new tail.
@@ -71,9 +91,9 @@ public:
             reset();
             base_offset_ = old_base + dropped;
             ++rebuild_count_;
-            tokens_.reserve(keep + 1u);
-            states_.reserve(std::min<size_t>((keep + 1u) * 2u, static_cast<size_t>(kMaxStates)));
-            for (int32_t tk : tail) push(tk);
+            if (!tail.empty()) {
+                feed(tail.data(), static_cast<int>(tail.size()));
+            }
         }
 
         const int pos = static_cast<int>(tokens_.size());
@@ -236,6 +256,57 @@ public:
         return avail;
     }
 
+    /// Recover an evicted or left-context-shifted historical continuation by probing the SAM from root with
+    /// `[anchor, draft[0], draft[1], ...]` (requiring at least 3 draft tokens to agree, i.e. >= 4-token match).
+    /// Writes historical tokens starting right after `anchor` (`out[0..agree-1] == draft[0..agree-1]`, followed
+    /// by the recovered continuation) so callers can seamlessly extend or Omni-Tree-graft without mutating SAM.
+    int propose_via_draft_prefix(int32_t anchor, const int32_t* draft, int n_draft, int max_k, int32_t* out,
+                                 int* out_match_len = nullptr, int* out_agree_len = nullptr) const noexcept {
+        if (out_match_len) *out_match_len = 0;
+        if (out_agree_len) *out_agree_len = 0;
+        if (!draft || n_draft < 3 || !out || max_k <= 0 || tokens_.empty()) return 0;
+        int st = find_edge(0, anchor);
+        if (st <= 0) return 0;
+        const int total = static_cast<int>(tokens_.size());
+        int best_st = -1;
+        int best_agree = 0;
+        for (int i = 0; i < n_draft; ++i) {
+            const int nxt = find_edge(st, draft[i]);
+            if (nxt <= 0) break;
+            st = nxt;
+            const int agree = i + 1;
+            if (agree >= 3) {
+                const int pos = states_[static_cast<size_t>(st)].last_pos;
+                if (pos >= agree && pos + 1 < total - 1) {
+                    best_st = st;
+                    best_agree = agree;
+                }
+            }
+        }
+        if (best_st <= 0 || best_agree < 3) return 0;
+        const int pos = states_[static_cast<size_t>(best_st)].last_pos;
+        const int start_after_anchor = pos - best_agree + 1;
+        if (start_after_anchor < 0 || start_after_anchor >= total - 1) return 0;
+        const int avail = std::min(max_k, (total - 1) - start_after_anchor);
+        if (avail <= best_agree) return 0;
+        // Count how many tokens immediately before `anchor` also agree with the current tail (up to 16).
+        int left_bonus = 0;
+        const int anchor_hist = start_after_anchor - 1;
+        const int tail_anchor = total - 1;
+        if (anchor_hist >= 0 && tail_anchor >= 0 &&
+            tokens_[static_cast<size_t>(anchor_hist)] == anchor &&
+            tokens_[static_cast<size_t>(tail_anchor)] == anchor) {
+            for (int b = 1; b <= 16 && anchor_hist - b >= 0 && tail_anchor - b >= 0; ++b) {
+                if (tokens_[static_cast<size_t>(anchor_hist - b)] != tokens_[static_cast<size_t>(tail_anchor - b)]) break;
+                ++left_bonus;
+            }
+        }
+        for (int i = 0; i < avail; ++i) out[i] = tokens_[static_cast<size_t>(start_after_anchor + i)];
+        if (out_match_len) *out_match_len = 1 + best_agree + left_bonus;
+        if (out_agree_len) *out_agree_len = best_agree;
+        return avail;
+    }
+
     /// Rewind/sync automaton if tokens were rolled back or sequence reset.
     void sync_to(const int32_t* seq, int n) {
         if (!seq || n <= 0) {
@@ -345,7 +416,14 @@ private:
     }
 
     void grow_edge_table() {
-        const size_t new_cap = edge_table_.empty() ? 1024u : (edge_table_.size() * 2u);
+        size_t new_cap = edge_table_.empty() ? 1024u : (edge_table_.size() * 2u);
+        if (pending_append_ >= 256u) {
+            // Skip intermediate rehashes during bulk prompt restore/prefill (at most ~1 extra edge per token).
+            const size_t est = std::min<size_t>(edge_count_ + pending_append_, static_cast<size_t>(kMaxStates));
+            const size_t need = (est * 10u) / 7u + 16u;
+            while (new_cap < need && new_cap < (size_t(1) << 20)) new_cap <<= 1u;
+            if (extra_pool_.capacity() < est) extra_pool_.reserve(est);
+        }
         const size_t new_mask = new_cap - 1u;
         std::vector<HashSlot> nt(new_cap, HashSlot{kEmptyKey, -1});
         for (const HashSlot& sl : edge_table_) {
@@ -356,6 +434,7 @@ private:
         }
         edge_table_.swap(nt);
         edge_mask_ = new_mask;
+        ++rehash_count_;
     }
 
     void add_extra_edge(int s, int32_t tok, int dst) {
@@ -419,8 +498,10 @@ private:
     std::vector<HashSlot> edge_table_;
     size_t edge_mask_ = 0;
     size_t edge_count_ = 0;
+    size_t pending_append_ = 0;
     size_t base_offset_ = 0;
     uint64_t rebuild_count_ = 0;
+    uint64_t rehash_count_ = 0;
     int cur_ = 0;
     int last_match_len_ = 0;
     int last_match_pos_ = -1;

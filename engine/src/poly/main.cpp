@@ -2552,6 +2552,7 @@ struct Session {
                 bool use_res_tree16 = false;
                 uint64_t res_draw_counter = 0;
                 int dcut_sent = 0;
+                bool sam_extended_blk1 = false;
                 const int64_t cold0 = wide.active() ? engine.stats().cpu_experts : 0;   // --partial-window only
                 int drafts_called = 0;
                 const bool want_res_tree16 = use_leviathan && engine.tree16_residual_enabled() &&
@@ -2874,14 +2875,32 @@ struct Session {
                     if (omni_tree_on && (all_cached_now || cache_frac_now >= 0.22f) && step_most > 1 && !use_leviathan &&
                         s.temperature <= 0.0f && !use.lookup && !(grammar && grammar->active()) &&
                         active_tree == nullptr && active_tree16 == nullptr &&
+                        sam_match < min_graft_match && use.t >= 4 && tb_max_win >= most) {
+                        int rec_match = 0, rec_agree = 0;
+                        const int rec_cap = std::min(static_cast<int>(sam_buf.size()), std::max(most - 1, 14));
+                        const int rec_k = sam.propose_via_draft_prefix(
+                            t, d, use.t - 1, rec_cap, sam_buf.data(), &rec_match, &rec_agree);
+                        if (rec_k > rec_agree && rec_match >= min_graft_match) {
+                            sam_k = rec_k;
+                            sam_match = rec_match;
+                        }
+                    }
+                    if (omni_tree_on && (all_cached_now || cache_frac_now >= 0.22f) && step_most > 1 && !use_leviathan &&
+                        s.temperature <= 0.0f && !use.lookup && !(grammar && grammar->active()) &&
+                        active_tree == nullptr && active_tree16 == nullptr &&
                         sam_match >= min_graft_match && sam_k >= 2 && use.t >= 2 && tb_max_win >= most) {
                         const int n_neu = use.t - 1;
                         int div = 0;
                         while (div < n_neu && div < sam_k && d[div] == sam_buf[(size_t) div]) ++div;
                         if (div == n_neu && sam_k > n_neu && use.t < most) {
                             const int ext = std::min(most - 1, sam_k);
-                            for (int i = n_neu; i < ext; ++i) d[i] = sam_buf[(size_t) i];
+                            for (int i = n_neu; i < ext; ++i) {
+                                d[i] = sam_buf[(size_t) i];
+                                dp[i] = 0.90f;
+                            }
                             use.t = ext + 1;
+                            dcut_sent = 0;
+                            sam_extended_blk1 = true;
                         } else if (div < n_neu && div < sam_k && most >= 4 && engine.can_tree_verify(std::min(8, most))) {
                             const int cap = std::min(8, most);
                             const int rem_slots = cap - 1 - div;
@@ -3004,7 +3023,7 @@ struct Session {
                         // Tier 3: 2-Block Self-Speculative Chained DFlash2 (B=8 -> B=15, 70 KB spec_kv scratch).
                         // Require >=22% VRAM expert cache on offload GPUs so heavy RAM-offload quants (e.g., Q4_K_XL
                         // on 8 GB VRAM) do not pay extra cold-expert CPU misses on rejected Block-2 tokens.
-                        if (ext_total < ext_cap - 2 && engine.can_draft_extend() && n_blk1 == 7 && ext_cap >= 11 &&
+                        if (!sam_extended_blk1 && ext_total < ext_cap - 2 && engine.can_draft_extend() && n_blk1 == 7 && ext_cap >= 11 &&
                             (all_cached_now || cache_frac_now >= 0.22f || chain_thresh_env >= 0.0f)) {
                             float prod_p = 1.0f;
                             float sum_p = 0.0f;
