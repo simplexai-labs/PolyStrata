@@ -1007,17 +1007,26 @@ void MuseGlimmer::upload_df2_ring(int64_t pos0, int64_t n) {
         return;
     }
     ck(cudaStreamSynchronize(cs(st_)), "muse_glimmer df2 ring sync");
+    struct StreamSyncGuard {
+        cudaStream_t st = nullptr;
+        bool active = false;
+        ~StreamSyncGuard() {
+            if (active && st) (void) cudaStreamSynchronize(st);
+        }
+    } df2_sync{cs(df2_->stream()), true};
     while (cur < end) {
         const int rslot = (int) (cur % df2_ring_cap_);
         const int m = (int) std::min<int64_t>({(int64_t) kDf2StageRows, end - cur, (int64_t) (df2_ring_cap_ - rslot)});
-        ck(cudaMemcpy(d_df2_stage_, h_df2_ring_ + (size_t) rslot * tap_floats,
-                      (size_t) m * tap_floats * sizeof(float), cudaMemcpyHostToDevice),
-           "muse_glimmer df2 stage h2d");
+        stream_copy_1d(d_df2_stage_, h_df2_ring_ + (size_t) rslot * tap_floats,
+                       (size_t) m * tap_floats * sizeof(float), cudaMemcpyHostToDevice, df2_->stream(),
+                       "muse_glimmer df2 stage h2d");
         if (!df2_->context(d_df2_stage_, m, cur, err)) {
             throw std::runtime_error("MuseGlimmer DFlash2 prefill context failed: " + err);
         }
         cur += m;
     }
+    df2_sync.active = false;
+    ck(cudaStreamSynchronize(cs(df2_->stream())), "muse_glimmer df2 stage sync");
     df2_ring_dirty_ = false;
     df2_ring_start_ = -1;
     df2_ring_end_ = 0;
