@@ -214,24 +214,24 @@ $("model-select").onchange = async () => {
 
 // ------------------------------------------------------------------ Monitor
 const METRICS = [
-  {key: "model", label: tr("metric.model", "Model"), icon: "info", unit: ""},
-  {key: "speed", label: tr("metric.speed", "Speed"), icon: "gauge", unit: "t/s", series: "tok_s"},
+  {key: "model", label: () => tr("metric.model", "Model"), icon: "info", unit: ""},
+  {key: "speed", label: () => tr("metric.speed", "Speed"), icon: "gauge", unit: "t/s", series: "tok_s"},
   // #5484: what the load is (NVML, amdgpu and the Mac report time busy, not compute in use)
-  {key: "gpu", label: tr("metric.gpu", "GPU load"), icon: "gpu", unit: "%", series: "gpu_util", max: 100,
-   hint: tr("metric.gpuHint", "Share of the time the GPU had work to do. It does not say how much of its compute is in use.")},
-  {key: "vram", label: tr("metric.vram", "VRAM"), icon: "layers", unit: "GB", series: "gpu_mem_used"},
-  {key: "temp", label: tr("metric.temp", "GPU temp"), icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
-  {key: "power", label: tr("metric.power", "Power"), icon: "bolt", unit: "W", series: "gpu_power"},
-  {key: "pcie", label: tr("metric.pcie", "PCIe"), icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
-  {key: "cpu", label: tr("metric.cpu", "CPU"), icon: "cpu", unit: "%", series: "cpu", max: 100},
-  {key: "disk", label: tr("metric.disk", "Disk read"), icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
+  {key: "gpu", label: () => tr("metric.gpu", "GPU load"), icon: "gpu", unit: "%", series: "gpu_util", max: 100,
+   hint: () => tr("metric.gpuHint", "Share of the time the GPU had work to do. It does not say how much of its compute is in use.")},
+  {key: "vram", label: () => tr("metric.vram", "VRAM"), icon: "layers", unit: "GB", series: "gpu_mem_used"},
+  {key: "temp", label: () => tr("metric.temp", "GPU temp"), icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
+  {key: "power", label: () => tr("metric.power", "Power"), icon: "bolt", unit: "W", series: "gpu_power"},
+  {key: "pcie", label: () => tr("metric.pcie", "PCIe"), icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
+  {key: "cpu", label: () => tr("metric.cpu", "CPU"), icon: "cpu", unit: "%", series: "cpu", max: 100},
+  {key: "disk", label: () => tr("metric.disk", "Disk read"), icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
 ];
 $("metrics").innerHTML = METRICS.map((m) => `
   <div class="st-card metric-card${m.key === "model" ? " model-card" : ""}"><div class="st-metric">
-    <span class="st-metric__label" id="ml-${m.key}"${m.hint ? ` title="${esc(m.hint)}"` : ""}>${icon(m.icon, "st-icon st-icon--sm")}${esc(m.label)}</span>
+    <span class="st-metric__label" id="ml-${m.key}"${m.hint ? ` title="${esc(m.hint())}"` : ""}>${icon(m.icon, "st-icon st-icon--sm")}<span class="st-metric__label-text">${esc(m.label())}</span></span>
     ${m.key === "speed" ? `<div class="speed-values">
-      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">${tr("metric.decode", "Decode")}</span><span class="st-metric__sub speed-range" id="sr-speed"></span></div>
-      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">${tr("metric.prefill", "Prefill")}</span><span class="st-metric__sub speed-range" id="sr-prefill"></span></div>
+      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">${esc(tr("metric.decode", "Decode"))}</span><span class="st-metric__sub speed-range" id="sr-speed"></span></div>
+      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">${esc(tr("metric.prefill", "Prefill"))}</span><span class="st-metric__sub speed-range" id="sr-prefill"></span></div>
     </div>` : m.key === "model" ? `<span class="st-metric__value model-card__name" id="mv-model">–</span>
     <span class="st-metric__sub" id="ms-model"></span>` : `<span class="st-metric__value" id="mv-${m.key}">–</span>
     <span class="st-metric__sub" id="ms-${m.key}"></span>${m.key === "temp" || m.key === "power" ? `<span class="st-metric__sub speed-range" id="sr-${m.key}"></span>` : ""}`}
@@ -241,6 +241,20 @@ $("metrics").innerHTML = METRICS.map((m) => `
       ${m.key === "speed" ? `<g id="sp-prefill" class="speed-prefill"><path class="area" fill="currentColor" opacity=".12"/>
       <path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
       stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>` : ""}</svg>`}</div></div>`).join("");
+
+function refreshMetricLabels() {
+  for (const m of METRICS) {
+    const el = $(`ml-${m.key}`);
+    if (!el) continue;
+    const txt = el.querySelector(".st-metric__label-text");
+    if (txt) txt.textContent = m.label();
+    if (m.hint) el.title = m.hint();
+  }
+  const msSpeed = $("ms-speed");
+  if (msSpeed) msSpeed.textContent = tr("metric.decode", "Decode");
+  const msPrefill = $("ms-prefill");
+  if (msPrefill) msPrefill.textContent = tr("metric.prefill", "Prefill");
+}
 
 function spark(id, values, max) {
   const svg = $(id);
@@ -845,7 +859,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, bottl
   const anyHit = requests.some((r) => r.hit_rate != null);
   $("req-hit").hidden = !anyHit;
   if (!requests.length) {
-    body.innerHTML = `<tr><td colspan="${anyHit ? 9 : 8}" class="muted">${tr("req.empty", "No requests yet")}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="${anyHit ? 9 : 8}" class="muted">${esc(tr("req.empty", "No requests yet"))}</td></tr>`;
   } else {
     const badge = {stop: ["", tr("req.done", "Done")], length: ["", tr("req.maxTokens", "Max tokens")], cancel: ["st-badge--queued", tr("req.stopped", "Stopped")],
                    disconnect: ["st-badge--queued", tr("req.closed", "Closed")], error: ["st-badge--error", tr("req.error", "Error")],
@@ -1228,7 +1242,7 @@ function renderTtraceTable(summary) {
   if (!wrap) return;
   if (ttraceSubTab === "prefill") {
     const rows = summary.slowest_prefill;
-    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${tr("req.colTime", "Time")}</th><th class="num">dur_ms</th><th class="num">chunk_tokens</th>` +
+    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${esc(tr("req.colTime", "Time"))}</th><th class="num">dur_ms</th><th class="num">chunk_tokens</th>` +
       `<th class="num">route_wait</th><th class="num">stage_wait</th><th class="num">cpu</th><th class="num">htod MB</th><th class="num">batch_cached %</th></tr></thead><tbody>` +
       (rows.length ? rows.map((r) => `<tr><td>${r.ts_ms ? esc(timeStr(r.ts_ms)) : "–"}</td>` +
         `<td class="num">${fmt(r.dur_ms, 1)} ms</td><td class="num">${fmt(r.chunk_tokens)}</td>` +
@@ -1248,7 +1262,7 @@ function renderTtraceTable(summary) {
       }
       return r.active_slots > 0 ? fmt(r.active_slots) : "–";
     };
-    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${tr("req.colTime", "Time")}</th><th class="num">dur_ms</th><th class="num">tokens</th>` +
+    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${esc(tr("req.colTime", "Time"))}</th><th class="num">dur_ms</th><th class="num">tokens</th>` +
       `<th class="num">slots</th><th class="num">route_wait</th>` +
       (showStage ? `<th class="num">stage_wait</th>` : "") +
       `<th class="num">cpu</th><th class="num">gpu / cpu experts</th><th class="num">swapped</th><th class="num">drafts</th>` +
@@ -1270,7 +1284,7 @@ function renderTtraceTable(summary) {
     const rows = summary.recent_requests;
     const showReqDrafts = rows.some((r) => r.drafts_offered > 0);
     const reqCols = 8 + (showReqDrafts ? 1 : 0);
-    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${tr("req.colTime", "Time")}</th><th class="num">prompt_tokens</th><th class="num">reused %</th>` +
+    wrap.innerHTML = `<table class="st-table"><thead><tr><th>${esc(tr("req.colTime", "Time"))}</th><th class="num">prompt_tokens</th><th class="num">reused %</th>` +
       `<th class="num">prompt_ms</th><th class="num">generated</th><th class="num">decode_ms</th><th class="num">decode tok/s</th>` +
       (showReqDrafts ? `<th class="num">drafts</th>` : "") +
       `<th>${tr("ttrace.finish", "Finish")}</th></tr></thead><tbody>` +
@@ -1420,15 +1434,23 @@ async function loadMcp() {
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
 }
-const MCP_STATE = {ready: ["st-badge--generating", tr("mcp.ready", "Connected")], starting: ["st-badge--reading", tr("mcp.starting", "Starting")],
-                   failed: ["st-badge--error", tr("mcp.failed", "Failed")], stopped: ["st-badge--queued", tr("mcp.stopped", "Stopped")], idle: ["", tr("mcp.waiting", "Waiting")]};
+function mcpState(status) {
+  const map = {
+    ready: ["st-badge--generating", tr("mcp.ready", "Connected")],
+    starting: ["st-badge--reading", tr("mcp.starting", "Starting")],
+    failed: ["st-badge--error", tr("mcp.failed", "Failed")],
+    stopped: ["st-badge--queued", tr("mcp.stopped", "Stopped")],
+    idle: ["", tr("mcp.waiting", "Waiting")],
+  };
+  return map[status] || ["", status];
+}
 function renderMcp() {
   const servers = mcpInfo.servers || [];
   $("mcp-card").hidden = !servers.length;
   const ready = servers.filter((s) => s.status === "ready" || s.status === "stopped");
   $("mcp-sum").textContent = servers.length ? tr("mcp.sum", "{tools} tools · {ready} of {total} servers connected", {tools: fmt(mcpInfo.tools), ready: ready.length, total: servers.length}) : "";
   $("mcp-list").innerHTML = servers.map((s) => {
-    const [cls, text] = MCP_STATE[s.status] || ["", s.status];
+    const [cls, text] = mcpState(s.status);
     const info = s.info && s.info.name ? ` · ${s.info.name}${s.info.version ? ` ${s.info.version}` : ""}` : "";
     return `<div class="mcp-server"><div class="mcp-server__head"><span class="st-badge ${cls}">${esc(text)}</span>` +
       `<strong>${esc(s.name)}</strong><span class="muted small">${esc(s.transport)} · ${fmt(s.tools.length)} tools${esc(info)}</span></div>` +
@@ -1500,8 +1522,12 @@ const urlLang = new URLSearchParams(location.search).get("lang");
 $("lang").innerHTML = StrataI18n.LANGUAGES.map(([code, name]) => `<option value="${esc(code)}">${esc(name)}</option>`).join("");
 function showLanguage() {
   $("lang").value = StrataI18n.lang;
+  refreshMetricLabels();
+  renderMcp();
   if (lastMetrics) render(lastMetrics);
+  loadHealth();
   loadModels();                                         // "unavailable" in the model list
+  if (!$("cfg-card").hidden) loadConfig();
 }
 $("lang").onchange = async () => {
   store.set("lang", $("lang").value);
@@ -1513,6 +1539,7 @@ $("lang").onchange = async () => {
 async function start() {
   await StrataI18n.setLanguage(urlLang || store.get("lang", "en"));
   $("lang").value = StrataI18n.lang;
+  refreshMetricLabels();
   loadHealth().then(loadMcp);
   loadModels();
   showTab(location.hash.slice(1) || "monitor");
