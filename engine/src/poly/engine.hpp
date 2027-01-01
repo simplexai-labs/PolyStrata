@@ -387,7 +387,7 @@ struct Options {
     std::string loop_adapter;     ///< Qwen4: opt-in Looped Qwen4 sidecar path (dir or .safetensors; empty = off)
     int loop_passes = 0;          ///< Qwen4: override loop pass count T (--loop-passes / --loop-depth; 0 = adapter default)
     std::string loopcd_ref;       ///< Qwen4: LoopCD-Hidden reference ("first" or "prev"; empty = adapter default)
-    int prompt_int8 = -1;         ///< Inkling 2 / Gemma 4 / Qwen4: prompt products on int8 tensor cores, as on Ampere,
+    int prompt_int8 = -1;         ///< Inkling 2 / Gemma 4 / Qwen3.5 / Qwen4: prompt products on int8 path, as on Ampere,
                                   ///< on Turing and AMD's RDNA3 / RDNA4 (gemm_iq_i8_turing()); -1: the default (Turing
                                   ///< off, AMD on); 1: --prompt-int8; 0: --no-prompt-int8, the halves and BLAS
     float cache_bias = 0;         ///< a token's few-at-a-time routing adds this to the score of each expert in VRAM
@@ -661,6 +661,12 @@ public:
 
     /// The engine of the architecture the model file names, loaded.  Throws std::runtime_error, as do eval and
     /// the other calls that touch the device.
+    /// Model architectures supporting `--prompt-int8` / `--no-prompt-int8`.
+    static bool supports_prompt_int8_arch(const std::string& arch) noexcept {
+        return arch == "inkling2_loop" || arch == "inkling2" || arch == "gemma4" ||
+               arch == "qwen4exp" || arch == "qwen35moe" || arch == "clover_moe";
+    }
+
     static std::unique_ptr<Engine> open(const Options& o);
     void load(const Options& o);
 

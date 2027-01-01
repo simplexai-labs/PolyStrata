@@ -8311,7 +8311,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 13. #340: Turing opt-in --prompt-int8 / --no-prompt-int8 unlocked for Gemma 4 and Qwen4 (default OFF),
+    // 13. #340: Turing opt-in --prompt-int8 / --no-prompt-int8 unlocked for Gemma 4, Qwen3.5, and Qwen4 (default OFF),
     //     while --attn-requant / --loop-bf16 stay Inkling 2 only and unsupported archs still reject --prompt-int8.
     {
         const fs::path q4_p = tmp.path / "qwen4.gguf";
@@ -8386,14 +8386,44 @@ int main(int argc, char** argv) {
             }
             expect(rejected, (std::string("#340: ") + label + " still rejects --loop-bf16").c_str());
         }
-        // 13d. Unsupported arch (qwen35moe) still rejects --prompt-int8
+        // 13d. Qwen3.5 (qwen35moe) accepts --prompt-int8 (1) and --no-prompt-int8 (0) and matches default (-1)
         {
-            const fs::path q35_stub = tmp.path / "qwen35-stub.gguf";
+            const fs::path q35_pi8 = tmp.path / "qwen35_prompt_int8.gguf";
+            write_synthetic_qwen35_draft(q35_pi8);
+            const auto run_q35 = [&](int pi8) {
+                Options o;
+                o.model = q35_pi8.string();
+                o.max_context = 64;
+                o.prompt_batch = 16;
+                o.prompt_int8 = pi8;
+                o.draft = false;
+                o.threads = 2;
+                o.vram_reserve_mib = 0;
+                auto e = Engine::open(o);
+                const int32_t toks[4] = {1, 2, 3, 4};
+                e->eval(toks, 4, true);
+                return std::vector<float>(e->logits(), e->logits() + e->n_vocab());
+            };
+            const std::vector<float> base = run_q35(-1);
+            const std::vector<float> on = run_q35(1);
+            const std::vector<float> off = run_q35(0);
+            bool finite = !base.empty() && on.size() == base.size() && off.size() == base.size();
+            float max_diff = 0.0f;
+            for (size_t i = 0; finite && i < base.size(); ++i) {
+                finite = std::isfinite(base[i]) && std::isfinite(on[i]) && std::isfinite(off[i]);
+                max_diff = std::max(max_diff, std::fabs(base[i] - on[i]));
+                max_diff = std::max(max_diff, std::fabs(base[i] - off[i]));
+            }
+            expect(finite && max_diff < 1e-3f, "#340: Qwen3.5 accepts --prompt-int8 / --no-prompt-int8 with parity vs default");
+        }
+        // 13e. Unsupported arch (deepseek2) still rejects --prompt-int8
+        {
+            const fs::path ds2_stub = tmp.path / "deepseek2-stub.gguf";
             GgufBuilder gb;
-            gb.add_str("general.architecture", "qwen35moe");
-            gb.write(q35_stub);
+            gb.add_str("general.architecture", "deepseek2");
+            gb.write(ds2_stub);
             Options o;
-            o.model = q35_stub.string();
+            o.model = ds2_stub.string();
             o.max_context = 64;
             o.prompt_int8 = 1;
             bool rejected = false;
@@ -8401,9 +8431,9 @@ int main(int argc, char** argv) {
                 (void) Engine::open(o);
             } catch (const std::exception& e) {
                 rejected = std::string(e.what()).find("--prompt-int8") != std::string::npos &&
-                           std::string(e.what()).find("qwen35moe") != std::string::npos;
+                           std::string(e.what()).find("deepseek2") != std::string::npos;
             }
-            expect(rejected, "#340: unsupported architecture (qwen35moe) still rejects --prompt-int8");
+            expect(rejected, "#340: unsupported architecture (deepseek2) still rejects --prompt-int8");
         }
     }
 
@@ -12535,6 +12565,14 @@ int main(int argc, char** argv) {
             }
             cudaStreamDestroy(nb);
         }
+
+        // #340: --prompt-int8 architecture gate accepts qwen35moe/clover_moe alongside Inkling 2, Gemma 4, and Qwen4.
+        expect(Engine::supports_prompt_int8_arch("qwen35moe") && Engine::supports_prompt_int8_arch("clover_moe") &&
+                   Engine::supports_prompt_int8_arch("qwen4exp") && Engine::supports_prompt_int8_arch("inkling2") &&
+                   Engine::supports_prompt_int8_arch("inkling2_loop") && Engine::supports_prompt_int8_arch("gemma4"),
+               "#340: supports_prompt_int8_arch accepts Inkling 2, Gemma 4, Qwen3.5, and Qwen4");
+        expect(!Engine::supports_prompt_int8_arch("deepseek2") && !Engine::supports_prompt_int8_arch("nemochonk"),
+               "#340: supports_prompt_int8_arch rejects unsupported families");
     }
 
     std::printf("%d checks, %d failed\n", checks, failed);

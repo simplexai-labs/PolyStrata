@@ -6177,11 +6177,10 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     if ((o.cache_bias_from_rank > 0 || o.consensus_bias > 0.f) && !qwen35 && !qwen4)
         throw std::runtime_error("--cache-bias-from-rank and --consensus-bias are supported for qwen35moe and qwen4exp "
                                  "models; this is a '" + name + "' model");
-    const bool gemma4 = name == "gemma4";
     if ((!o.attn_requant.empty() || o.loop_bf16) && !inkling)
         throw std::runtime_error("--attn-requant and --loop-bf16 are Inkling 2's; this is a '" + name + "' model");
-    if (o.prompt_int8 >= 0 && !inkling && !gemma4 && !qwen4)
-        throw std::runtime_error("--prompt-int8 / --no-prompt-int8 are supported for Inkling 2, Gemma 4 and Qwen4 models; this is a '" + name + "' model");
+    if (o.prompt_int8 >= 0 && !Engine::supports_prompt_int8_arch(name))
+        throw std::runtime_error("--prompt-int8 / --no-prompt-int8 are supported for Inkling 2, Gemma 4, Qwen3.5 and Qwen4 models; this is a '" + name + "' model");
     if ((o.loopcd_hidden != 0.f || o.loopcd_set) && !inkling && !(qwen4 && !o.loop_adapter.empty()))
         throw std::runtime_error("--loopcd-hidden requires Inkling 2 or Qwen4 with --loop-adapter; this is a '" + name + "' model");
     if (!std::isfinite(o.loopcd_hidden) || o.loopcd_hidden < 0.f || o.loopcd_hidden > 1.f)
@@ -14413,7 +14412,7 @@ void Engine::load(const Options& o) {
     }
 #endif
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
-    // Opt-in Turing (sm_75) int8 tensor-core prefill (--prompt-int8) for Inkling 2, Gemma 4, and Qwen4 (#340).
+    // Opt-in Turing (sm_75) int8 prompt prefill (--prompt-int8) for Inkling 2, Gemma 4, Qwen3.5, and Qwen4 (#340).
     // Default OFF on Turing CUDA (FP16/cuBLAS), default ON on AMD HIP (--no-prompt-int8 turns it off).
 #if defined(STRATA_USE_HIP)
     if (opt_.prompt_int8 >= 0)
@@ -14432,8 +14431,8 @@ void Engine::load(const Options& o) {
                 if (gname.find("GTX 16") != std::string::npos || gname.find("MX450") != std::string::npos ||
                     gname.find("MX550") != std::string::npos) {
                     std::fprintf(stderr,
-                                 "strata-poly: warning: --prompt-int8 requested on %s (sm_75 without hardware Tensor "
-                                 "Cores; emulated m8n8k16 may be slower than default FP16)\n",
+                                 "strata-poly: note: --prompt-int8 active on %s (sm_75 without hardware Tensor "
+                                 "Cores; using m8n8k16 int8 prompt path)\n",
                                  prop.name);
                 }
             }
