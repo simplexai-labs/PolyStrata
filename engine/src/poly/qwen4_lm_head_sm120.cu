@@ -1872,7 +1872,7 @@ __global__ void __launch_bounds__(128) vhead_stage15_hip_refine4_kernel(
     float cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
     const int tile_stride = (int) gridDim.x * 128;
     for (int tile = (int) blockIdx.x * 128 + tid; tile < n_tiles; tile += tile_stride) {
-        if (th[tile] >= cur_lo) {
+        if (!(th[tile] < cur_lo)) {
             const int pos = atomicAdd(&s_surv_cnt, 1);
             if (pos < kMaxSurv) s_surv[pos] = tile;
         }
@@ -2349,7 +2349,7 @@ __global__ void __launch_bounds__(128) vhead_stage2_tiles_kernel(
     float cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
     const int tile_stride = (int) gridDim.x * 128;
     for (int tile = (int) blockIdx.x * 128 + tid; tile < n_tiles; tile += tile_stride) {
-        if (th[tile] >= cur_lo) {
+        if (!(th[tile] < cur_lo)) {
             const int pos = atomicAdd(&s_surv_cnt, 1);
             if (pos < kMaxSurv) s_surv[pos] = tile;
         }
@@ -2393,7 +2393,85 @@ __global__ void __launch_bounds__(128) vhead_stage2_tiles_kernel(
             cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
         }
     } else {
-        for (int tile = (int) blockIdx.x; tile < n_tiles; tile += (int) gridDim.x) {
+        for (int base = (int) blockIdx.x * 128; base < n_tiles; base += tile_stride) {
+            const int lim = min(base + 128, n_tiles);
+            for (int tile = base; tile < lim; ++tile) {
+                const float hi_t = th[tile];
+                if (hi_t < cur_lo) continue;
+                if (lane == 0) cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
+                cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
+                if (hi_t < cur_lo) continue;
+                const int r0 = tile << 4;
+                const int r_end = min(r0 + 16, n_out);
+                for (int row = r0 + warp; row < r_end; row += 4) {
+                    const float val = exact_dot_dispatch<TYPE>(raw_w, row, xt, n_in, lane);
+                    if (lane == 0 && isfinite(val)) {
+                        const unsigned long long cand = pack_val_row(val, row);
+                        if (cand > best) best = cand;
+                        if (val > cur_lo) {
+                            atomic_max_float(d_max_lo + t, val);
+                            cur_lo = val;
+                        }
+                    }
+                }
+                cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
+            }
+        }
+    }
+    if (lane == 0 && best != 0ull) {
+        atomicMax(d_best + t, best);
+    }
+#else
+    // Two-phase Stage 2 on CUDA: warp 0 scans 32-tile coalesced chunks using __ballot_sync (zero shared atomics)
+    // and exits immediately if zero tiles survive, skipping the 2.3 KiB s_xt SMEM copy on ~95% of CTAs.
+    constexpr int kMaxSurv = 256;
+    __shared__ int s_surv[kMaxSurv];
+    __shared__ int s_surv_cnt;
+    if (tid == 0) s_surv_cnt = 0;
+
+    float cur_lo = 0.0f;
+    if (warp == 0) {
+        if (lane == 0) cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
+        cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
+        int cnt = 0;
+        const int chunk_stride = (int) gridDim.x * 32;
+        for (int base = (int) blockIdx.x * 32; base < n_tiles; base += chunk_stride) {
+            const int tile = base + lane;
+            const bool hit = (tile < n_tiles) && !(th[tile] < cur_lo);
+            const unsigned mask = __ballot_sync(0xffffffffu, hit);
+            if (mask != 0u) {
+                const int rank = __popc(mask & ((1u << lane) - 1u));
+                if (hit && cnt + rank < kMaxSurv) s_surv[cnt + rank] = tile;
+                cnt += __popc(mask);
+            }
+        }
+        if (lane == 0) s_surv_cnt = cnt;
+    }
+    __syncthreads();
+    const int n_surv = s_surv_cnt;
+    if (n_surv == 0) return;
+
+    const Q81Block* xt = g_xt;
+    if (nb32 <= kSmemBlocks) {
+        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(g_xt);
+        uint32_t* dst32 = reinterpret_cast<uint32_t*>(s_xt);
+        const int n_words = nb32 * (int) (sizeof(Q81Block) / 4u);
+        for (int i = tid; i < n_words; i += 128) dst32[i] = src32[i];
+        __syncthreads();
+        xt = s_xt;
+    }
+
+    if (lane == 0) cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
+    cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
+
+    unsigned long long best = 0ull;
+
+    // All 4 warps cooperate on each surviving 16-row tile (4 rows/warp instead of 16 rows/warp),
+    // dynamically tightening d_max_lo[t] with verified exact logits for lossless mid-scan pruning.
+    // Broadcast cur_lo across all 32 lanes of the warp so branch decisions are strictly warp-uniform.
+    if (n_surv <= kMaxSurv) {
+        for (int idx = 0; idx < n_surv; ++idx) {
+            const int tile = s_surv[idx];
             const float hi_t = th[tile];
             if (hi_t < cur_lo) continue;
             if (lane == 0) cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
@@ -2414,50 +2492,32 @@ __global__ void __launch_bounds__(128) vhead_stage2_tiles_kernel(
             }
             cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
         }
-    }
-    if (lane == 0 && best != 0ull) {
-        atomicMax(d_best + t, best);
-    }
-#else
-    const Q81Block* xt = g_xt;
-    if (nb32 <= kSmemBlocks) {
-        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(g_xt);
-        uint32_t* dst32 = reinterpret_cast<uint32_t*>(s_xt);
-        const int n_words = nb32 * (int) (sizeof(Q81Block) / 4u);
-        for (int i = tid; i < n_words; i += 128) dst32[i] = src32[i];
-        __syncthreads();
-        xt = s_xt;
-    }
-
-    float cur_lo = 0.0f;
-    if (lane == 0) cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
-    cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
-
-    unsigned long long best = 0ull;
-
-    // All 4 warps cooperate on each surviving 16-row tile (4 rows/warp instead of 16 rows/warp),
-    // dynamically tightening d_max_lo[t] with verified exact logits for lossless mid-scan pruning.
-    // Broadcast cur_lo across all 32 lanes of the warp so branch decisions are strictly warp-uniform.
-    for (int tile = (int) blockIdx.x; tile < n_tiles; tile += (int) gridDim.x) {
-        const float hi_t = th[tile];
-        if (hi_t < cur_lo) continue;
-        if (lane == 0) cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
-        cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
-        if (hi_t < cur_lo) continue;
-        const int r0 = tile << 4;
-        const int r_end = min(r0 + 16, n_out);
-        for (int row = r0 + warp; row < r_end; row += 4) {
-            const float val = exact_dot_dispatch<TYPE>(raw_w, row, xt, n_in, lane);
-            if (lane == 0 && isfinite(val)) {
-                const unsigned long long cand = pack_val_row(val, row);
-                if (cand > best) best = cand;
-                if (val > cur_lo) {
-                    atomic_max_float(d_max_lo + t, val);
-                    cur_lo = val;
+    } else {
+        const int chunk_stride = (int) gridDim.x * 32;
+        for (int base = (int) blockIdx.x * 32; base < n_tiles; base += chunk_stride) {
+            const int lim = min(base + 32, n_tiles);
+            for (int tile = base; tile < lim; ++tile) {
+                const float hi_t = th[tile];
+                if (hi_t < cur_lo) continue;
+                if (lane == 0) cur_lo = ordered_to_float(*reinterpret_cast<const volatile int32_t*>(d_max_lo + t));
+                cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
+                if (hi_t < cur_lo) continue;
+                const int r0 = tile << 4;
+                const int r_end = min(r0 + 16, n_out);
+                for (int row = r0 + warp; row < r_end; row += 4) {
+                    const float val = exact_dot_dispatch<TYPE>(raw_w, row, xt, n_in, lane);
+                    if (lane == 0 && isfinite(val)) {
+                        const unsigned long long cand = pack_val_row(val, row);
+                        if (cand > best) best = cand;
+                        if (val > cur_lo) {
+                            atomic_max_float(d_max_lo + t, val);
+                            cur_lo = val;
+                        }
+                    }
                 }
+                cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
             }
         }
-        cur_lo = __shfl_sync(0xffffffffu, cur_lo, 0);
     }
     if (lane == 0 && best != 0ull) {
         atomicMax(d_best + t, best);
@@ -2620,7 +2680,10 @@ bool launch_stages(Q4BitplaneHead* h, const void* x_q8_1, int T, cudaStream_t s)
     const unsigned s2_gx = (unsigned) std::max(4, std::min(80, (160 + T - 1) / T));
     const dim3 grid_s2(s2_gx, (unsigned) T);
 #else
-    const dim3 grid_s2(64u, (unsigned) T);
+    // Widen Stage-2 grid on narrow windows (T=1..8) to saturate all SMs (capped at 32-tile chunk count).
+    const int n_chunks32 = std::max(1, (h->n_tiles + 31) >> 5);
+    const unsigned s2_gx = (unsigned) std::min(n_chunks32, std::max(64, 512 / std::max(1, T)));
+    const dim3 grid_s2(s2_gx, (unsigned) T);
 #endif
     if (h->type == kTypeQ6_K) {
         vhead_eval_seed_kernel<kTypeQ6_K><<<(unsigned) T, 32, 0, s>>>(
