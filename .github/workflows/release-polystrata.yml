@@ -1424,6 +1424,8 @@ jobs:
           print(f"Verified all {checked} polystrata-manifest.txt entries (sha256 + bytes).")
           PY
 
+          python3 tools/packaging/sync_g0_attestations.py verify-dir "$final" --min-count "$expected_rows"
+
       - name: Upload unified release bundle artifact
         uses: actions/upload-artifact@v4
         with:

@@ -240,24 +240,43 @@ jobs:
 
           set -- "$archive_path" "$sha_path"
 
-          # Keep polystrata-manifest.txt and SHA256SUMS.txt synchronized when present on the release.
+          # Keep paired G0 attestation sidecar synchronized whenever present on the release.
+          if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "${ARCHIVE_NAME}.g0-attestation.json" --dir "$assets" 2>/dev/null; then
+            python3 tools/packaging/sync_g0_attestations.py sync \
+              --archive "$archive_path" \
+              --attestation "$assets/${ARCHIVE_NAME}.g0-attestation.json"
+            set -- "$@" "$assets/${ARCHIVE_NAME}.g0-attestation.json"
+          fi
+
+          # Keep polystrata-manifest.txt synchronized only when it actually references ARCHIVE_NAME.
           if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
               --pattern "polystrata-manifest.txt" --dir "$assets" 2>/dev/null; then
-            python3 - "$assets/polystrata-manifest.txt" "$ARCHIVE_NAME" "$new_sha" "$new_bytes" <<'PY'
+            if python3 - "$assets/polystrata-manifest.txt" "$ARCHIVE_NAME" "$new_sha" "$new_bytes" <<'PY'
           import sys
           from pathlib import Path
           p, arc_name, new_sha, new_bytes = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
           out = []
+          changed = False
           for line in p.read_text(encoding="utf-8").splitlines():
               stripped = line.strip()
               parts = stripped.split()
-              if len(parts) >= 4 and not stripped.startswith("#") and (parts[0] == "macos-arm64" or parts[2] == arc_name):
+              if len(parts) >= 4 and not stripped.startswith("#") and parts[2] == arc_name:
                   out.append(f"{parts[0]} {parts[1]} {parts[2]} {new_sha} {new_bytes}")
+                  changed = True
               else:
                   out.append(line)
-          p.write_text("\n".join(out) + "\n", encoding="utf-8")
+          if changed:
+              p.write_text("\n".join(out) + "\n", encoding="utf-8")
+              sys.exit(0)
+          sys.exit(10)
           PY
-            set -- "$@" "$assets/polystrata-manifest.txt"
+            then
+              set -- "$@" "$assets/polystrata-manifest.txt"
+            else
+              rc=$?
+              if [ "$rc" -ne 10 ]; then exit "$rc"; fi
+            fi
           fi
 
           if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
