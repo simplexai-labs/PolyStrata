@@ -1,9 +1,13 @@
 // src/poly/hip_hw_topo_test.cpp - Unit tests for centralized AMD HIP topology and tier defaults.
 #include "hip_hw_topo.hpp"
+#include "strata/core/kpack_path.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 namespace {
 
@@ -264,6 +268,45 @@ void test_coop_spin_and_stage_ring_guards() {
     CHECK(hip_stage_ring_cross_stream_safe(win_6900xt), "Windows gfx1030 keeps stage-ring");
 }
 
+void test_kpack_path_discovery() {
+#if !defined(_WIN32)
+    namespace fs = std::filesystem;
+    const fs::path base =
+        fs::temp_directory_path() / ("strata_poly_kpack_test_" + std::to_string(static_cast<long>(getpid())));
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base / "kpack", ec);
+    {
+        std::ofstream(base / "kpack" / "blas_lib_gfx1201.kpack") << "kpack";
+        std::ofstream(base / "kpack" / "blas_lib_gfx1200.kpack") << "kpack";
+        std::ofstream(base / "kpack" / "README.txt") << "ignore";
+    }
+    const std::string listed = strata::core::kpack_path::list_for(base.string());
+    const std::string expected =
+        (base / "kpack" / "blas_lib_gfx1200.kpack").string() + ":" +
+        (base / "kpack" / "blas_lib_gfx1201.kpack").string();
+    CHECK(listed == expected, "kpack_path::list_for collects sorted *.kpack files only");
+
+    const char* prev = std::getenv("ROCM_KPACK_PATH");
+    std::string saved_prev = prev ? std::string(prev) : std::string();
+    const bool had_prev = (prev != nullptr);
+    unsetenv("ROCM_KPACK_PATH");
+    const std::string applied = strata::core::kpack_path::apply(base.string());
+    CHECK(applied == expected, "kpack_path::apply sets ROCM_KPACK_PATH when unset");
+    const char* cur = std::getenv("ROCM_KPACK_PATH");
+    CHECK(cur != nullptr && std::string(cur) == expected, "ROCM_KPACK_PATH matches applied value");
+
+    setenv("ROCM_KPACK_PATH", "/custom/user.kpack", 1);
+    const std::string skipped = strata::core::kpack_path::apply(base.string());
+    CHECK(skipped.empty(), "kpack_path::apply preserves caller-set ROCM_KPACK_PATH");
+    CHECK(std::string(std::getenv("ROCM_KPACK_PATH")) == "/custom/user.kpack", "caller ROCM_KPACK_PATH untouched");
+
+    if (had_prev) setenv("ROCM_KPACK_PATH", saved_prev.c_str(), 1);
+    else unsetenv("ROCM_KPACK_PATH");
+    fs::remove_all(base, ec);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -273,6 +316,7 @@ int main() {
     test_tlb_flush_sizes();
     test_dxgi_throttle_and_win_guards();
     test_coop_spin_and_stage_ring_guards();
+    test_kpack_path_discovery();
     if (g_fail != 0) {
         std::fprintf(stderr, "hip_hw_topo_test: %d failure(s)\n", g_fail);
         return 1;

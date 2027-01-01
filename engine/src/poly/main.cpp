@@ -53,6 +53,7 @@
 #include "strata/artifact/gguf_split.hpp"
 #include "strata/core/conversation_file.hpp"
 #include "strata/core/conversation_memory.hpp"
+#include "strata/core/kpack_path.hpp"
 #include "strata/poly/cpu_topology.hpp"
 #include "strata/program/bdone_drafts.hpp"
 #include "strata/quant/tmac.hpp"
@@ -11815,6 +11816,9 @@ int main(int argc, char** argv) {
         probe_rc >= 0) {
         return probe_rc;
     }
+#if defined(STRATA_USE_HIP) && !defined(_WIN32)
+    strata::core::kpack_path::apply(strata::core::kpack_path::exe_dir());
+#endif
     no_power_throttling();
     WinTimerResolution win_timer_res;
     strata::poly::cli::apply_startup_env_defaults();
