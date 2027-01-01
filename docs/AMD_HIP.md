@@ -14,10 +14,14 @@ Linux: the kernel's amdgpu driver, no ROCm install).
 Setup picks `--backend hip` by itself on a PC with no NVIDIA card PolyStrata can use; `--backend hip` chooses it on a PC that
 has both. Other AMD architectures and mixed AMD/NVIDIA runs are not supported.
 
-- **Windows:** Qwen3.8-Flash-Next runs on the Strata project's ready-made HIP engine, which setup downloads for the card
-  ([packages](#ready-made-packages)). PolyStrata's own models run on strata-poly, which setup compiles on the PC for the card
-  ([Windows](#windows)).
-- **Linux:** setup compiles the engine for the card ([Install with setup](#install-with-setup-source-checkout-linux)).
+- **Windows:** Qwen3.8-Flash-Next runs on the Strata project's ready-made HIP engine ([packages](#ready-made-packages)).
+  PolyStrata's own models (`strata-poly`) also ship as ready-made per-family Windows HIP packages on GitHub Releases
+  (`rdna4`, `rdna3`, `igpu`, `rdna2`, `rdna1`); setup downloads the matching package when your checkout is on a release
+  tag, and compiles locally only when running ahead of a release on `main` or with `--build` ([Windows](#windows)).
+- **Linux:** PolyStrata's own models (`strata-poly`) ship as ready-made per-family Linux HIP packages on GitHub Releases
+  (`rdna4`, `rdna3`, `igpu`, `rdna2`, `rdna1`), which setup downloads automatically when your checkout matches a release
+  tag (`git checkout <latest release tag> && ./setup.sh`). When you run `main` ahead of a release (or pass `--build`),
+  setup compiles locally ([Install with setup](#install-with-setup-source-checkout-linux)).
 
 ## Supported cards
 
@@ -130,9 +134,11 @@ no NVIDIA card PolyStrata can use, the AMD card is chosen by itself; with both, 
 - **Engine for Qwen3.8-Flash-Next:** the Strata project's ready-made HIP engine for the card ([packages](#ready-made-packages)),
   into `terminal\engine\`. It carries the ROCm libraries it needs. `START-HERE.bat --backend hip --build` compiles it on the
   PC instead (below).
-- **Engine for PolyStrata's own models:** strata-poly, compiled on the PC for the card into `terminal\engine-poly\`, again only
-  when its source changes. It needs the Visual Studio C++ build tools (2019 or 2022, workload "Desktop development with
-  C++"); setup stops and says so when they are missing. ROCm comes from AMD's TheRock wheels in `terminal\.rocm-win`.
+- **Engine for PolyStrata's own models:** `strata-poly`, downloaded by setup from the matching per-family Windows HIP
+  release archive (`rdna4`, `rdna3`, `igpu`, `rdna2`, `rdna1`) into `terminal\engine-poly\` when your checkout matches a
+  release tag. When running `main` ahead of a release (or with `--build`), setup compiles it on the PC using Visual
+  Studio C++ build tools (2019 or 2022, workload "Desktop development with C++") and AMD's TheRock wheels in
+  `terminal\.rocm-win`.
 
 - **Detection:** setup reads the display adapters Windows lists. An integrated Radeon is listed as not supported, except Strix
   Halo ([STRIX_HALO.md](STRIX_HALO.md)). Phoenix / Hawk Point (780M / 760M) is not supported on Windows; on Linux it has an
@@ -486,21 +492,29 @@ kernel evicts the process's GPU queues while a kernel with barriers runs ([RADEO
 not cause it. `STRATA_ARENA_PIN_GIB=none` shortened the eviction time but did not stop the resets and cost 1-4% speed, so it
 is not the default. A newer `linux-firmware` is the likely cure and is a host change.
 
-## strata-poly on AMD (beta)
+<a id="strata-poly-on-amd-beta"></a>
+## strata-poly on AMD
 
-The four smaller models of PolyStrata's own engine (Qwen3.6, Ornith 1.5, Gemma 4, Tiel Coder) and GLM 5.3 Flash
-run through `strata-poly`, which is CUDA-shaped code; since 0.1.42-poly.4 it compiles for an AMD card through the
-same `hip_compat` headers as the main engine, with the CUDA driver's virtual memory calls mapped onto HIP's
-(`hip_compat/cuda.h`). There is no ready-made AMD engine: setup compiles one for the card. On Linux with ROCm from
-a system install or AMD's wheels in `.venv`, as for the main engine; on Windows with AMD's TheRock
-Windows wheels in `.rocm-win` (the private venv `tools\hip\build_windows.bat` uses) and Visual Studio 2022's C++
-build tools. The Windows path has run on two cards: Tiel Coder 35B-A3B on an RX 9070 XT (below), and Qwen3.6, Ornith
-1.5, Tiel Coder and Gemma 4 on an RX 5700 XT (gfx1010, PR 102); every other one there is unreported, so setup warns
-before it installs a model.
+PolyStrata's own models (Qwen4, Qwen3.6, Ornith 1.5, Gemma 4, Tiel Coder, GLM 5.3 Flash, DeepSeek V4, LFM2.5, Flint,
+Inkling 2, NemoChonk, Kolibri 1) run through `strata-poly` over the same `hip_compat` layer as the main engine.
+PolyStrata releases ship ready-made per-family HIP packages (`rdna4`, `rdna3`, `igpu`, `rdna2`, `rdna1`) for both
+Windows and Linux. Setup downloads the matching package automatically when your checkout is on a release tag
+(`git checkout <latest release tag> && ./setup.sh`, or `START-HERE.bat` on Windows); if you run `main` ahead of a
+release (so the engine source hash differs from the latest release) or pass `--build`, setup compiles locally on Linux
+with system ROCm or AMD's wheels in `.venv`, and on Windows with `.rocm-win` plus Visual Studio C++ build tools.
+
+- **Distro ROCm 10.2 hipBLASLt tuning table (`gfx1100`, main `strata` engine):** Distro ROCm 10.2 packages (such as
+  Arch/CachyOS) ship different hipBLASLt `100500` solution IDs than AMD's TheRock nightly `10.2.0a20261003` wheels.
+  Setup and `hipblaslt_tuning.py` automatically select `terminal/tools/hip/gfx1100-hipblaslt-100500-rocm102.txt` for
+  non-nightly ROCm `10.2` builds, or you can point `STRATA_HIPBLASLT_TUNING` at it directly.
+- **Source-build compiler note:** Check which clang compiled a local binary with
+  `strings engine-poly/strata-poly | grep -m1 'clang version'`. On RX 7900 XTX (`gfx1100`), community Qwen4 runs
+  measured Arch's `rocm-llvm 2:10.2-2` 7.5–10% slower on prompt reading than AMD's TheRock `10.2.0a20260930` toolchain.
 
 - Install as for NVIDIA: `./setup.sh --family qwen36` (or `lfm25`, `flint`, `ornith`, `gemma4`, `tiel`, `glm`,
   `deepseek`, `kolibri`).
-  Setup compiles the engine for the card into `engine-poly/` (`build_engine_poly_hip`; on Windows
+  On a release tag, setup downloads the ready-made per-family HIP archive into `engine-poly/`. When running `main`
+  ahead of a release (or with `--build`), setup compiles locally (`build_engine_poly_hip`; on Windows
   `build_engine_poly_hip_win`), with ROCm from a system install or AMD's wheels in `.venv` on Linux and from
   `.rocm-win` on Windows, as for the main engine, and compiles again after a `git pull` that changed the
   engine. `STRATA_ROCM_WIN_VERSION` picks which version of AMD's TheRock Windows wheels setup installs; the name
@@ -783,6 +797,7 @@ Tables in `terminal/tools/hip`:
 | `gfx1100-hipblaslt-100100.txt`, `-100200.txt`, `-100202.txt` | RX 7900 XTX | 100202 is for system ROCm 7.2.4 |
 | `gfx1100-hipblaslt-100401.txt` | RX 7900 XTX, ROCm 10.0.0 | 43 rows; setup uses it only with hipBLASLt 1.4.1 |
 | `gfx1100-hipblaslt-100500.txt` | RX 7900 XTX, ROCm 10.2.0a20261003 nightly | 32 rows |
+| `gfx1100-hipblaslt-100500-rocm102.txt` | RX 7900 XT, ROCm 10.2 release (`/opt/rocm/core-10.2`) | 73 rows; for distro ROCm 10.2 releases (different solution IDs from the `10.2.0a20261003` nightly) |
 | `gfx1101-hipblaslt-100500.txt` | RX 7800 XT, Windows, ROCm 10.2.0a20260930 (hipBLASLt 1.5.0) | 32 rows, calibrated on one card; opt-in. Per-GEMM 1.3x to 15.5x against plain hipBLAS; end-to-end prompt speed was unchanged where the expert copies dominate (16 GB card, Qwen4-35B-A3B UD-Q2_K_XL). |
 | `gfx1201-hipblaslt-100202.txt` | R9700, for hipBLASLt 1.2.2 | 24 of the gfx1100 table's 26 shapes |
 | `gfx1201-hipblaslt-100500.txt` | R9700, ROCm 10.2.0a20260914 (`gfx120X-all` nightly) | 32 rows. The engine can check only the version number, so recalibrate for a different 1.5.0 build. |

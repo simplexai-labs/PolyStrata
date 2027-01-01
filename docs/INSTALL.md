@@ -117,11 +117,12 @@ it on a PC that has both. Supported cards: RX 7900 XT / XTX (gfx1100), RX 7800 X
 (gfx1200), RX 9070 / 9070 XT and Radeon AI PRO R9700 (gfx1201), and the RX 6800 / 6900 series (gfx1030). Integrated
 Radeon GPUs are listed as not supported, except the Ryzen AI Max ([STRIX_HALO.md](STRIX_HALO.md)).
 
-On Windows the engine is a ready-made HIP package, so the AMD driver is all you need; `--build` compiles it on the PC
-instead (Visual Studio 2022 Build Tools with the C++ workload, and git). On Linux setup uses a system ROCm 7 when there
-is one, or installs ROCm into `terminal/.venv` from AMD's wheels (~10 GB, no sudo), and compiles the engine on your PC
-for the card (10-20 minutes, once; it needs a C++ compiler and git: `sudo apt install build-essential git`). Several AMD
-cards share the model with `--gpus`, as on NVIDIA.
+On both Windows and Linux, PolyStrata releases ship ready-made per-family HIP packages (`rdna4`, `rdna3`, `igpu`,
+`rdna2`, `rdna1`) for `strata-poly`, so the AMD graphics driver is all you need when installing from a release tag
+(`git checkout <latest release tag> && ./setup.sh` on Linux, or `START-HERE.bat` on Windows). If you run `main` ahead
+of a release or pass `--build`, setup compiles locally on your PC (Visual Studio 2022 Build Tools with the C++ workload
+plus git on Windows; system ROCm or AMD's wheels in `terminal/.venv` plus `build-essential` and `git` on Linux,
+10-20 minutes once). Several AMD cards share the model with `--gpus`, as on NVIDIA.
 
 Pictures are read by the image encoder on the CPU under 24 GB of VRAM and on the card from 24 GB, as on NVIDIA.
 Measurements per card, the build by hand and the tuning tables: [AMD_HIP.md](AMD_HIP.md).

@@ -52,15 +52,13 @@ times as fast (the two runs are linked there).
 
 ### Does it run on Radeon / AMD?
 
-Qwen3.8-Flash-Next, yes: on a Radeon with 12 GB or more it runs through Strata's AMD backend. The added
-models run on AMD since 0.1.42-poly.4, as a beta: setup compiles their engine for the card on your PC
-(there is no ready-made AMD engine), on Linux with ROCm from your system or AMD's wheels, and on
-Windows with AMD's TheRock wheels as well. A contributor's port was tested with Qwen3.6 UD-Q2_K_XL and
-Ornith APEX-I-Mini on an RX 7600 with 8 GB: 74 and 40 tokens/s in a short chat, 53 and 43 after a 32K prompt,
-read at 481 and 444. One Windows run, Tiel Coder UD-Q3_K_XL on an RX 9070 XT, wrote at 55 to 75 tokens/s and
-read a 7,376-token prompt at 2,750. GLM 5.3 Flash, DeepSeek V4, Flint and Kolibri 1 have not been tried on an AMD
-card, and setup says so when you pick them. I don't have an AMD card myself, so reports from one help; see
-[AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta).
+Yes. Both Qwen3.8-Flash-Next and PolyStrata's own models (`strata-poly`) run on AMD Radeon cards (RX 5000/6000/7000/9000,
+Radeon AI PRO R9700, and Strix Halo / supported Radeon iGPUs) through the HIP backend. PolyStrata releases include
+ready-made per-family HIP packages (`rdna4`, `rdna3`, `igpu`, `rdna2`, `rdna1`) for both Windows and Linux: when you
+install from a release tag (`git checkout <latest release tag> && ./setup.sh`, or `START-HERE.bat` on Windows), setup
+downloads the matching package automatically with no local compile. Running `main` ahead of a release (or passing
+`--build`) compiles locally using system ROCm or AMD's TheRock wheels. See [AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd)
+for supported cards, tuning tables, and source-build notes.
 
 ### Will it run on a 6 GB card, or 4 GB?
 
