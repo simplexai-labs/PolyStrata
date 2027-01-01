@@ -653,6 +653,39 @@ def template_kwargs(req: dict, shared: dict) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ output
+def _copy_part(part: dict) -> dict:
+    out = part.copy()
+    if "annotations" in out:
+        out["annotations"] = out["annotations"].copy()
+    if "logprobs" in out:
+        out["logprobs"] = out["logprobs"].copy()
+    return out
+
+
+def _copy_item(item: dict) -> dict:
+    out = item.copy()
+    if "content" in out:
+        out["content"] = [_copy_part(p) for p in out["content"]]
+    if "summary" in out:
+        out["summary"] = [_copy_part(p) for p in out["summary"]]
+    if "logprobs" in out:
+        out["logprobs"] = out["logprobs"].copy()
+    if isinstance(out.get("arguments"), dict):
+        out["arguments"] = copy.deepcopy(out["arguments"])
+    return out
+
+
+def _copy_usage(usage: dict | None) -> dict | None:
+    if not isinstance(usage, dict):
+        return usage
+    out = usage.copy()
+    if isinstance(out.get("input_tokens_details"), dict):
+        out["input_tokens_details"] = out["input_tokens_details"].copy()
+    if isinstance(out.get("output_tokens_details"), dict):
+        out["output_tokens_details"] = out["output_tokens_details"].copy()
+    return out
+
+
 class Assembler:
     """One response: its output items and its typed events, built from Service.run's events.  The non-streaming
     answer is the `response` of the last event, so both modes are the same items."""
@@ -686,7 +719,21 @@ class Assembler:
         return e
 
     def snapshot(self) -> dict:
-        return copy.deepcopy(self.response)
+        out = self.response.copy()
+        out["output"] = [_copy_item(item) for item in self.response["output"]]
+        if out.get("usage") is not None:
+            out["usage"] = _copy_usage(out["usage"])
+        if isinstance(out.get("error"), dict):
+            out["error"] = out["error"].copy()
+        if isinstance(out.get("incomplete_details"), dict):
+            out["incomplete_details"] = out["incomplete_details"].copy()
+        if isinstance(out.get("strata_rejected_tool_calls"), list):
+            out["strata_rejected_tool_calls"] = [
+                e.copy() if isinstance(e, dict) else e for e in out["strata_rejected_tool_calls"]
+            ]
+        if isinstance(out.get("strata_unread_tool_markup"), dict):
+            out["strata_unread_tool_markup"] = out["strata_unread_tool_markup"].copy()
+        return out
 
     def start(self) -> list[dict]:
         return [self.event("response.created", response=self.snapshot()),
@@ -699,12 +746,12 @@ class Assembler:
     def _open(self, item) -> list[dict]:
         self.response["output"].append(item)
         self.item = item
-        out = [self.event("response.output_item.added", output_index=self.index, item=copy.deepcopy(item))]
+        out = [self.event("response.output_item.added", output_index=self.index, item=_copy_item(item))]
         if item["type"] == "message":
             part = {"type": "output_text", "text": "", "annotations": [], "logprobs": []}
             item["content"].append(part)
             out.append(self.event("response.content_part.added", item_id=item["id"], output_index=self.index,
-                                  content_index=0, part=copy.deepcopy(part)))
+                                  content_index=0, part=_copy_part(part)))
         return out
 
     @property
@@ -722,7 +769,7 @@ class Assembler:
             out += [self.event("response.output_text.done", item_id=item["id"], output_index=at, content_index=0,
                                text=part["text"], logprobs=[]),
                     self.event("response.content_part.done", item_id=item["id"], output_index=at, content_index=0,
-                               part=copy.deepcopy(part))]
+                               part=_copy_part(part))]
         elif item["type"] == "reasoning":
             text = item["content"][0]["text"]
             out.append(self.event("response.reasoning_text.done", item_id=item["id"], output_index=at,
@@ -736,7 +783,7 @@ class Assembler:
         elif item["type"] == "custom_tool_call":
             out.append(self.event("response.custom_tool_call_input.done", item_id=item["id"], output_index=at,
                                   input=item["input"]))
-        out.append(self.event("response.output_item.done", output_index=at, item=copy.deepcopy(item)))
+        out.append(self.event("response.output_item.done", output_index=at, item=_copy_item(item)))
         return out
 
     def feed(self, ev: Event) -> list[dict]:

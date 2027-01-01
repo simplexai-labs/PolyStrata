@@ -1324,5 +1324,89 @@ class ServerCancel(Server):
         self.assertEqual(state, "error")                 # the 503 nobody reads: known, and named in the pull request
 
 
+class SnapshotIsolation(unittest.TestCase):
+    def test_mutating_emitted_events_does_not_mutate_assembler_or_later_events(self):
+        from serve.frontend import Event, ToolCall
+        from serve.responses import Assembler
+
+        req = {"input": "hi", "tools": TOOLS, "metadata": {"k": "v"},
+               "reasoning": {"effort": "medium", "summary": "auto"}}
+        asm = Assembler(req, "qwen4", 4, {"tool_search": (None, "tool_search", "tool_search")}, False)
+        started = asm.start()
+        created = started[0]["response"]
+        # Immutable request fields are shared by reference without recursive deepcopy.
+        self.assertIs(created["tools"], asm.response["tools"])
+        self.assertIs(created["metadata"], asm.response["metadata"])
+        self.assertIs(created["text"], asm.response["text"])
+        self.assertIs(created["reasoning"], asm.response["reasoning"])
+        created["status"] = "mutated"
+        created["output"].append({"type": "junk"})
+
+        r_evs = asm.feed(Event("reasoning", "think"))
+        r_added = next(e["item"] for e in r_evs if e["type"] == "response.output_item.added")
+        r_added["status"] = "mutated"
+        r_added["content"].append({"type": "junk"})
+
+        mid_r = asm.in_progress()["response"]
+        mid_r["output"][0]["content"][0]["text"] = "bad"
+        mid_r["output"][0]["content"].clear()
+        mid_r["output"].clear()
+
+        c_evs = asm.feed(Event("content", "Hi"))
+        m_added = next(e["item"] for e in c_evs if e["type"] == "response.output_item.added")
+        m_added["content"].append({"type": "junk"})
+        m_part_added = next(e["part"] for e in c_evs if e["type"] == "response.content_part.added")
+        m_part_added["annotations"].append({"type": "bad"})
+        m_part_added["logprobs"].append({"type": "bad"})
+
+        mid_m = asm.in_progress()["response"]
+        mid_m["output"][1]["content"][0]["annotations"].append({"type": "bad"})
+        mid_m["output"][1]["content"][0]["logprobs"].append({"type": "bad"})
+        mid_m["output"][1]["content"][0]["text"] = "bad"
+        mid_m["output"][1]["content"].clear()
+        mid_m["output"].pop()
+
+        call = ToolCall("exec_command", {"cmd": "ls"}, id="c1")
+        t_evs = asm.feed(Event("tool_start", call=call))
+        t_evs += asm.feed(Event("tool_args", '{"cmd":"ls"}', call=call))
+        t_evs += asm.feed(Event("tool_call", call=call))
+        part_done = next(e for e in t_evs if e["type"] == "response.content_part.done")
+        part_done["part"]["annotations"].append({"type": "bad"})
+        msg_done = next(e for e in t_evs if e["type"] == "response.output_item.done"
+                        and e["item"]["type"] == "message")
+        msg_done["item"]["content"][0]["text"] = "bad"
+
+        sc = ToolCall("tool_search", {"query": "read", "filters": {"tags": ["a"]}}, id="s1")
+        s_evs = asm.feed(Event("tool_call", call=sc))
+        s_done = next(e["item"] for e in s_evs if e["type"] == "response.output_item.done")
+        s_done["arguments"]["query"] = "mutated"
+        s_done["arguments"]["filters"]["tags"].append("mutated")
+
+        done = asm.finish({
+            "finish": "stop", "completion_tokens": 3, "reused": 2,
+            "rejected_tool_calls": [{"name": "ghost", "reason": "undeclared"}],
+            "unread_tool_markup": {"reason": "cut_off", "chars": 4},
+        })[-1]["response"]
+        done_rs, done_msg, done_fc, done_sc = done["output"]
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(done_rs["content"], [{"type": "reasoning_text", "text": "think"}])
+        self.assertEqual(done_msg["content"][0]["text"], "Hi")
+        self.assertEqual(done_msg["content"][0]["annotations"], [])
+        self.assertEqual(done_msg["content"][0]["logprobs"], [])
+        self.assertEqual(done_fc["arguments"], '{"cmd":"ls"}')
+        self.assertEqual(done_sc["arguments"], {"query": "read", "filters": {"tags": ["a"]}})
+        self.assertEqual(done["usage"]["input_tokens_details"]["cached_tokens"], 2)
+
+        # Mutating the final snapshot, nested usage, and top-level markers does not mutate asm.response.
+        done["output"].clear()
+        done["usage"]["input_tokens_details"]["cached_tokens"] = 999
+        done["strata_rejected_tool_calls"][0]["name"] = "tampered"
+        done["strata_unread_tool_markup"]["chars"] = 999
+        self.assertEqual(len(asm.response["output"]), 4)
+        self.assertEqual(asm.response["usage"]["input_tokens_details"]["cached_tokens"], 2)
+        self.assertEqual(asm.response["strata_rejected_tool_calls"][0]["name"], "ghost")
+        self.assertEqual(asm.response["strata_unread_tool_markup"]["chars"], 4)
+
+
 if __name__ == "__main__":
     unittest.main()
