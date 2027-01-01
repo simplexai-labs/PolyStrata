@@ -1,5 +1,5 @@
 // src/poly/moe_router_sm120.cuh - Fused 1-kernel BF16 Router + sh_gate + REDUX top-8 softmax + PolyMoeGroups
-// for Qwen4 256-expert MoE (n_embd=2048, n_expert=256, n_used=8, 1 <= n_tok <= 8) on sm120-96g-linux.
+// for Qwen4 256-expert MoE (n_embd=2048, n_expert=256, n_used=8, 1 <= n_tok <= 8) on eligible CUDA tiers.
 //
 // Hardware-measured recipe (w2_rtr_prec_probe, 40L cold-L2 CUDA Graph, RTX PRO 6000 Blackwell sm_120a, CUDA 13.0):
 //   - 2xTF32_SK16_ATOM: grid=256, block=256, 48 regs, STACK:0, spill=0, SMEM=18,500 B.
@@ -10,7 +10,8 @@
 //     within +1.1..+5.3 us/40L of 1xTF32 while improving weight error ~1000x (ew <= 4.77e-7, idm=0, grpm=0, db=0).
 //   - Uses per-(device, owner, layer) private accumulators (y1_acc, y2_acc, done) self-reset to 0 by the last CTA
 //     before exit; zero cudaMalloc/cudaMemsetAsync during CUDA Graph capture (prepare() pre-allocates before capture).
-//   - Strict whitelist: sm120-96g-linux (is_cuda_sm120_96g_linux_tier) && cuda_autotune_enabled().
+//   - Strict whitelist: {sm120-96g-linux, sm121-gb10-128g-uma, sm89-24g-linux-partial, sm89-16g-wddm,
+//     sm120-8g-wddm} && cuda_autotune_enabled() && SM80+ compiled device code.
 //     All other hardware tiers, HIP, Metal, SYCL, non-matching shapes, or STRATA_CUDA_AUTOTUNE=0 fail closed.
 //
 // Header safety: pure host/non-CUDA TUs get inline false/no-op stubs with zero <cuda_runtime.h> dependency.
@@ -140,19 +141,26 @@ inline bool stream_is_capturing(cudaStream_t st) noexcept {
 }
 
 inline bool hw_eligible(int dev, bool all_cached, bool split) noexcept {
-    if (!all_cached || split) return false;
+    if (split) return false;
     if (!cuda_detail::cuda_autotune_enabled()) return false;
     const cuda_detail::CudaHwTopo topo = cuda_detail::cuda_hw_topo(dev);
     cuda_detail::CudaTierContext ctx{};
     ctx.all_cached = all_cached;
     ctx.split = split;
-    return cuda_detail::is_cuda_sm120_96g_linux_tier(topo, ctx);
+    // Resident sm_89 stays on full-graph lin_pair+route (no atomic barrier); partial-VRAM sm_89/sm_120
+    // runs outside whole-step graphs so fusing lin_pair+route saves 40 launches/step (+7.7% on 4090 D Q4_K_XL).
+    return cuda_detail::is_cuda_sm120_96g_linux_tier(topo, ctx) ||
+           cuda_detail::is_cuda_sm121_gb10_128g_uma_tier(topo, ctx) ||
+           cuda_detail::is_cuda_sm89_24g_linux_partial_tier(topo, ctx) ||
+           cuda_detail::is_cuda_sm89_16g_wddm_tier(topo, ctx) ||
+           cuda_detail::is_cuda_sm120_8g_wddm_tier(topo, ctx);
 }
 
 inline bool shape_eligible(int n_embd, int n_expert, int n_used) noexcept {
     return n_embd == kNin && n_expert == kNout1 && n_used == kNused;
 }
 
+// Contract: callers use a single CUDA stream per `(dev, owner)` across prepare/launch/growth calls.
 inline bool alloc_scratch_locked(int dev, const void* owner, int n_layers, cudaStream_t cs, ScratchEntry& out) noexcept {
     if (stream_is_capturing(cs)) return false;
     auto& tbl = scratch_table();
@@ -653,7 +661,27 @@ tf32x2_sk16_moe_router_kernel(const uint16_t* __restrict__ w1, const uint16_t* _
 #else
     (void) w1; (void) w2; (void) x; (void) y1_acc; (void) y2_acc; (void) done;
     (void) rl; (void) sg; (void) ids; (void) wts; (void) grp; (void) rows;
+    __trap();
 #endif
+}
+
+inline bool kernel_has_sm80_code(int dev, cudaStream_t cs) noexcept {
+    static std::atomic<int8_t> cache[32] = {};
+    if (dev >= 0 && dev < 32) {
+        const int8_t v = cache[dev].load(std::memory_order_acquire);
+        if (v != 0) return v > 0;
+    }
+    if (stream_is_capturing(cs)) return false;
+    cudaFuncAttributes fa{};
+    if (cudaFuncGetAttributes(&fa, tf32x2_sk16_moe_router_kernel) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    const bool ok = (fa.ptxVersion >= 80 && fa.binaryVersion >= 80);
+    if (dev >= 0 && dev < 32) {
+        cache[dev].store(ok ? int8_t{1} : int8_t{-1}, std::memory_order_release);
+    }
+    return ok;
 }
 
 }  // namespace strata::poly::moe_router_sm120_detail
@@ -664,15 +692,18 @@ bool cuda_sm120_moe_router_prepare(const void* owner, int n_layers, int n_embd, 
                                    bool all_cached, bool split, void* stream) noexcept {
     namespace d = moe_router_sm120_detail;
     if (owner == nullptr || n_layers <= 0 || !d::shape_eligible(n_embd, n_expert, n_used)) return false;
+    if (cudaPeekAtLastError() != cudaSuccess) return false;
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) {
         (void) cudaGetLastError();
         return false;
     }
+    const cudaStream_t cs = static_cast<cudaStream_t>(stream);
     if (!d::hw_eligible(dev, all_cached, split)) return false;
+    if (!d::kernel_has_sm80_code(dev, cs)) return false;
     std::lock_guard<std::mutex> lock(d::scratch_mutex());
     d::ScratchEntry e{};
-    return d::alloc_scratch_locked(dev, owner, n_layers, static_cast<cudaStream_t>(stream), e);
+    return d::alloc_scratch_locked(dev, owner, n_layers, cs, e);
 }
 
 void cuda_sm120_moe_router_release(const void* owner) noexcept {
@@ -735,14 +766,15 @@ bool cuda_sm120_moe_router_bf16_shgate_route(const void* owner, int il, int n_la
     }
     if (grp_dst != nullptr && (rows < 2 || (reinterpret_cast<uintptr_t>(grp_dst) & 3u) != 0u)) return false;
 
+    if (cudaPeekAtLastError() != cudaSuccess) return false;
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) {
         (void) cudaGetLastError();
         return false;
     }
-    if (!d::hw_eligible(dev, all_cached, split)) return false;
-
     const cudaStream_t cs = static_cast<cudaStream_t>(stream);
+    if (!d::hw_eligible(dev, all_cached, split)) return false;
+    if (!d::kernel_has_sm80_code(dev, cs)) return false;
     d::ScratchEntry e{};
     {
         std::lock_guard<std::mutex> lock(d::scratch_mutex());

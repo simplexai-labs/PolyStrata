@@ -4,7 +4,7 @@
 //   - Guard checks: misaligned ptrs, bad shapes, bad layer index, AUTOTUNE=0 rollback, capture-time fail-closed
 //   - 50x CUDA Graph replay with alternating R and mutated x; checks done[il]==0, y1_acc==0, y2_acc==0
 //   - Multi-owner isolation + release()
-// Exit 77 when not running on sm120-96g-linux.
+// Exit 77 when not running on an eligible sm_89/sm_120/sm_121 tier.
 #define STRATA_POLY_MOE_ROUTER_SM120_IMPL 1
 #include "moe_router_sm120.cuh"
 
@@ -267,13 +267,24 @@ int main() {
     int dev = 0;
     CK(cudaGetDevice(&dev));
     const auto topo = sp::cuda_detail::cuda_hw_topo(dev);
-    sp::cuda_detail::CudaTierContext ctx{};
-    ctx.all_cached = true;
-    ctx.split = false;
-    if (!sp::cuda_detail::is_cuda_sm120_96g_linux_tier(topo, ctx)) {
-        std::printf("[SKIP] moe_router_sm120_test: not sm120-96g-linux\n");
+    sp::cuda_detail::CudaTierContext ctx_res{};
+    ctx_res.all_cached = true;
+    ctx_res.split = false;
+    sp::cuda_detail::CudaTierContext ctx_part{};
+    ctx_part.all_cached = false;
+    ctx_part.split = false;
+    const bool res_ok =
+        sp::cuda_detail::is_cuda_sm120_96g_linux_tier(topo, ctx_res) ||
+        sp::cuda_detail::is_cuda_sm121_gb10_128g_uma_tier(topo, ctx_res);
+    const bool part_ok =
+        sp::cuda_detail::is_cuda_sm89_24g_linux_partial_tier(topo, ctx_part) ||
+        sp::cuda_detail::is_cuda_sm89_16g_wddm_tier(topo, ctx_part) ||
+        sp::cuda_detail::is_cuda_sm120_8g_wddm_tier(topo, ctx_part);
+    if (!res_ok && !part_ok) {
+        std::printf("[SKIP] moe_router_sm120_test: unsupported CUDA tier\n");
         return 77;
     }
+    const bool use_all_cached = res_ok;
 
     cudaStream_t st = nullptr;
     CK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
@@ -310,41 +321,46 @@ int main() {
 
     // 1. Guard & rollback checks (zero launches).
     sp::cuda_sm120_moe_router_reset_launch_count_for_test();
-    EXPECT(sp::cuda_sm120_moe_router_prepare(&owner_a, kLayers, kNin, kNout1, kNused, true, false, st), "prepare A");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(nullptr, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null owner");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, nullptr, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null w1");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, nullptr, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null w2");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, nullptr, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null x");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, nullptr, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null rl");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, nullptr, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null sg");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, nullptr, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null ids");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, nullptr, d_grp, kNin, kNout1, kNused, 4, st), "null wts");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1 + 1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned w1");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2 + 1, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned w2");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x + 1, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned x");
+    EXPECT(sp::cuda_sm120_moe_router_prepare(&owner_a, kLayers, kNin, kNout1, kNused, use_all_cached, false, st), "prepare A");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(nullptr, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null owner");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, nullptr, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null w1");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, nullptr, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null w2");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, nullptr, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null x");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, nullptr, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null rl");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, nullptr, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null sg");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, nullptr, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "null ids");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, nullptr, d_grp, kNin, kNout1, kNused, 4, st), "null wts");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1 + 1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned w1");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2 + 1, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned w2");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x + 1, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned x");
     auto* rl_mis = reinterpret_cast<float*>(reinterpret_cast<uintptr_t>(d_rl) + 2u);
     auto* sg_mis = reinterpret_cast<float*>(reinterpret_cast<uintptr_t>(d_sg) + 2u);
     auto* ids_mis = reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(d_ids) + 2u);
     auto* wts_mis = reinterpret_cast<float*>(reinterpret_cast<uintptr_t>(d_wts) + 2u);
     auto* grp_mis = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(d_grp) + 2u);
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, rl_mis, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned rl");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, sg_mis, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned sg");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, ids_mis, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned ids");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, wts_mis, d_grp, kNin, kNout1, kNused, 4, st), "misaligned wts");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, grp_mis, kNin, kNout1, kNused, 4, st), "misaligned grp_dst");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, 1536, kNout1, kNused, 4, st), "bad n_embd");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, 128, kNused, 4, st), "bad n_expert");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, 4, 4, st), "bad n_used");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 0, st), "rows=0");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 9, st), "rows=9");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, -1, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "il=-1");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, kLayers, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "il=n_layers");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, false, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "all_cached=false");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, true, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "split=true");
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 1, st), "rows=1 with non-null grp_dst");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, rl_mis, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned rl");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, sg_mis, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned sg");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, ids_mis, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "misaligned ids");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, wts_mis, d_grp, kNin, kNout1, kNused, 4, st), "misaligned wts");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, grp_mis, kNin, kNout1, kNused, 4, st), "misaligned grp_dst");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, 1536, kNout1, kNused, 4, st), "bad n_embd");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, 128, kNused, 4, st), "bad n_expert");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, 4, 4, st), "bad n_used");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 0, st), "rows=0");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 9, st), "rows=9");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, -1, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "il=-1");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, kLayers, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "il=n_layers");
+    if (!part_ok) {
+        EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, false, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "all_cached=false");
+    }
+    if (!res_ok) {
+        EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "all_cached=true fails closed on partial-only tier");
+    }
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, true, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "split=true");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 1, st), "rows=1 with non-null grp_dst");
 
     sp::cuda_detail::set_cuda_autotune_override_for_test(0);
-    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "AUTOTUNE=0 rollback");
+    EXPECT(!sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_a, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "AUTOTUNE=0 rollback");
     sp::cuda_detail::set_cuda_autotune_override_for_test(-1);
     EXPECT(sp::cuda_sm120_moe_router_launch_count_for_test() == 0, "zero launches across all negative guards");
 
@@ -353,7 +369,7 @@ int main() {
         cudaGraph_t g = nullptr;
         CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeGlobal));
         const bool ok_uncap = sp::cuda_sm120_moe_router_bf16_shgate_route(
-            &owner_uncap, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st);
+            &owner_uncap, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st);
         CK(cudaStreamEndCapture(st, &g));
         if (g) CK(cudaGraphDestroy(g));
         EXPECT(!ok_uncap, "unprepared owner fails closed during capture");
@@ -379,7 +395,7 @@ int main() {
         const uint64_t before = sp::cuda_sm120_moe_router_launch_count_for_test();
         void* grp_dst = (rows >= 2) ? static_cast<void*>(d_grp) : nullptr;
         const bool launched = sp::cuda_sm120_moe_router_bf16_shgate_route(
-            &owner_a, rows % kLayers, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts,
+            &owner_a, rows % kLayers, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts,
             grp_dst, kNin, kNout1, kNused, rows, st);
         CK(cudaStreamSynchronize(st));
         EXPECT(launched && sp::cuda_sm120_moe_router_launch_count_for_test() == before + 1, "fast path launched");
@@ -412,6 +428,32 @@ int main() {
             EXPECT(groups_equiv(ga, gb, rows * kNused), "PolyMoeGroups exact match");
         }
         verify_scratch_zeroed(&owner_a);
+
+        // Also exercise partial-VRAM grp_dst == nullptr path for rows = 2..8.
+        if (rows >= 2) {
+            CK(cudaMemsetAsync(d_rl, 0xff, size_t(rows) * kNout1 * sizeof(float), st));
+            CK(cudaMemsetAsync(d_sg, 0xff, size_t(rows) * sizeof(float), st));
+            CK(cudaMemsetAsync(d_ids, 0xff, size_t(rows) * kNused * sizeof(int32_t), st));
+            CK(cudaMemsetAsync(d_wts, 0xff, size_t(rows) * kNused * sizeof(float), st));
+            const bool launched_ng = sp::cuda_sm120_moe_router_bf16_shgate_route(
+                &owner_a, rows % kLayers, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts,
+                nullptr, kNin, kNout1, kNused, rows, st);
+            CK(cudaStreamSynchronize(st));
+            EXPECT(launched_ng, "grp_dst == nullptr launched for rows >= 2");
+            CK(cudaMemcpy(rl.data(), d_rl, rl.size() * 4, cudaMemcpyDeviceToHost));
+            CK(cudaMemcpy(sg.data(), d_sg, sg.size() * 4, cudaMemcpyDeviceToHost));
+            CK(cudaMemcpy(id.data(), d_ids, id.size() * 4, cudaMemcpyDeviceToHost));
+            CK(cudaMemcpy(wt.data(), d_wts, wt.size() * 4, cudaMemcpyDeviceToHost));
+            float erl_ng = 0.0f, esg_ng = 0.0f, ew_ng = 0.0f;
+            int idm_ng = 0;
+            for (size_t i = 0; i < rl.size(); ++i) erl_ng = std::max(erl_ng, std::fabs(rl[i] - rl_r[i]));
+            for (size_t i = 0; i < sg.size(); ++i) esg_ng = std::max(esg_ng, std::fabs(sg[i] - sg_r[i]));
+            for (size_t i = 0; i < id.size(); ++i) if (id[i] != id_r[i]) ++idm_ng;
+            for (size_t i = 0; i < wt.size(); ++i) ew_ng = std::max(ew_ng, std::fabs(wt[i] - wt_r[i]));
+            EXPECT(erl_ng <= 5e-5f && esg_ng <= 5e-5f && ew_ng <= 1e-5f && idm_ng == 0,
+                   "grp_dst == nullptr parity for rows >= 2");
+            verify_scratch_zeroed(&owner_a);
+        }
     }
 
     // 4. Hostile epilogue test (NaN, +INF, all -INF, partial -INF, -FLT_MAX vs -INF, -0.0f vs +0.0f, exact ties,
@@ -555,7 +597,7 @@ int main() {
         hxh[7 * kNin + 0] = -std::numeric_limits<float>::infinity();
         CK(cudaMemcpyAsync(d_x, hxh.data(), hxh.size() * sizeof(float), cudaMemcpyHostToDevice, st));
         const bool ok_h = sp::cuda_sm120_moe_router_bf16_shgate_route(
-            &owner_a, 0, kLayers, true, false, dw1i, dw2i, d_x, d_rl, d_sg, d_ids, d_wts, d_grp,
+            &owner_a, 0, kLayers, use_all_cached, false, dw1i, dw2i, d_x, d_rl, d_sg, d_ids, d_wts, d_grp,
             kNin, kNout1, kNused, RH, st);
         CK(cudaStreamSynchronize(st));
         EXPECT(ok_h, "hostile x full-kernel launch");
@@ -582,16 +624,16 @@ int main() {
     // 4c. n_layers growth check (prepare 2 -> launch layer 1 -> grow to 6 -> launch layer 5).
     {
         int owner_grow = 0;
-        EXPECT(sp::cuda_sm120_moe_router_prepare(&owner_grow, 2, kNin, kNout1, kNused, true, false, st), "prepare grow=2");
+        EXPECT(sp::cuda_sm120_moe_router_prepare(&owner_grow, 2, kNin, kNout1, kNused, use_all_cached, false, st), "prepare grow=2");
         std::vector<float> hx(size_t(4) * kNin);
         for (auto& v : hx) v = nd(rng);
         CK(cudaMemcpyAsync(d_x, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice, st));
-        EXPECT(sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_grow, 1, 2, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "launch grow=2 layer 1");
-        EXPECT(sp::cuda_sm120_moe_router_prepare(&owner_grow, 6, kNin, kNout1, kNused, true, false, st), "prepare grow=6");
+        EXPECT(sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_grow, 1, 2, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "launch grow=2 layer 1");
+        EXPECT(sp::cuda_sm120_moe_router_prepare(&owner_grow, 6, kNin, kNout1, kNused, use_all_cached, false, st), "prepare grow=6");
         ref_gemv_bf16_wide<<<257, 256, 0, st>>>(d_w1, d_w2, d_x, d_rl_ref, d_sg_ref, 4);
         ref_route_kernel<<<4, 32, 0, st>>>(d_rl_ref, 4, d_ids_ref, d_wts_ref);
         ref_group_par_tiled4<<<1, 512, 0, st>>>(d_ids_ref, 4 * kNused, d_grp_ref);
-        EXPECT(sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_grow, 5, 6, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "launch grow=6 layer 5");
+        EXPECT(sp::cuda_sm120_moe_router_bf16_shgate_route(&owner_grow, 5, 6, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts, d_grp, kNin, kNout1, kNused, 4, st), "launch grow=6 layer 5");
         CK(cudaStreamSynchronize(st));
         std::vector<int32_t> id(4 * kNused), id_r(4 * kNused);
         CK(cudaMemcpy(id.data(), d_ids, id.size() * 4, cudaMemcpyDeviceToHost));
@@ -603,13 +645,13 @@ int main() {
 
     // 5. 50x CUDA Graph replay with alternating R (1..8) and mutated x; verify ALL outputs every replay + multi-owner isolation.
     {
-        EXPECT(sp::cuda_sm120_moe_router_prepare(&owner_b, kLayers, kNin, kNout1, kNused, true, false, st), "prepare B");
+        EXPECT(sp::cuda_sm120_moe_router_prepare(&owner_b, kLayers, kNin, kNout1, kNused, use_all_cached, false, st), "prepare B");
         cudaGraphExec_t execs[9]{};
         for (int rows = 1; rows <= 8; ++rows) {
             cudaGraph_t g = nullptr;
             CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeGlobal));
             const bool ok = sp::cuda_sm120_moe_router_bf16_shgate_route(
-                &owner_a, rows % kLayers, kLayers, true, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts,
+                &owner_a, rows % kLayers, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts,
                 rows >= 2 ? static_cast<void*>(d_grp) : nullptr, kNin, kNout1, kNused, rows, st);
             EXPECT(ok, "capture graph");
             CK(cudaStreamEndCapture(st, &g));
@@ -625,7 +667,7 @@ int main() {
             CK(cudaGraphLaunch(execs[rows], st));
             // Interleave owner_b on layer 0 to confirm zero cross-talk and compare ALL outputs every iteration
             const bool ok_b = sp::cuda_sm120_moe_router_bf16_shgate_route(
-                &owner_b, 0, kLayers, true, false, d_w1, d_w2, d_x, d_rl_ref, d_sg_ref, d_ids_ref, d_wts_ref,
+                &owner_b, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl_ref, d_sg_ref, d_ids_ref, d_wts_ref,
                 rows >= 2 ? static_cast<void*>(d_grp_ref) : nullptr, kNin, kNout1, kNused, rows, st);
             EXPECT(ok_b, "owner_b interleaved launch");
             CK(cudaStreamSynchronize(st));
@@ -657,6 +699,38 @@ int main() {
         verify_scratch_zeroed(&owner_a);
         verify_scratch_zeroed(&owner_b);
         for (int rows = 1; rows <= 8; ++rows) CK(cudaGraphExecDestroy(execs[rows]));
+
+        // 5b. 10x CUDA Graph replay with grp_dst == nullptr for rows = {4, 8} (partial-VRAM path).
+        for (int rows : {4, 8}) {
+            cudaGraph_t g = nullptr;
+            cudaGraphExec_t gx = nullptr;
+            CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeGlobal));
+            const bool ok = sp::cuda_sm120_moe_router_bf16_shgate_route(
+                &owner_a, rows % kLayers, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl, d_sg, d_ids, d_wts,
+                nullptr, kNin, kNout1, kNused, rows, st);
+            EXPECT(ok, "capture grp_dst == nullptr graph");
+            CK(cudaStreamEndCapture(st, &g));
+            CK(cudaGraphInstantiate(&gx, g, nullptr, nullptr, 0));
+            CK(cudaGraphDestroy(g));
+            for (int iter = 0; iter < 10; ++iter) {
+                std::vector<float> hx(size_t(rows) * kNin);
+                for (auto& v : hx) v = nd(rng);
+                CK(cudaMemcpyAsync(d_x, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice, st));
+                CK(cudaGraphLaunch(gx, st));
+                const bool ok_b = sp::cuda_sm120_moe_router_bf16_shgate_route(
+                    &owner_b, 0, kLayers, use_all_cached, false, d_w1, d_w2, d_x, d_rl_ref, d_sg_ref, d_ids_ref, d_wts_ref,
+                    nullptr, kNin, kNout1, kNused, rows, st);
+                EXPECT(ok_b, "owner_b grp_dst == nullptr replay ref");
+                CK(cudaStreamSynchronize(st));
+                std::vector<int32_t> id_a(rows * kNused), id_b(rows * kNused);
+                CK(cudaMemcpy(id_a.data(), d_ids, id_a.size() * 4, cudaMemcpyDeviceToHost));
+                CK(cudaMemcpy(id_b.data(), d_ids_ref, id_b.size() * 4, cudaMemcpyDeviceToHost));
+                EXPECT(id_a == id_b, "grp_dst == nullptr graph replay exact id match");
+            }
+            CK(cudaGraphExecDestroy(gx));
+        }
+        verify_scratch_zeroed(&owner_a);
+        verify_scratch_zeroed(&owner_b);
     }
 
     sp::cuda_sm120_moe_router_release(&owner_a);
