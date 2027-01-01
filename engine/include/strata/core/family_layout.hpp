@@ -77,6 +77,10 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
         num("hyper_connection.low_rank", g.hc_lr);
         num("attention.indexer.head_count", g.idx_q_heads);
         num("attention.indexer.key_length", g.idx_key_dim);
+        // qwen4exp: the MTP block is counted by block_count, not by n_layers (the same trunk
+        // calculation as the Qwen35Moe branch above); a file without the key has no MTP block.
+        if (const MetaValue* v = meta.get(p + "nextn_predict_layers"))
+            if (v->is_num()) g.n_mtp_layers = (int64_t) v->u;
     }
     g.n_layers = block_count - g.n_mtp_layers;
     g.ssm_conv_channels = 2 * g.ssm_state_size * g.ssm_k_heads + g.ssm_value_dim;
@@ -89,6 +93,8 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
         err = buf;
         return false;
     };
+    if (g.n_mtp_layers < 0 || g.n_mtp_layers >= block_count)
+        return bad("nextn_predict_layers is out of range");
     if (g.n_layers <= 0 || g.n_embd <= 0 || g.n_head <= 0 || g.n_head_kv <= 0 || g.head_dim <= 0 || g.n_expert <= 0 ||
         top_k <= 0 || top_k > g.n_expert || g.n_ff <= 0 || g.ssm_state_size <= 0 || g.ssm_k_heads <= 0 ||
         g.ssm_v_heads <= 0 || g.ssm_d_conv <= 0 || g.qsa_interval < 2)
@@ -132,7 +138,8 @@ inline std::string compiled_geometry_mismatch(const ModelGeometry& g) {
         {"hyper_connection.low_rank", g.hc_lr, c.hc_lr},
         {"expert_feed_forward_length", g.n_ff, c.n_ff},
         {"expert_shared_feed_forward_length", g.n_ff_shexp, c.n_ff_shexp},
-        {"the in-file MTP layers", g.n_mtp_layers, c.n_mtp_layers},
+        // n_mtp_layers is deliberately not compared: the in-file MTP block count is run-time model
+        // metadata, not a compiled kernel-shape constraint (the compiled engine never runs it).
     };
     for (const F& f : fields)
         if (f.got != f.want) {

@@ -240,6 +240,61 @@ int main(int argc, char** argv) {
               "a float where a count belongs is refused");
     }
     {
+        // An in-file MTP block (blk.N) counts in block_count and not in n_layers.  The MTP count is not
+        // a compiled kernel-shape constraint, so a model of the compiled shape plus one MTP block must
+        // still run; before the fix this was refused for "the in-file MTP layers".
+        std::vector<fixture::Kv> kv = full_keys();
+        for (auto& it : kv) {
+            if (it.key == p + "block_count") it.u = 49;
+            if (it.key == p + "attention.compress_ratios") {
+                it.arr = ratios(48, 4, 4);
+                it.arr.push_back(4);   // the MTP block: full attention
+            }
+        }
+        kv.push_back(fixture::u32(p + "nextn_predict_layers", 1));
+        const Result r = run(d.path, kv);
+        check(r.read_err.empty(), "the compiled shape with one MTP block reads" + (r.read_err.empty() ? "" : ": " + r.read_err));
+        check(r.g.n_layers == 48 && r.g.n_mtp_layers == 1,
+              "  48 trunk layers + 1 MTP block: " + std::to_string(r.g.n_layers) + "+" + std::to_string(r.g.n_mtp_layers));
+        check(r.unsupported.empty() && r.guard.empty(), "  which the compiled kernels run, and the guard passes");
+    }
+    {
+        // A trunk/MTP split the kernels were not compiled for is refused for the trunk width, never
+        // for the MTP block: 41 blocks with nextn_predict_layers=1 parse to 40 trunk + 1 MTP.
+        std::vector<fixture::Kv> kv = full_keys();
+        for (auto& it : kv) {
+            if (it.key == p + "block_count") it.u = 41;
+            if (it.key == p + "attention.compress_ratios") {
+                std::vector<uint64_t> r41 = ratios(41, 4, 4);
+                r41[40] = 4;           // the MTP block: full attention, outside the trunk's interval rule
+                it.arr = std::move(r41);
+            }
+        }
+        kv.push_back(fixture::u32(p + "nextn_predict_layers", 1));
+        const Result r = run(d.path, kv);
+        check(r.read_err.empty() && r.g.n_layers == 40 && r.g.n_mtp_layers == 1 && r.g.n_qsa_layers() == 10 &&
+                  r.g.n_gdn_layers() == 30,
+              "41 blocks parse to 40 trunk (10 QSA + 30 GDN) + 1 MTP" + (r.read_err.empty() ? "" : ": " + r.read_err));
+        check(!has(r.unsupported, "MTP"), "  and the MTP block is never a refusal reason: " + r.unsupported);
+    }
+    {
+        // nextn_predict_layers must be a positive integer smaller than block_count.
+        const fixture::Kv eq = fixture::u32(p + "nextn_predict_layers", 48);
+        check(has(run(d.path, with(full_keys(), eq.key, &eq)).read_err, "smaller than block_count"),
+              "nextn_predict_layers equal to block_count is refused, naming it");
+        const fixture::Kv big = fixture::u32(p + "nextn_predict_layers", 64);
+        check(has(run(d.path, with(full_keys(), big.key, &big)).read_err, "smaller than block_count"),
+              "nextn_predict_layers above block_count is refused, naming it");
+        // 0 means "no MTP block", the same as the key being absent (the qwen35moe convention)
+        const fixture::Kv zero = fixture::u32(p + "nextn_predict_layers", 0);
+        const Result z = run(d.path, with(full_keys(), zero.key, &zero));
+        check(z.read_err.empty() && z.g.n_layers == 48 && z.g.n_mtp_layers == 0,
+              "0 nextn_predict_layers means no MTP block");
+        const fixture::Kv fl = fixture::f32(p + "nextn_predict_layers", 1.0f);
+        check(has(run(d.path, with(full_keys(), fl.key, &fl)).read_err, "is not an integer"),
+              "a float nextn_predict_layers is refused");
+    }
+    {
         // a consistent file of another shape reads, and the kernels refuse it naming the key
         const fixture::Kv bc = fixture::u32(p + "block_count", 40);
         const fixture::Kv cr = fixture::u32s(p + "attention.compress_ratios", ratios(40, 4, 4));
