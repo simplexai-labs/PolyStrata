@@ -563,6 +563,15 @@ def _http_sse_completion(
                 ev = json.loads(payload)
             except Exception:
                 continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("error") not in (None, False, ""):
+                err_val = ev["error"]
+                if isinstance(err_val, dict):
+                    err_msg = str(err_val.get("message") or err_val.get("detail") or err_val)
+                else:
+                    err_msg = str(err_val)
+                raise RuntimeError(f"stream returned error payload: {err_msg}")
             if isinstance(ev.get("usage"), dict):
                 usage = ev["usage"]
             if isinstance(ev.get("timings"), dict):
@@ -583,6 +592,9 @@ def _http_sse_completion(
                         reasoning_chunks.append(r_piece)
                 if choices[0].get("finish_reason"):
                     finish_reason = str(choices[0]["finish_reason"])
+
+    if finish_reason == "error":
+        raise RuntimeError("stream ended with finish_reason=error")
 
     t_end = time.perf_counter()
     content = "".join(content_chunks)

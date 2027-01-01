@@ -1845,6 +1845,41 @@ class TestTraceTelemetryAndIntegration(unittest.TestCase):
         self.assertIsNone(only_adm["window_tps_max"])
         self.assertIsNone(only_adm["window_tps_p50"])
 
+    def test_stream_chat_completion_rejects_sse_error_payload_and_finish_reason(self):
+        class _FakeResp:
+            def __init__(self, lines: list[bytes]):
+                self._lines = list(lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def __iter__(self):
+                return iter(self._lines)
+
+        err_stream = [
+            b'data: {"choices":[{"delta":{"content":"partial"}}]}\n',
+            b'data: {"error":{"message":"engine crashed mid-stream"}}\n',
+            b"data: [DONE]\n",
+        ]
+        with mock.patch.object(bench.urllib.request, "urlopen", return_value=_FakeResp(err_stream)):
+            with self.assertRaisesRegex(RuntimeError, "engine crashed mid-stream"):
+                bench.stream_chat_completion(
+                    "http://127.0.0.1:18080", "mock-m4", [{"role": "user", "content": "hi"}], max_tokens=16
+                )
+
+        finish_err_stream = [
+            b'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"error"}]}\n',
+            b"data: [DONE]\n",
+        ]
+        with mock.patch.object(bench.urllib.request, "urlopen", return_value=_FakeResp(finish_err_stream)):
+            with self.assertRaisesRegex(RuntimeError, "finish_reason=error"):
+                bench.stream_chat_completion(
+                    "http://127.0.0.1:18080", "mock-m4", [{"role": "user", "content": "hi"}], max_tokens=16
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

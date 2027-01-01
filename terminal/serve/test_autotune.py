@@ -1198,6 +1198,44 @@ class ProcessStoreLauncherAndSetupTests(unittest.TestCase):
         finally:
             runner.close()
 
+    def test_stream_chat_rejects_sse_error_payload_and_finish_reason(self):
+        from serve.autotune import runner as runner_mod
+
+        class _FakeResp:
+            def __init__(self, lines: list[bytes]):
+                self._lines = list(lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def __iter__(self):
+                return iter(self._lines)
+
+        with mock.patch.object(
+            runner_mod._LOOPBACK_OPENER,
+            "open",
+            return_value=_FakeResp([
+                b'data: {"error":{"message":"cuda oom during decode"}}\n',
+                b"data: [DONE]\n",
+            ]),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "cuda oom during decode"):
+                runner_mod._http_sse_completion("http://127.0.0.1:18080", "m", "hi", max_tokens=8)
+
+        with mock.patch.object(
+            runner_mod._LOOPBACK_OPENER,
+            "open",
+            return_value=_FakeResp([
+                b'data: {"choices":[{"delta":{"content":"x"},"finish_reason":"error"}]}\n',
+                b"data: [DONE]\n",
+            ]),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "finish_reason=error"):
+                runner_mod._http_sse_completion("http://127.0.0.1:18080", "m", "hi", max_tokens=8)
+
     def test_launcher_autotune_preserves_vision_vram_reserve_floor(self):
         from serve.server_parts import launcher
 

@@ -880,10 +880,19 @@ def stream_chat_completion(
                     obj = json.loads(data_str)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(obj, dict):
+                    continue
+                if obj.get("error") not in (None, False, ""):
+                    err_val = obj["error"]
+                    if isinstance(err_val, dict):
+                        err_msg = str(err_val.get("message") or err_val.get("detail") or err_val)
+                    else:
+                        err_msg = str(err_val)
+                    raise RuntimeError(f"stream returned error payload: {err_msg}")
                 if isinstance(obj.get("usage"), dict):
                     usage = obj["usage"]
                 choices = obj.get("choices") or []
-                if not choices:
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                     continue
                 ch0 = choices[0]
                 if ch0.get("finish_reason"):
@@ -913,6 +922,9 @@ def stream_chat_completion(
                         slot["function"]["name"] += str(fn["name"])
                     if fn.get("arguments"):
                         slot["function"]["arguments"] += str(fn["arguments"])
+
+        if finish_reason == "error":
+            raise RuntimeError("stream ended with finish_reason=error")
 
         t_end = time.monotonic()
         content = "".join(content_parts)
