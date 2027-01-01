@@ -49353,6 +49353,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_POLY_CPU_IQ2_AVX512",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/cpu_experts.cpp",
+     "line": 650,
+     "backend": "cuda-hip",
+     "fn": "env_flag_default"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "AVX-512 VNNI+VBMI four-row, one-activation kernels for IQ2_XXS, IQ2_XS and IQ2_S in engine/src/poly/cpu_iq2_avx512.cpp (same bits as cpu_nemo_dot_x4_avx2); needs STRATA_POLY_CPU_NEMO_X4",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_POLY_CPU_IQ3_FAST_VBMI",
    "backends": [
     "cuda-hip"

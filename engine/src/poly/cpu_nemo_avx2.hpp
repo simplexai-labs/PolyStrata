@@ -58,6 +58,8 @@ void cpu_nemo_dot_1_sparse_avx2(int type, int n, float* out1, const void* w_row,
                                 const void* act, const ActSparseMask& mask) noexcept;
 void cpu_nemo_dot_iq1_s_rows_avx2(int n, int rows, float* s, const void* w, const void* const* a) noexcept;
 void cpu_nemo_sqrelu_avx2(int span, const float* us, float up_scale, float limit, float* dst) noexcept;
+bool cpu_iq2_dot_x4_avx512(int type, int n, float* out4, const void* w_base, size_t row_bytes,
+                           const void* act, const ActSparseMask* mask) noexcept;
 
 #ifdef STRATA_POLY_HAVE_CPU_IQ8_VNNI
 void cpu_nemo_dot_x4_avxvnni(int type, int n, float* out4, const void* w_base, size_t row_bytes,

@@ -138,8 +138,9 @@ CENTRAL_TOPO_FILES: frozenset[str] = frozenset(
 # DF2_PLANAR_Q8_K8, MOE_N16_ADAPTIVE), plus Muse-Glimmer-1.5-30B model family onboarding
 # (+10 core opt-in/rollback switches; 39 sub-knobs folded into central topo + C++ test hooks;
 # 9 dead/ablation switches pruned), plus +1 Turing sm_75 opt-in switch from #1494 (STRATA_POLY_FDEC_SM75),
-# plus +1 opt-in native Metal 4 command backend switch (STRATA_METAL_MTL4).
-POLY_ONLY_SWITCHES_CAP = 785
+# plus +1 opt-in native Metal 4 command backend switch (STRATA_METAL_MTL4),
+# plus +1 opt-in AVX-512 IQ2 CPU kernel switch (STRATA_POLY_CPU_IQ2_AVX512).
+POLY_ONLY_SWITCHES_CAP = 786
 POLY_RESIDENCY_ALLOWLIST: frozenset[str] = frozenset(
     {
         "engine/metal/src/poly/mtl4_backend.mm",
