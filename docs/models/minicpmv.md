@@ -36,7 +36,7 @@ fills the 32 GB of RAM, which is what makes it slow there.
 
 | | |
 | --- | --- |
-| **Graphics card** | One **NVIDIA** GeForce RTX 20 series card or newer with **8 GB of VRAM or more**. About 3.5 GB are taken before any expert. It has run on a 32 GB card and on a laptop's 8 GB card. On an AMD card it can run as a beta on Linux and under Windows: setup compiles the engine on your PC; it has run on an RX 7600. |
+| **Graphics card** | One **NVIDIA** GeForce RTX 20 series card or newer with **8 GB of VRAM or more**. About 3.5 GB are taken before any expert. It has run on a 32 GB card and on a laptop's 8 GB card. On an AMD card it can run as a beta on Linux and under Windows: setup downloads the ready-made HIP engine when your checkout is exactly the released source, and compiles it on your PC when there is none for your checkout or card; it has run on an RX 7600. |
 | **RAM** | About **19, 25 or 31 GB** beside an 8 GB card for the three sizes, the installer's estimate. A card with 32 GB holds all three sizes whole. All three sizes have run on a laptop with 32 GB. |
 | **Disk** | 16, 21 or 29 GB for the model file, 1 GB more to read pictures. |
 | **System** | Linux or Windows 10 / 11, and a current NVIDIA driver. |
@@ -44,8 +44,9 @@ fills the 32 GB of RAM, which is what makes it slow there.
 The installer sets up everything else, as it does for GLM 5.3 Flash. On Windows it downloads the engine ready-made
 from the latest release. On a processor without AVX2, or in a copy whose engine changed after that release, it
 compiles the engine instead with Visual Studio's 2022 compiler and the CUDA toolkit, and offers to install them. Not
-yet: two cards on Windows, three cards or more. On an AMD card under Windows setup compiles `strata-poly` for the
-card as it does on Linux (AMD's TheRock wheels in `.rocm-win`) and warns that runs there are new
+yet: two cards on Windows, three cards or more. On an AMD card under Windows setup downloads the ready-made HIP `strata-poly` when your checkout is exactly the
+released source, and compiles it for the card as it does on Linux (AMD's TheRock wheels in `.rocm-win`) when there
+is none for your checkout or card and warns that runs there are new
 ([AMD_HIP.md](../AMD_HIP.md#strata-poly-on-amd-beta)).
 
 ## Which model should I pick?

@@ -38,7 +38,7 @@ and read 8,510-8,570. On the laptop, with other programs open and RAM short, it 
 
 | | |
 | --- | --- |
-| **Graphics card** | One **NVIDIA** GeForce RTX 20 series card or newer with **8 GB of VRAM or more**. About 6 GB are taken before any expert. It has run on a 32 GB card, on that card held to 8 GB, and on a laptop's 8 GB card. On an AMD card it can run as a beta on Linux and under Windows: setup compiles the engine on your PC; users have run Gemma 4 on an RX 6700 XT (12 GB) under Linux. |
+| **Graphics card** | One **NVIDIA** GeForce RTX 20 series card or newer with **8 GB of VRAM or more**. About 6 GB are taken before any expert. It has run on a 32 GB card, on that card held to 8 GB, and on a laptop's 8 GB card. On an AMD card it can run as a beta on Linux and under Windows: setup downloads the ready-made HIP engine when your checkout is exactly the released source, and compiles it on your PC when there is none for your checkout or card; users have run Gemma 4 on an RX 6700 XT (12 GB) under Linux. |
 | **RAM** | About **15, 18, 19 or 21 GB** beside an 8 GB card for the four sizes, the installer's estimate. By the same estimate a card with 16 GB holds the two smaller sizes and the QAT file whole. All four sizes have run on a laptop with 32 GB. |
 | **Disk** | 11, 13, 15 or 17 GB for the model file and its draft model, 1 GB more to read pictures. |
 | **System** | Linux or Windows 10 / 11, and a current NVIDIA driver. |
@@ -46,8 +46,9 @@ and read 8,510-8,570. On the laptop, with other programs open and RAM short, it 
 The installer sets up everything else, as it does for GLM 5.3 Flash. On Windows it downloads the engine ready-made
 from the latest release. On a processor without AVX2, or in a copy whose engine changed after that release, it
 compiles the engine instead with Visual Studio's 2022 compiler and the CUDA toolkit, and offers to install them. Not
-yet: two cards on Windows, three cards or more. On an AMD card under Windows setup compiles `strata-poly` for the
-card as it does on Linux (AMD's TheRock wheels in `.rocm-win`) and warns that runs there are new
+yet: two cards on Windows, three cards or more. On an AMD card under Windows setup downloads the ready-made HIP `strata-poly` when your checkout is exactly the
+released source, and compiles it for the card as it does on Linux (AMD's TheRock wheels in `.rocm-win`) when there
+is none for your checkout or card and warns that runs there are new
 ([AMD_HIP.md](../AMD_HIP.md#strata-poly-on-amd-beta)).
 
 ## Which model should I pick?

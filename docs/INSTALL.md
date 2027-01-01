@@ -123,6 +123,10 @@ is one, or installs ROCm into `terminal/.venv` from AMD's wheels (~10 GB, no sud
 for the card (10-20 minutes, once; it needs a C++ compiler and git: `sudo apt install build-essential git`). Several AMD
 cards share the model with `--gpus`, as on NVIDIA.
 
+PolyStrata's own models (on `strata-poly`) have ready-made HIP packages on Windows and Linux too: setup downloads one
+when your checkout is exactly the released source and its GPU code covers your card, and compiles the engine on your PC
+when there is none for your checkout or card, or with `--build` ([AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta)).
+
 Pictures are read by the image encoder on the CPU under 24 GB of VRAM and on the card from 24 GB, as on NVIDIA.
 Measurements per card, the build by hand and the tuning tables: [AMD_HIP.md](AMD_HIP.md).
 
