@@ -1364,7 +1364,7 @@ every turn, is encoded once.
 
 | Setting | Effect |
 | --- | --- |
-| `--vision-tokens N` at setup, or `"max_tokens"` | The most tokens a picture becomes. More keep more detail (small text, charts) and take longer, on the CPU most of all. A setup run again keeps the value. |
+| `--vision-tokens N` at setup, or `"max_tokens"` | The most tokens a picture becomes (default: `300` on CPU, `1,024` on GPU; `0` = no limit). Pictures above the limit are downsampled to fit. Raise this (for example `1024` or `2048`) when reading screenshots, small text, or charts; higher values take longer, on the CPU most of all. The active limit is printed when the vision encoder starts. A setup run again keeps the value. |
 | `"min_tokens": N` | Scales a small picture up to at least N tokens (passed to the encoder as `--min-tokens`). Qwen-VL grounding tasks want at least 1,024. A larger minimum changes image answers and costs encode time. |
 | `"mmproj"` | Points to another mmproj file of this model, for example a Q8_0 one (`llama-quantize mmproj-Qwen3.8-Flash-Next-BF16.gguf mmproj-Qwen3.8-Flash-Next-Q8_0.gguf Q8_0`): 590 MiB against 865 MiB, about 280 MiB less encoder RAM, and it can encode faster on the CPU. **Recommended for `--vision cpu`.** Embedding cosine against BF16 is 0.997-0.999. Setup downloads the BF16 file and keeps a file of your own that still exists. |
 | `"cuda_device": N` | Runs the encoder on a spare card (numbered like `nvidia-smi`). Lower `--vram-reserve-mib` in `"args"` to 700 as well. The card needs code in the ready-made encoder (RTX 20/30/40/50). |

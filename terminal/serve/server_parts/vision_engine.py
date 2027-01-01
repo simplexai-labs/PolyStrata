@@ -531,6 +531,34 @@ class Vision:
         return _srv().Vision.DEFAULT_MAX_TOKENS["gpu" if cfg.get("gpu") else "cpu"]
 
     @staticmethod
+    def format_budget_notice(cfg: dict, max_tokens: int, *, on_cpu: bool) -> str:
+        """One-line startup notice reporting the active image token budget so default downsampling is visible."""
+        backend = "cpu" if on_cpu else "gpu"
+        explicit = False
+        if cfg.get("max_tokens") is not None:
+            try:
+                int(cfg["max_tokens"])
+                explicit = True
+            except (TypeError, ValueError):
+                explicit = False
+        if max_tokens <= 0:
+            return f"[strata] images: vision encoder ready ({backend}, no token limit; vision.max_tokens=0)"
+        if explicit:
+            return f"[strata] images: vision encoder ready ({backend}, vision.max_tokens={max_tokens})"
+        return (
+            f"[strata] images: vision encoder ready ({backend}, default vision.max_tokens={max_tokens}; "
+            "large images are downsampled to fit -- raise vision.max_tokens or pass --vision-tokens N for dense text)"
+        )
+
+    def startup_budget_notice(self) -> str:
+        """Startup notice matching this reader's active backend and effective token budget."""
+        vcfg = getattr(self, "_vision_cfg", None)
+        cfg = vcfg if isinstance(vcfg, dict) else {}
+        on_cpu = bool(getattr(self, "on_cpu", False))
+        active_max = self.token_limit({**cfg, "gpu": not on_cpu})
+        return self.format_budget_notice(cfg, active_max, on_cpu=on_cpu)
+
+    @staticmethod
     def reader_args(cfg: dict) -> list:
         absolute = lambda p: _srv().os.path.abspath(p) if _srv().os.path.dirname(str(p)) else p   # the encoder runs in its own dir (#480)  # noqa: E731
         args = [absolute(cfg["exe"]), "--mmproj", absolute(cfg["mmproj"]), "--model", absolute(cfg["model"])]
@@ -752,7 +780,12 @@ class Vision:
                     raise
                 self.cpu_note = note
                 self.spawn, self.fallback, self.on_cpu = fallback, None, True
-            print(f"[strata] the GPU picture reader did not start ({why}); pictures are read on the CPU{again}", flush=True)
+            vcfg = getattr(self, "_vision_cfg", None)
+            budget = ""
+            if isinstance(vcfg, dict):
+                cpu_max = self.token_limit({**vcfg, "gpu": False})
+                budget = f" (vision.max_tokens={cpu_max})"
+            print(f"[strata] the GPU picture reader did not start ({why}); pictures are read on the CPU{again}{budget}", flush=True)
             self._invoke_with_stop_ev(self._start_reader, stop_ev)
 
     def _start_gpu_reader(self, stop_ev: threading.Event | None = None):

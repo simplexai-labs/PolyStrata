@@ -1046,6 +1046,9 @@ def start_model(cfg: dict, tok, lazy: bool = False):
         vision = _srv().Vision(vcfg, log=_srv().appendlog.open_append(cfg["log"]) if cfg.get("log") else None,
                         env=_srv().vision_env(cfg, env), lazy=lazy or vision_async,
                         allow_win8g_default=_srv()._win8g_vision_default_allowed(cfg, vcfg))
+        budget_notice = getattr(vision, "startup_budget_notice", None)
+        if callable(budget_notice):
+            print(budget_notice(), flush=True)
         if isinstance(prof_box, dict):
             vision_init_ms = (_srv().time.perf_counter() - t_vi0) * 1000.0
     print("model unloaded; the first request loads it ..." if lazy else
