@@ -1062,9 +1062,21 @@ class HipWindowsBuild(unittest.TestCase):
         seen = {}
         with mock.patch.object(setup, "WIN", True), \
                 mock.patch.object(setup, "build_engine_hip_win",
-                                  lambda gpu, llama, portable=False: seen.update(gpu=gpu, portable=portable)):
+                                  lambda gpu, llama, portable=False, geometry=setup.DEFAULT_GEOMETRY:
+                                  seen.update(gpu=gpu, portable=portable, geometry=geometry)):
             setup.build_engine_hip({"arch": "gfx1201"}, Path("llama.cpp"), "none", True)
-        self.assertEqual(seen, {"gpu": {"arch": "gfx1201"}, "portable": True})
+        self.assertEqual(seen, {"gpu": {"arch": "gfx1201"}, "portable": True,
+                                "geometry": setup.DEFAULT_GEOMETRY})
+
+    def test_the_windows_dispatch_takes_the_geometry_along(self):
+        """--geometry reaches the Windows HIP build through build_engine_hip's dispatch (as the CUDA build's)."""
+        seen = {}
+        with mock.patch.object(setup, "WIN", True), \
+                mock.patch.object(setup, "build_engine_hip_win",
+                                  lambda gpu, llama, portable=False, geometry=setup.DEFAULT_GEOMETRY:
+                                  seen.update(geometry=geometry)):
+            setup.build_engine_hip({"arch": "gfx1201"}, Path("llama.cpp"), "none", False, geometry="q4_lite")
+        self.assertEqual(seen, {"geometry": "q4_lite"})
 
     def test_max_compatibility_builds_the_engine_portable(self):
         with tempfile.TemporaryDirectory() as t:
@@ -1094,8 +1106,9 @@ class HipWindowsBuild(unittest.TestCase):
                 mock.patch.object(setup, "get_llama_cpp", lambda vision=False: root / "llama.cpp"), \
                 mock.patch.object(setup, "get_prebuilt_hip", pre), \
                 mock.patch.object(setup, "build_engine_hip",
-                                  lambda gpu, llama, vision="none", portable=False:
-                                  built.append((gpu, portable)) or eng), \
+                                  lambda gpu, llama, vision="none", portable=False,
+                                  geometry=setup.DEFAULT_GEOMETRY:
+                                  built.append((gpu, portable, geometry)) or eng), \
                 mock.patch.object(setup, "hip_card", lambda e, gpu, amd: {**gpu, "index": 0, "count": 1}), \
                 mock.patch.object(setup, "ok", lambda *x, **k: None), \
                 mock.patch.object(setup, "say", lambda *x, **k: None):
@@ -1106,14 +1119,14 @@ class HipWindowsBuild(unittest.TestCase):
         """The stop this change removes: `--build` on Windows AMD said there was no ready-made engine."""
         with tempfile.TemporaryDirectory() as t:
             got, pre, built = self.step(Path(t), build=True, local=False)
-            self.assertEqual(built, [({"arch": "gfx1201"}, True)])      # the compile comes before the probe numbers
+            self.assertEqual(built, [({"arch": "gfx1201"}, True, setup.DEFAULT_GEOMETRY)])   # the compile comes before the probe numbers
             self.assertEqual(got[1].name, "engine")
             pre.assert_not_called()
 
     def test_a_build_here_is_kept_without_build(self):
         with tempfile.TemporaryDirectory() as t:
             _, pre, built = self.step(Path(t), build=False, local=True)
-            self.assertEqual(built, [({"arch": "gfx1201"}, False)])
+            self.assertEqual(built, [({"arch": "gfx1201"}, False, setup.DEFAULT_GEOMETRY)])
             pre.assert_not_called()
 
     def test_the_ready_made_engine_is_still_used_without_a_build_here(self):
@@ -1158,10 +1171,12 @@ class HipWindowsBuild(unittest.TestCase):
                     mock.patch.object(setup, "amd_problem", lambda gpu: None), \
                     mock.patch.object(setup, "get_llama_cpp", lambda vision=False: root / "llama.cpp"), \
                     mock.patch.object(setup, "build_engine_hip",
-                                      lambda gpu, llama, vision="none", portable=False:
-                                      built.append((gpu, portable))):
+                                      lambda gpu, llama, vision="none", portable=False,
+                                      geometry=setup.DEFAULT_GEOMETRY:
+                                      built.append((gpu, portable, geometry))):
                 setup.update_installed_engine("https://example.invalid", 13)
-            self.assertEqual(built, [({"arch": "gfx1201", "index": 0, "archs": ["gfx1201"]}, True)])
+            self.assertEqual(built, [({"arch": "gfx1201", "index": 0, "archs": ["gfx1201"]}, True,
+                                      setup.DEFAULT_GEOMETRY)])   # a stamp from before --geometry counts as flash_next
 
     def test_cmake_build_takes_a_list_of_targets(self):
         """cmake_build gives each target its own --target (the Windows HIP build makes the engine and the probe)."""
@@ -1326,7 +1341,8 @@ class LinuxHipRdna4ArchExpansion(unittest.TestCase):
                     mock.patch.object(setup, "amd_problem", lambda gpu: None), \
                     mock.patch.object(setup, "llama_override", lambda: root / "llama.cpp"), \
                     mock.patch.object(setup, "build_engine_hip",
-                                      lambda gpu, llama, vision="none", portable=False: built.append(gpu)):
+                                      lambda gpu, llama, vision="none", portable=False,
+                                      geometry=setup.DEFAULT_GEOMETRY: built.append(gpu)):
                 # Stale local-hip with only ["gfx1201"] triggers rebuild even when src matches
                 (eng / "BUILD.json").write_text(json.dumps({"backend": "hip", "source": "local-hip",
                                                             "archs": ["gfx1201"], "src": "same"}), encoding="utf-8")

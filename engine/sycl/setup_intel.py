@@ -495,9 +495,16 @@ def install(argv) -> None:
     S.amd_problem = lambda g: None
     S.hip_vision = intel_vision                         # pictures on by default, read on the CPU (setup's hip_reader settles it)
 
-    def build_engine_hip(gpu, llama, vision="none", portable=False):
+    def build_engine_hip(gpu, llama, vision="none", portable=False, geometry=S.DEFAULT_GEOMETRY):
         """No engine to compile here (the SYCL build is separate); the picture readers are: the portable CPU reader, once, and for
-        --vision gpu the SYCL GPU reader (a few minutes, once; it needs the oneAPI compiler on this PC, else the CPU reader stays)."""
+        --vision gpu the SYCL GPU reader (a few minutes, once; it needs the oneAPI compiler on this PC, else the CPU reader stays).
+        geometry (--geometry): the SYCL engine is built by hand (sycl/tools/build.sh, or SHAPE=<name> in the packaging scripts),
+        so setup cannot compile a model shape into it - a shape asked here is refused, never silently ignored (the same
+        refusal is sycl_setup's, earlier; this one keeps a direct run of this script honest too)."""
+        if geometry != S.DEFAULT_GEOMETRY:
+            S.fail(f"--geometry {geometry}: this setup does not compile the engine, so it cannot build a model shape into it",
+                   "build the SYCL engine for that shape by hand (sycl/tools/build.sh with "
+                   f'STRATA_CMAKE_EXTRA="-DSTRATA_GEOMETRY={geometry}", or SHAPE={geometry} in the packaging scripts; docs/INTEL_ARC.md)')
         if vision != "none":
             stamp = stub / "BUILD.json"
             vsrc = S.source_hash(S.VISION_SOURCES)

@@ -2096,6 +2096,7 @@ POLY_HIP_ASSET = (
 # CPU below it: the encoder holds 1.6 to 2.4 GB there, which a smaller card needs for the model
 POLY_VISION_GPU_GB = 15.5
 ENGINE_POLY_DIR = "engine-poly"
+DEFAULT_GEOMETRY = "flash_next"    # the model shape every build had before --geometry existed (one of geometry_names(), which see)
 OLD_POLY_EXE = "strata-glm.exe" if WIN else "strata-glm"
 OLD_ENGINE_POLY_DIR = "engine-glm"
 POLY_CONTEXTS = [8192, 32768, 65536, 131072]
@@ -6889,9 +6890,12 @@ def engine_from_feed(eng: Path, updating: bool = False, backend: str | None = No
     return eng
 
 
-def get_prebuilt_hip(url_base, gpu, updating=False) -> Path | None:
+def get_prebuilt_hip(url_base, gpu, updating=False, geometry=None) -> Path | None:
     """The ready-made Windows HIP engine (WIN_HIP_ASSET) in engine/, kept between runs; None when it cannot be had
-    (not published for this version, no internet) or has no code for the card."""
+    (not published for this version, no internet) or has no code for the card.
+    geometry (--geometry, from the engine step): a model shape other than the default flash_next is a source-build
+    request this download cannot fill and is refused here (geometry_needs_a_build), never silently installed."""
+    geometry_needs_a_build(geometry)
     eng = ROOT / "engine"
     _require_no_pending_rollback(eng)
     acquisition.require("the ready-made AMD engine")
@@ -7176,15 +7180,18 @@ def hipblaslt_table(arch, lib_dirs, ver=None, extra_dirs=(), rocm_ver=None):
     return None
 
 
-def build_engine_hip(gpu, llama, vision="none", portable=False) -> Path:
+def build_engine_hip(gpu, llama, vision="none", portable=False, geometry=DEFAULT_GEOMETRY) -> Path:
     """Compile the HIP engine for this AMD GPU into engine/ (again only when its source changed: a `git pull`).
     gpu["archs"]: every architecture it needs code for (the cards of a layer split), else gpu["arch"].  vision "cpu"
-    (#304): the image encoder too, for the CPU (there is no HIP encoder build yet).  Windows: AMD's TheRock wheels in
-    .rocm-win and MSVC's build tools, as the strata-poly Windows build (build_engine_hip_win; portable: see that
-    function)."""
+    (#304): the image encoder too, for the CPU (there is no HIP encoder build yet).  geometry (--geometry): the model
+    shape the kernels are compiled for, passed to CMake as -DSTRATA_GEOMETRY and recorded in BUILD.json, as the CUDA
+    build (build_engine); the default flash_next is the shape every build had before the option.  Windows: AMD's
+    TheRock wheels in .rocm-win and MSVC's build tools, as the strata-poly Windows build (build_engine_hip_win;
+    portable: see that function)."""
     acquisition.require("an engine build")
+    geometry_or_fail(geometry)
     if WIN:
-        return build_engine_hip_win(gpu, llama, portable)
+        return build_engine_hip_win(gpu, llama, portable, geometry=geometry)
     eng = ROOT / "engine"
     eng.mkdir(exist_ok=True)
     stamp = eng / "BUILD.json"
@@ -7199,7 +7206,7 @@ def build_engine_hip(gpu, llama, vision="none", portable=False) -> Path:
         floor = ""
     engine_ok = meta.get("backend") == "hip" and (eng / EXE).exists() and meta.get("src") == src and has_archs and \
         (meta.get("isa_floor") or "") == floor and bool(meta.get("portable")) == bool(portable) and \
-        not stale_binary(eng / EXE)
+        (meta.get("geometry") or DEFAULT_GEOMETRY) == geometry and not stale_binary(eng / EXE)
     vision_ok = vision == "none" or ((eng / VEXE).exists() and meta.get("vision_src") == vsrc and
                                      bool(meta.get("portable")) == bool(portable) and
                                      (vision != "gpu" or ((eng / HVEXE).exists() and set(archs) <= set(arch_names(meta.get("vision_archs"))))))
@@ -7232,6 +7239,7 @@ def build_engine_hip(gpu, llama, vision="none", portable=False) -> Path:
                  "-DCMAKE_PREFIX_PATH=" + ";".join([str(root), *libs]),
                  f'-DCMAKE_HIP_FLAGS=-isystem "{root}/include" --rocm-path="{root}" --rocm-device-lib-path="{bitcode}"',
                  f"-DSTRATA_PORTABLE={'ON' if portable else 'OFF'}",
+                 f"-DSTRATA_GEOMETRY={geometry}",
                  *ggml_defs(llama), *isa_floor_defs(floor, ROOT / "build-hip", meta)], None, "")
     if stale_binary(ROOT / "build-hip" / EXE):            # #2054: no stamp for a binary of another version
         fail(f"the engine build finished without a new engine ({EXE} is version "
@@ -7239,7 +7247,7 @@ def build_engine_hip(gpu, llama, vision="none", portable=False) -> Path:
              "the installed engine is left as it was", "delete the folder build-hip and run this again")
     shutil.copy2(ROOT / "build-hip" / EXE, eng / EXE)
     meta = {"source": "local-hip", "backend": "hip", "version": source_version(), "archs": archs, "vision": "none",
-            "lib_dirs": dirs, "src": src, **({"isa_floor": floor} if floor else {}),
+            "geometry": geometry, "lib_dirs": dirs, "src": src, **({"isa_floor": floor} if floor else {}),
             **({"portable": True} if portable else {})}
     if vision != "none":
         return build_vision_hip(eng, stamp, meta, llama, vsrc, archs, vision)
@@ -7248,14 +7256,17 @@ def build_engine_hip(gpu, llama, vision="none", portable=False) -> Path:
     return eng
 
 
-def build_engine_hip_win(gpu, llama, portable=False) -> Path:
+def build_engine_hip_win(gpu, llama, portable=False, geometry=DEFAULT_GEOMETRY) -> Path:
     """Compile the HIP engine for this AMD GPU on Windows into engine/ (again only when its source changed: a
     `git pull`).  ROCm comes from AMD's TheRock Windows wheels in .rocm-win (rocm_win_root), MSVC's headers, linker
     and runtime from the Visual Studio C++ build tools, and ROCm's clang compiles the host code too (CMake refuses to
     mix it with cl.exe: tools/hip/build_windows.bat).  The DLLs and kernels it loads are .rocm-win's own, which the
     config's lib_dirs points at (the ready-made zip keeps a copy of the DLLs it needs instead).  portable
     (--max-compatibility): STRATA_PORTABLE, the release build (AVX2 baseline, static MSVC runtime), for other PCs.
-    There is no HIP image encoder: images stay off."""
+    geometry (--geometry): the model shape the kernels are compiled for, passed to CMake as -DSTRATA_GEOMETRY and
+    recorded in BUILD.json, as the CUDA build (build_engine); the default flash_next is the shape every build had
+    before the option.  There is no HIP image encoder: images stay off."""
+    geometry_or_fail(geometry)
     eng = ROOT / "engine"
     eng.mkdir(exist_ok=True)
     stamp = eng / "BUILD.json"
@@ -7264,7 +7275,8 @@ def build_engine_hip_win(gpu, llama, portable=False) -> Path:
     archs = sorted(set(gpu.get("archs") or [gpu["arch"]]))
     engine_ok = meta.get("backend") == "hip" and meta.get("source") == "local-hip" and (eng / EXE).exists() and \
         meta.get("src") == src and set(archs) <= set(meta.get("archs", [])) and \
-        bool(meta.get("portable")) == bool(portable) and not stale_binary(eng / EXE)
+        bool(meta.get("portable")) == bool(portable) and \
+        (meta.get("geometry") or DEFAULT_GEOMETRY) == geometry and not stale_binary(eng / EXE)
     if engine_ok:
         ok("engine already built for this PC")
         return eng
@@ -7292,6 +7304,7 @@ def build_engine_hip_win(gpu, llama, portable=False) -> Path:
                  f"-DCMAKE_HIP_COMPILER={rocm}/lib/llvm/bin/clang++.exe",
                  f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={rocm}", f"-DCMAKE_PREFIX_PATH={rocm}",
                  f'-DCMAKE_HIP_FLAGS=--rocm-path="{rocm}" --rocm-device-lib-path="{bitcode}"',
+                 f"-DSTRATA_GEOMETRY={geometry}",
                  *ggml_defs(llama)], vcvars, "build-strata-hip-win.bat")
     if stale_binary(bdir / EXE):                       # #2054: no stamp for a binary of another source
         fail(f"the engine build finished without a new engine ({EXE} is version "
@@ -7301,7 +7314,7 @@ def build_engine_hip_win(gpu, llama, portable=False) -> Path:
         shutil.copy2(bdir / name, eng / name)
     meta = {"source": "local-hip", "backend": "hip", "platform": "windows-x64", "version": source_version(),
             "archs": archs, "rocm": ROCM_WIN_VERSION, "hipblaslt_version": hipblaslt_version([str(root / "bin")]),
-            "vision": "none", "lib_dirs": [str(root / "bin")], "src": src,
+            "vision": "none", "geometry": geometry, "lib_dirs": [str(root / "bin")], "src": src,
             **({"portable": True} if portable else {})}
     stamp.write_text(json.dumps(meta, indent=1))
     hip_runtime_beside_exe(eng)                        # #468 #461: before System32's amdhip64_7.dll
@@ -8224,10 +8237,13 @@ def feed_engine_covers(eng: Path, gpu) -> bool:
     return not miss
 
 
-def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | None:
+def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13, geometry=None) -> Path | None:
     """The ready-made engine in engine/ (kept between runs), or None when there is none for this PC.
     updating: called to replace an installed engine, which starts instead when this fails (no compile).
-    toolkit 12: the experimental CUDA 12 engine (CUDA12_ASSET) in engine-cuda12/."""
+    toolkit 12: the experimental CUDA 12 engine (CUDA12_ASSET) in engine-cuda12/.
+    geometry (--geometry, from the engine step): a model shape other than the default flash_next is a source-build
+    request this download cannot fill and is refused here (geometry_needs_a_build), never silently installed."""
+    geometry_needs_a_build(geometry)
     eng = engine_dir(toolkit)
     _require_no_pending_rollback(eng)
     acquisition.require("the ready-made engine")
@@ -8438,7 +8454,8 @@ def update_installed_engine(url_base, toolkit=None, rebuild=False) -> None:
                 # every architecture it was built for (a layer split across two families keeps both)
                 build_engine_hip({**g, "archs": [x for x in arch_names(meta.get("archs")) if x in AMD_ARCHS] or [g["arch"]]},
                                  llama_override(), meta.get("vision") or "none",
-                                 portable=bool(meta.get("portable")))
+                                 portable=bool(meta.get("portable")),
+                                 geometry=meta.get("geometry") or DEFAULT_GEOMETRY)
             except (Exception, SystemExit) as e:
                 warn(f"could not compile the updated engine{'' if isinstance(e, SystemExit) else f' ({e})'}: "
                      "starting the installed one")
@@ -8471,7 +8488,7 @@ def update_installed_engine(url_base, toolkit=None, rebuild=False) -> None:
             if int(toolkit) == 12:                     # the cards it was compiled for (the main GPU may be newer)
                 gpu["archs"] = sorted(arch_numbers(meta.get("archs"))) or gpu["archs"]
             build_engine(gpu, vision, False, llama_override(), toolkit=toolkit,
-                         portable=bool(meta.get("portable")))
+                         portable=bool(meta.get("portable")), geometry=meta.get("geometry") or DEFAULT_GEOMETRY)
         except (Exception, SystemExit) as e:
             warn(f"could not compile the updated engine{'' if isinstance(e, SystemExit) else f' ({e})'}: starting the installed one")
         return
@@ -8971,14 +8988,76 @@ def local_build_archs(archs, found) -> list:
     return sorted({int(x) for x in archs} | present)
 
 
-def build_engine(gpu, vision, yes, llama, toolkit=None, portable=False) -> Path:
+def geometry_names() -> list:
+    """The model shapes --geometry (and build_engine's `geometry`) accepts: a header each in
+    engine/include/strata/core/geometries, which cmake/strata_geometry.cmake compiles in as -DSTRATA_GEOMETRY."""
+    return sorted(p.stem for p in (engine_src() / "include" / "strata" / "core" / "geometries").glob("*.hpp"))
+
+
+def geometry_or_fail(geometry: str) -> str:
+    """The model shape a build is asked for, checked against this source's geometries: --geometry, or the shape a
+    BUILD.json written elsewhere names.  An unknown name stops the build before anything is compiled; a tree with no
+    headers leaves it to CMake."""
+    shapes = geometry_names()
+    if shapes and geometry not in shapes:
+        fail(f"model geometry '{geometry}' does not exist: no include/strata/core/geometries/{geometry}.hpp",
+             "the geometries this source can compile: " + ", ".join(shapes))
+    return geometry
+
+
+def poly_geometry_or_fail(geometry: str) -> None:
+    """strata-poly has no compiled model shapes (its families are GLM 5.3 Flash, DeepSeek V4 Flash, LFM2.5, ...):
+    --geometry selects the shape the Qwen engine's kernels are compiled for and is refused here, never silently
+    ignored."""
+    if geometry != DEFAULT_GEOMETRY:
+        fail(f"--geometry {geometry}: strata-poly's engine has no model shapes",
+             "--geometry compiles the Qwen engine's kernels for one model shape "
+             "(engine/include/strata/core/geometries); leave it out for the models that run on strata-poly")
+
+
+def geometry_needs_a_build(geometry) -> None:
+    """The ready-made engine paths (get_prebuilt, get_prebuilt_hip) install an engine compiled flash_next, the shape
+    every build had before --geometry: a model shape asked without --build is a request they cannot fill, and they
+    refuse it here instead of downloading an engine of another shape than the one asked for, which would only be
+    caught at load.  None (an automatic update, which selects no shape of its own) and flash_next change nothing."""
+    if geometry and geometry != DEFAULT_GEOMETRY:
+        fail(f"--geometry {geometry} requires a source build: the ready-made engine is compiled flash_next only",
+             "add --build and setup compiles this source for that shape (once; the usual updates then keep it) - "
+             "or leave --geometry out for the ready-made engine")
+
+
+def argv_value(argv, flag) -> str | None:
+    """The value a command line gives a flag: --flag NAME or --flag=NAME; None when the flag is not on the line."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    for i, v in enumerate(args):
+        if v == flag or v.startswith(flag + "="):
+            if "=" in v:
+                return v.split("=", 1)[1]
+            return args[i + 1] if i + 1 < len(args) else None
+    return None
+
+
+def mac_geometry_check(argv) -> None:
+    """A Mac: --geometry is not offered there (the Metal setup, engine/metal/setup_mac.py, keeps its own steps and
+    drops flags it does not know), so a model shape asked anyway is refused here, never silently ignored.  flash_next,
+    the shape every build had before the option, is the default and changes nothing."""
+    geo = argv_value(argv, "--geometry")
+    if geo and geo != DEFAULT_GEOMETRY:
+        fail(f"--geometry {geo}: the Mac's Metal engine is built for the default model shape only",
+             "leave --geometry out on a Mac (docs/MAC.md); the CUDA, HIP and SYCL builds take it (docs/DETAILS.md)")
+
+
+def build_engine(gpu, vision, yes, llama, toolkit=None, portable=False, geometry=DEFAULT_GEOMETRY) -> Path:
     """Compile the engine (and, for images, the encoder) for this GPU; the results go to engine/.  A compiled
     engine whose source files changed since (a `git pull`) is compiled again: only the changed files, a few minutes.
     toolkit 12 (default: 12 for a card older than CUDA 13 supports): the experimental CUDA 12 engine, in
     engine-cuda12/ with its own build folders.  portable (Windows, --max-compatibility): the engine and its encoder
     with STRATA_PORTABLE - the release zip's build (AVX2 baseline, static MSVC runtime) - so they also run on other
-    PCs; off, this PC's own instructions are used."""
+    PCs; off, this PC's own instructions are used.  geometry (--geometry): the model shape the kernels are compiled
+    for, passed to CMake as -DSTRATA_GEOMETRY and recorded in BUILD.json; the default flash_next is the shape every
+    build had before the option, so a stamp that names none is one."""
     acquisition.require("an engine build")
+    geometry_or_fail(geometry)                        # --geometry, or a shape a BUILD.json written elsewhere names
     if toolkit is None:
         toolkit = 12 if min(int(x) for x in gpu.get("archs", [gpu["arch"]])) < CUDA13_MIN_ARCH else 13
     t12 = int(toolkit) == 12
@@ -9002,6 +9081,7 @@ def build_engine(gpu, vision, yes, llama, toolkit=None, portable=False) -> Path:
         floor = ""
     engine_ok = local and (eng / EXE).exists() and meta.get("src") == src and not new_arch and \
         (meta.get("isa_floor") or "") == floor and bool(meta.get("portable")) == bool(portable) and \
+        (meta.get("geometry") or DEFAULT_GEOMETRY) == geometry and \
         not stale_binary(eng / EXE)
     vision_ok = not want_vision or ((eng / VEXE).exists() and
                                     (not local or (meta.get("vision_src") == vsrc and
@@ -9025,6 +9105,7 @@ def build_engine(gpu, vision, yes, llama, toolkit=None, portable=False) -> Path:
                      f"-DCMAKE_CUDA_COMPILER={nvcc}", *toolkit_root_defs(nvcc), *ggml_defs(llama),
                      *host_compiler_defs(True), *engine_defs(archs, toolkit),
                      f"-DSTRATA_PORTABLE={'ON' if portable else 'OFF'}",
+                     f"-DSTRATA_GEOMETRY={geometry}",
                      *isa_floor_defs(floor, bdir, meta)],
                     vcvars, "build-strata-cuda12.bat" if t12 else "build-strata.bat")
         if stale_binary(bdir / EXE):                      # #2054: the stamp below is written only for a binary of this source
@@ -9050,7 +9131,7 @@ def build_engine(gpu, vision, yes, llama, toolkit=None, portable=False) -> Path:
     dirs = [str(d) for d in (bindir, bindir / "x64", bindir.parent / "lib64") if d.is_dir()]
     ident = git_identity()
     stamp.write_text(json.dumps({"source": "local", "version": source_version(), "archs": archs,
-                                 "vision": vision, **({"toolkit": 12} if t12 else {}),
+                                 "vision": vision, "geometry": geometry, **({"toolkit": 12} if t12 else {}),
                                  "cuda_dirs": dirs, "src": src, "vision_src": vsrc if want_vision else None,
                                  **({"isa_floor": floor} if floor else {}),
                                  **({"portable": True} if portable else {}),
@@ -11601,7 +11682,7 @@ def ensure_engine_for(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
     archs = sorted(set(arch_numbers(meta.get("archs"))) | {int(g["arch"]) for g in cards})
     vision = meta.get("vision") or ("gpu" if (eng / VEXE).exists() else "none")
     build_engine({**main, "archs": archs}, vision, yes, llama_override(), toolkit=tk,
-                 portable=bool(meta.get("portable")))
+                 portable=bool(meta.get("portable")), geometry=meta.get("geometry") or DEFAULT_GEOMETRY)
     dirs = json.loads(info.read_text(encoding="utf-8")).get("cuda_dirs") or []
     cfg["lib_dirs"] = dirs + [d for d in cfg.get("lib_dirs") or [] if d not in dirs]
     write_config(cfg_path, cfg)
@@ -11619,7 +11700,8 @@ def get_cuda12_engine(url_base, gpu, vision, yes, build=False) -> Path:
     stamp = engine_dir(12) / "BUILD.json"
     prev = json.loads(stamp.read_text(encoding="utf-8")) if stamp.exists() else {}
     return eng if eng is not None else build_engine(gpu, vision, yes, llama_override(), toolkit=12,
-                                                    portable=bool(prev.get("portable")))
+                                                    portable=bool(prev.get("portable")),
+                                                    geometry=prev.get("geometry") or DEFAULT_GEOMETRY)
 
 
 def engine_lib_dirs(eng: Path, toolkit=13) -> list:
@@ -12620,13 +12702,17 @@ def _built_omni_exe(bdir: Path) -> Path:
     return bdir / OMNI_EXE
 
 
-def build_engine_poly(gpu, yes, llama, vision="none", toolkit=13, portable=False, force_build=False) -> Path:
+def build_engine_poly(gpu, yes, llama, vision="none", toolkit=13, portable=False, force_build=False,
+                      geometry=DEFAULT_GEOMETRY) -> Path:
     """Compile strata-poly for this GPU and, for images, the encoder beside it ("gpu": with CUDA, "cpu": without);
     the results go to engine-poly/.  Each is compiled again when its source changed (a `git pull`); the engine also
     when the card is one it has no code for, and the encoder when it is wanted on the GPU and was built without.
     toolkit 12 (--cuda 12): with a CUDA 12.x toolkit, for a driver older than CUDA 13's or a Pascal / Volta card;
     both are compiled again when the ones there were built with the other toolkit.  portable (Windows,
-    --max-compatibility): STRATA_PORTABLE, the release build (AVX2 baseline, static MSVC runtime), for other PCs."""
+    --max-compatibility): STRATA_PORTABLE, the release build (AVX2 baseline, static MSVC runtime), for other PCs.
+    geometry (--geometry): refused - strata-poly has no compiled model shapes (poly_geometry_or_fail); it never
+    reaches CMake and is never silently ignored."""
+    poly_geometry_or_fail(geometry)
     eng = ROOT / ENGINE_POLY_DIR
     eng.mkdir(exist_ok=True)
     stamp = eng / "BUILD.json"
@@ -12751,11 +12837,13 @@ def poly_hip_readers(eng: Path, vision: str, gpu: dict, llama):
     return hip_reader(eng, vision, gpu)
 
 
-def build_engine_poly_hip(gpu, llama, portable=False, force_build=False) -> Path:
+def build_engine_poly_hip(gpu, llama, portable=False, force_build=False, geometry=DEFAULT_GEOMETRY) -> Path:
     """Compile strata-poly for this AMD GPU into engine-poly/ (again only when its source changed: a `git pull`).
     Windows: AMD's TheRock Windows wheels in .rocm-win (build_engine_poly_hip_win; portable: see that function).
     Linux: ROCm from rocm_root: a system ROCm 7 or AMD's TheRock wheels in .venv, as for the main engine's HIP
-    build.  Its picture readers come from poly_hip_readers (Linux)."""
+    build.  Its picture readers come from poly_hip_readers (Linux).  geometry (--geometry): refused before either
+    platform's build - strata-poly has no compiled model shapes (poly_geometry_or_fail)."""
+    poly_geometry_or_fail(geometry)
     if WIN:
         return build_engine_poly_hip_win(gpu, llama, portable, **({"force_build": True} if force_build else {}))
     eng = ROOT / ENGINE_POLY_DIR
@@ -12825,14 +12913,16 @@ def build_engine_poly_hip(gpu, llama, portable=False, force_build=False) -> Path
     return eng
 
 
-def build_engine_poly_hip_win(gpu, llama, portable=False, force_build=False) -> Path:
+def build_engine_poly_hip_win(gpu, llama, portable=False, force_build=False, geometry=DEFAULT_GEOMETRY) -> Path:
     """Compile strata-poly for this AMD GPU on Windows into engine-poly/ (again only when its source changed: a
     `git pull`).  ROCm comes from AMD's TheRock Windows wheels in .rocm-win (rocm_win_root), MSVC's headers, linker
     and runtime from the Visual Studio C++ build tools, and ROCm's clang compiles the host code too (CMake refuses to
     mix it with cl.exe: tools/hip/build_windows.bat).  The DLLs and kernels it loads are the ready-made main engine's
     bundled ROCm, or .rocm-win's own: the config's lib_dirs points there, so the libraries are not on the disk twice.
     portable (--max-compatibility): STRATA_PORTABLE, the release build (AVX2 baseline, static MSVC runtime), for other
-    PCs.  There is no HIP image encoder: images stay off."""
+    PCs.  geometry (--geometry): refused - strata-poly has no compiled model shapes (poly_geometry_or_fail).  There is
+    no HIP image encoder: images stay off."""
+    poly_geometry_or_fail(geometry)
     eng = ROOT / ENGINE_POLY_DIR
     eng.mkdir(exist_ok=True)
     stamp = eng / "BUILD.json"
@@ -13459,6 +13549,7 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
 
     step(4, "the strata-poly engine")
     if bundled_eng is not None:
+        poly_geometry_or_fail(getattr(a, "geometry", None) or DEFAULT_GEOMETRY)   # the bundled engine is a strata-poly build: a shape asked is refused, never ignored
         eng = bundled_eng
         reader = None
         lib_dirs = engine_lib_dirs(eng) if (eng / "BUILD.json").is_file() else []
@@ -13489,8 +13580,10 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
         portable = bool(WIN and (getattr(a, "max_compatibility", False) or
                                  (not a.build and prev_meta.get("portable"))))
         fb = {"force_build": True} if a.build and prev_meta.get("source") in ("release", "release-hip") else {}
-        eng = build_engine_poly_hip(gpu, llama, portable, **fb) if hip else \
-            build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable, **fb)
+        eng = build_engine_poly_hip(gpu, llama, portable, **fb,
+                                   geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY) if hip else \
+            build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable, **fb,
+                              geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY)
         reader = None
         if hip and vision != "none":
             vision, reader = poly_hip_readers(eng, vision, gpu, llama)
@@ -13827,6 +13920,12 @@ def sycl_setup(argv) -> int:
     if WIN:
         fail("the Intel Arc engine has no Windows setup yet (no ready-made Intel engine either)",
              "run it on Linux (Ubuntu 24.04 with Intel's GPU driver and oneAPI): docs/INTEL_ARC.md")
+    geo = argv_value(argv, "--geometry")               # this setup never compiles the engine: a model shape asked here is refused
+    if geo and geo != DEFAULT_GEOMETRY:
+        fail(f"--geometry {geo}: the Intel setup does not compile the engine, so it cannot build a model shape into it",
+             f"build the SYCL engine for that shape by hand (sycl/tools/build.sh with "
+             f'STRATA_CMAKE_EXTRA="-DSTRATA_GEOMETRY={geo}", or SHAPE={geo} in the packaging scripts; docs/INTEL_ARC.md) '
+             "and run this again without --geometry")
     say("  There is no ready-made Intel engine: it is built from source with Intel oneAPI (icpx + oneMKL),")
     say("  docs/INTEL_ARC.md. Setup continues with sycl/setup_intel.py.")
     rest, skip = [], False
@@ -14088,6 +14187,12 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool) -> Path | None:
 def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     """Step 4 for a model that runs on the engine of its own shape (a Qwen4 model whose geometry is not Flash-Next's: strata_control/shape_engine.py). That engine is a
     separate component next to the PolyStrata engine (shape_engine_fetch); with `--build` outside CONTROL mode, compiles `strata-hy4` locally (#6588)."""
+    geo = getattr(a, "geometry", None) or DEFAULT_GEOMETRY
+    if geo != DEFAULT_GEOMETRY:
+        fail(f"--geometry {geo}: this model runs on the engine of its own shape, which the shape is built into",
+             f"--geometry selects the shape the main Qwen engine's kernels are compiled for (engine/include/strata/core/"
+             f"geometries); the {SHAPE_ENGINE['shape']} engine comes as a component of that shape (strata_control/shape_engine.py). "
+             "Leave --geometry out for this model")
     shape = SHAPE_ENGINE["shape"]
     llama = llama_cpp_if_here()
     if getattr(a, "build", False) and not CONTROL:
@@ -14130,15 +14235,17 @@ def engine_step(a, gpu, hip, amd, cuda_tk, vision):
         if a.build or hip_build_here(gpu):
             eng = None                                 # compiled below (build_engine_hip_win; again when stale)
         else:
-            eng = get_prebuilt_hip(a.prebuilt, gpu)
+            eng = get_prebuilt_hip(a.prebuilt, gpu,
+                                   geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY)   # a shape is a build request: refused, not downloaded
             if eng is None:
                 fail("no ready-made AMD engine for this PolyStrata version",
                      "compile it on this PC: START-HERE.bat --backend hip --build (Visual Studio 2022 Build Tools "
                      "with the C++ workload, git; docs/AMD_HIP.md), or run terminal\\tools\\hip\\build_windows.bat and start "
                      "setup with --prebuilt <its dist folder>")
     else:
-        eng = None if a.build or hip else get_prebuilt(a.prebuilt, gpu, vision, **({"toolkit": 12} if cuda_tk == 12
-                                                                                    else {}))
+        eng = None if a.build or hip else get_prebuilt(a.prebuilt, gpu, vision,
+                                                       geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY,   # a shape is a build request: refused, not downloaded
+                                                       **({"toolkit": 12} if cuda_tk == 12 else {}))
     if eng is not None and not hip and json.loads((eng / "BUILD.json").read_text(encoding="utf-8")).get("source") != "local":
         pip_cuda_libs(cuda_tk)
         if vision != "none" and not (eng / VEXE).exists():
@@ -14147,8 +14254,10 @@ def engine_step(a, gpu, hip, amd, cuda_tk, vision):
         else:
             vision = prebuilt_vision(json.loads((eng / "BUILD.json").read_text(encoding="utf-8")), gpu, vision)
     if eng is None:
-        eng = build_engine_hip(gpu, llama, vision, portable) if hip else \
-            build_engine(gpu, vision, a.yes, llama, toolkit=cuda_tk, portable=portable)
+        eng = build_engine_hip(gpu, llama, vision, portable,
+                               geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY) if hip else \
+            build_engine(gpu, vision, a.yes, llama, toolkit=cuda_tk, portable=portable,
+                         geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY)
     if hip and WIN:                                    # the card as the installed engine numbers it (#325)
         gpu = hip_card(eng, gpu, amd)
         a.gpu = gpu["index"] if gpu["count"] > 1 else a.gpu
@@ -15413,6 +15522,7 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
 
     step(4, "the strata-poly engine")
     if bundled_eng is not None:
+        poly_geometry_or_fail(getattr(a, "geometry", None) or DEFAULT_GEOMETRY)   # the bundled engine is a strata-poly build: a shape asked is refused, never ignored
         eng = bundled_eng
         lib_dirs = engine_lib_dirs(eng) if (eng / "BUILD.json").is_file() else []
         if str(eng) not in lib_dirs:
@@ -15435,8 +15545,10 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
         portable = bool(WIN and (getattr(a, "max_compatibility", False) or
                                  (not a.build and prev_meta.get("portable"))))
         fb = {"force_build": True} if a.build and prev_meta.get("source") in ("release", "release-hip") else {}
-        eng = build_engine_poly_hip(gpu, llama, portable, **fb) if hip else \
-            build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable, **fb)
+        eng = build_engine_poly_hip(gpu, llama, portable, **fb,
+                                   geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY) if hip else \
+            build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable, **fb,
+                              geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY)
         lib_dirs = engine_lib_dirs(eng)
         ok(f"engine: {eng / POLY_EXE}")
 
@@ -15857,6 +15969,7 @@ def install_qwen4_nvfp4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewher
 
     step(4, "the strata-poly engine")
     if bundled_eng is not None:
+        poly_geometry_or_fail(getattr(a, "geometry", None) or DEFAULT_GEOMETRY)   # the bundled engine is a strata-poly build: a shape asked is refused, never ignored
         eng = bundled_eng
         lib_dirs = engine_lib_dirs(eng) if (eng / "BUILD.json").is_file() else []
         if str(eng) not in lib_dirs:
@@ -15876,7 +15989,8 @@ def install_qwen4_nvfp4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewher
         portable = bool(WIN and (getattr(a, "max_compatibility", False) or
                                  (not a.build and prev_meta.get("portable"))))
         fb = {"force_build": True} if a.build and prev_meta.get("source") in ("release", "release-hip") else {}
-        eng = build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable, **fb)
+        eng = build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable, **fb,
+                                geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY)
         lib_dirs = engine_lib_dirs(eng)
         ok(f"engine: {eng / POLY_EXE}")
 
@@ -16584,6 +16698,7 @@ def main() -> int:
         fail(qwen4_nvfp4_hardware_error(None, False, platform="darwin"))
     _hy4_ask = _peek("--family") in HY4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in HY4_FAMILIES["hy4-flash"]["models"])
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode) and Hy4-Flash go on below.
+        mac_geometry_check(sys.argv[1:])                # --geometry is not offered on a Mac: a shape asked anyway is refused
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
     if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES, **POLY_NVFP4_FAMILIES}) \
             or (_peek("--model") and not _peek("--family") and model_alias(_peek("--model")) not in MODELS
@@ -16702,6 +16817,11 @@ def main() -> int:
     ap.add_argument("--rollback-engine", nargs="?", const="auto", choices=("auto", "engine", ENGINE_POLY_DIR, OLD_ENGINE_POLY_DIR),
                     help="put back the engine an update replaced; choose its folder if more than one rollback is available")
     ap.add_argument("--build", action="store_true", help="compile the engine instead of using the ready-made one")
+    ap.add_argument("--geometry", choices=geometry_names() or [DEFAULT_GEOMETRY], metavar="NAME",
+                    default=DEFAULT_GEOMETRY,
+                    help="the model shape the engine's kernels are compiled for: one of the headers in "
+                         "engine/include/strata/core/geometries (default flash_next, the shape every engine had before "
+                         "this option; docs/DETAILS.md). The engine is compiled again when the shape changes")
     ap.add_argument("--max-compatibility", action="store_true",
                     help="with --build on Windows: compile the engine for other PCs too (STRATA_PORTABLE: AVX2 "
                          "baseline, static MSVC runtime - the release build); the default build uses this PC's own "
@@ -17703,7 +17823,8 @@ def main() -> int:
              "the engine from this source")
         eng = build_engine(gpu, vision, a.yes, llama, toolkit=cuda_tk,
                            portable=bool(WIN and (getattr(a, "max_compatibility", False) or
-                                                  (not a.build and meta.get("portable")))))
+                                                  (not a.build and meta.get("portable")))),
+                           geometry=getattr(a, "geometry", None) or DEFAULT_GEOMETRY)
         meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
         lib_dirs = meta.get("lib_dirs") or meta.get("cuda_dirs") or cuda_lib_dirs(cuda_tk)
     engine_ver = tuple(int(x) for x in str(meta.get("version", "0")).split(".")[:4] if x.isdigit())

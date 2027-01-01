@@ -893,7 +893,7 @@ class EnsureEnginePortable(unittest.TestCase):
                 ]
                 built = []
 
-                def fake_build(gpu, vision, yes, llama, toolkit=None, portable=False):
+                def fake_build(gpu, vision, yes, llama, toolkit=None, portable=False, geometry=setup.DEFAULT_GEOMETRY):
                     built.append({"gpu": gpu, "portable": portable, "toolkit": toolkit})
                     (eng / "BUILD.json").write_text(json.dumps({**meta_in, "archs": gpu["archs"],
                                                                 "cuda_dirs": ["<new>"]}))
