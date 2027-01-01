@@ -54,6 +54,20 @@ struct NemochonkTestAccess {
         e.hip_xn_f16_rows_ = rows;
         e.hip_xn_f16_stride_ = e.n_embd_;
     }
+    static bool can_use_decode_graph(bool dec_graphs_on, bool opt_graphs, bool opt_dump, bool split, int n,
+                                     bool in_halves, unsigned snap_bits, bool ro_verify, int bound, bool prof,
+                                     bool basinkv_on, bool is_gdp, bool dec_g_failed) noexcept {
+        return Nemochonk::can_use_decode_graph(dec_graphs_on, opt_graphs, opt_dump, split, n, in_halves, snap_bits,
+                                               ro_verify, bound, prof, basinkv_on, is_gdp, dec_g_failed);
+    }
+    static int dec_graphs_captured(const Engine& e) {
+        const auto* nc = dynamic_cast<const Nemochonk*>(&e);
+        if (!nc) return 0;
+        int n = 0;
+        for (void* g : nc->dec_g_)
+            if (g) ++n;
+        return n;
+    }
 };
 }  // namespace strata::poly
 
@@ -1104,6 +1118,83 @@ void test_mtp_stochastic_top16(const fs::path& model_path, const fs::path& draft
     std::printf("PASS: NemoChonk stochastic top-16 MTP Leviathan draw & T=0 invariance\n");
 }
 
+void test_decode_graph_in_halves_guard(const fs::path& model_path) {
+    // Regression test for NemoChonk decode graph corruption under halves window mode:
+    // 1) Pure gate check: in_halves=true MUST disable decode graph capture/replay even when n == 1.
+    CHECK(NemochonkTestAccess::can_use_decode_graph(true, true, false, false, 1, /*in_halves=*/false, 0u, false, 0,
+                                                    false, false, true, false),
+          "decode graph allowed for normal single-token GDP decode");
+    CHECK(!NemochonkTestAccess::can_use_decode_graph(true, true, false, false, 1, /*in_halves=*/true, 0u, false, 0,
+                                                     false, false, true, false),
+          "decode graph must be disabled when in_halves=true (shifted row pointers)");
+    CHECK(!NemochonkTestAccess::can_use_decode_graph(true, true, false, false, 2, false, 0u, false, 0, false, false,
+                                                     true, false),
+          "decode graph must be disabled when n != 1");
+
+    // 2) Live GPU parity: enable STRATA_NEMO_DEC_GRAPHS=1 on e_win with partial expert caching (so halves window can
+    //    fire on 2-token and 3-token verify windows where half 1 has m == 1 shifted row) and verify exact parity vs
+    //    plain non-graph single-token decode on e_ref.
+    ScopedEnv partial("STRATA_GPU_EXPERTS", "20");
+    Options o = base_opts(model_path);
+    o.graphs = true;
+    o.window = 4;
+    auto e_ref = Engine::open(o);
+    std::unique_ptr<Engine> e_win;
+    {
+        ScopedEnv dec_g("STRATA_NEMO_DEC_GRAPHS", "1");
+        e_win = Engine::open(o);
+    }
+
+    const std::vector<int32_t> prompt = {1, 5, 9, 13, 17, 21, 25, 29};
+    e_ref->eval(prompt.data(), (int) prompt.size(), true);
+    e_win->eval(prompt.data(), (int) prompt.size(), true);
+
+    // Run 1 single-token decode first so dec_g_ is captured with unshifted row-0 pointers.
+    const int32_t first_tok = most_likely(e_ref->logits(), kVocab);
+    e_ref->eval(&first_tok, 1, true);
+    e_win->eval(&first_tok, 1, true);
+    CHECK(NemochonkTestAccess::dec_graphs_captured(*e_win) > 0,
+          "STRATA_NEMO_DEC_GRAPHS=1 actually captured GDP decode graphs");
+    CHECK(max_abs_diff(e_ref->logits(), e_win->logits(), kVocab) < 1e-4f,
+          "decode graph single-token decode matches baseline");
+
+    // Now run a 2-token and 3-token window (half 1 has 1 shifted token) followed by single-token decode,
+    // verifying every token's logits_of(i) against 1-by-1 single-token eval().
+    const int32_t w2[2] = {3, 7};
+    std::vector<std::vector<float>> ref_w2(2);
+    for (int i = 0; i < 2; ++i) {
+        e_ref->eval(&w2[i], 1, true);
+        ref_w2[(size_t) i].assign(e_ref->logits(), e_ref->logits() + kVocab);
+    }
+    e_win->window(w2, 2, 0u);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(max_abs_diff(ref_w2[(size_t) i].data(), e_win->logits_of(i), kVocab) < 1e-3f,
+              "2-token window with STRATA_NEMO_DEC_GRAPHS=1 matches single-token decode");
+    }
+    e_win->keep(2);
+
+    const int32_t w3[3] = {11, 15, 19};
+    std::vector<std::vector<float>> ref_w3(3);
+    for (int i = 0; i < 3; ++i) {
+        e_ref->eval(&w3[i], 1, true);
+        ref_w3[(size_t) i].assign(e_ref->logits(), e_ref->logits() + kVocab);
+    }
+    e_win->window(w3, 3, 0u);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(max_abs_diff(ref_w3[(size_t) i].data(), e_win->logits_of(i), kVocab) < 1e-3f,
+              "3-token window (m=1 second half) with STRATA_NEMO_DEC_GRAPHS=1 matches single-token decode");
+    }
+    e_win->keep(3);
+
+    // Follow-up single-token decode must remain clean (no corrupted graph capture).
+    const int32_t tail_tok = most_likely(e_ref->logits(), kVocab);
+    e_ref->eval(&tail_tok, 1, true);
+    e_win->eval(&tail_tok, 1, true);
+    CHECK(max_abs_diff(e_ref->logits(), e_win->logits(), kVocab) < 1e-3f,
+          "follow-up single-token decode after halves window stays clean under STRATA_NEMO_DEC_GRAPHS=1");
+    std::printf("PASS: NemoChonk decode graph in_halves_ guard & shifted-pointer parity\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1122,6 +1213,7 @@ int main() {
     test_dsa_dense_skip_and_crossing(model_path, draft_path);
     test_mtp_window_rollback_and_draft_step(model_path, draft_path);
     test_mtp_stochastic_top16(model_path, draft_path);
+    test_decode_graph_in_halves_guard(model_path);
     test_kv_q8_and_snapshot_roundtrip(model_path, draft_path);
     test_restore_after_kv_trim(model_path);
     test_basinkv_batch_gt_1(model_path);
