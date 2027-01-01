@@ -358,6 +358,7 @@ if(STRATA_METAL_POLY)
     STRATA_POLY_DRAFT_HEAD_SCREEN_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/src/poly/draft_head_screen.metal"
     STRATA_POLY_DF2_ATTN_COW_PACK2_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/src/poly/df2_attn_cow_pack2.metal"
     STRATA_POLY_DMTP_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/src/poly/dmtp.metal"
+    STRATA_POLY_DMTP_A10_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/src/poly/dmtp_a10.metal"
     STRATA_POLY_BASINKV_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/src/poly/basinkv.metal"
     STRATA_POLY_NEMOCHONK_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/src/poly/nemochonk.metal")
   target_link_libraries(strata_poly_metal_kernels PUBLIC strata_quant)
