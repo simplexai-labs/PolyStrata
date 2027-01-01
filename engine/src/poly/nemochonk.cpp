@@ -1481,7 +1481,7 @@ void Nemochonk::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     const size_t kv_bytes = (size_t) n * kv_row;
     const size_t codes_bytes = (size_t) n * kv_dim, scales_bytes = (size_t) n * (kv_dim / 32) * sizeof(uint16_t);
     const auto save = [&](const void* src, size_t bytes) {
-        ck(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost), "save rows");
+        stream_copy_1d(dst, src, bytes, cudaMemcpyDeviceToHost, st_, "save rows");
         dst += bytes;
     };
     for (const Block& B : blocks_) {
@@ -1498,6 +1498,7 @@ void Nemochonk::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
         }
         save((const uint8_t*) B.idx_keys + (size_t) first * idx_row, idx_bytes);
     }
+    ck(cudaStreamSynchronize(cs(st_)), "save rows");
 #endif
 }
 
@@ -1552,7 +1553,7 @@ void Nemochonk::load_card_rows(const uint8_t* src, int64_t from, int64_t count, 
     const size_t scales_skip = (size_t) (first - from) * (kv_dim / 32) * sizeof(uint16_t);
     const size_t scales_bytes = (size_t) n * (kv_dim / 32) * sizeof(uint16_t);
     const auto load = [&](void* dst, const uint8_t* at, size_t bytes) {
-        ck(cudaMemcpy(dst, at, bytes, cudaMemcpyHostToDevice), "load rows");
+        stream_copy_1d(dst, at, bytes, cudaMemcpyHostToDevice, st_, "load rows");
     };
     for (Block& B : blocks_) {
         if (kv_q8_) {
@@ -1577,6 +1578,7 @@ void Nemochonk::load_card_rows(const uint8_t* src, int64_t from, int64_t count, 
         load((uint8_t*) B.idx_keys + (size_t) first * idx_row, src + idx_skip, idx_bytes);
         src += idx_all;
     }
+    ck(cudaStreamSynchronize(cs(st_)), "load rows");
 #endif
 }
 

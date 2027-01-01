@@ -4218,12 +4218,12 @@ void Inkling2::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     for (const Slot& s : slots_) {
         if (blocks_[(size_t) s.il].swa || !s.keys) continue;
         for (const uint16_t* cache : {s.keys, s.vals}) {
-            ck(cudaMemcpy(dst, (const uint8_t*) cache + (size_t) first * row, (size_t) n * row,
-                          cudaMemcpyDeviceToHost),
-               "save rows");
+            stream_copy_1d(dst, (const uint8_t*) cache + (size_t) first * row, (size_t) n * row,
+                           cudaMemcpyDeviceToHost, st_, "save rows");
             dst += (size_t) n * row;
         }
     }
+    ck(cudaStreamSynchronize(cs(st_)), "save rows");
 }
 
 void Inkling2::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
@@ -4259,12 +4259,12 @@ void Inkling2::load_card_rows(const uint8_t* src, int64_t from, int64_t count, i
     for (const Slot& s : slots_) {
         if (blocks_[(size_t) s.il].swa || !s.keys) continue;
         for (uint16_t* cache : {s.keys, s.vals}) {
-            ck(cudaMemcpy((uint8_t*) cache + (size_t) first * row, src + (size_t) (first - from) * row,
-                          (size_t) n * row, cudaMemcpyHostToDevice),
-               "load rows");
+            stream_copy_1d((uint8_t*) cache + (size_t) first * row, src + (size_t) (first - from) * row,
+                           (size_t) n * row, cudaMemcpyHostToDevice, st_, "load rows");
             src += (size_t) count * row;
         }
     }
+    ck(cudaStreamSynchronize(cs(st_)), "load rows");
 }
 
 }  // namespace strata::poly

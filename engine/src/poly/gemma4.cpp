@@ -483,7 +483,6 @@ size_t Gemma4::card_row_bytes() const {
 void Gemma4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
-    ck(cudaStreamSynchronize(cs(st_)), "save rows");
     for (const Block& B : blocks_) {
         if (B.swa) continue;
         const size_t code_row = (size_t) B.n_kv * B.dim;
@@ -492,8 +491,8 @@ void Gemma4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
         const size_t bytes = (size_t) n * row, dbytes = int8() ? (size_t) n * delta_row : 0;
         if (bytes == 0) continue;
         const auto copy_out = [&](const void* cache, size_t one_row) {
-            ck(cudaMemcpy(dst, (const uint8_t*) cache + (size_t) first * one_row, (size_t) n * one_row,
-                          cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) cache + (size_t) first * one_row, (size_t) n * one_row,
+                           cudaMemcpyDeviceToHost, st_, "save rows");
             dst += (size_t) n * one_row;
         };
         if (!int8()) {
@@ -511,13 +510,13 @@ void Gemma4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
         copy_out(B.k_delta, delta_row);
         copy_out(B.v_delta, delta_row);
     }
+    ck(cudaStreamSynchronize(cs(st_)), "save rows");
 }
 
 void Gemma4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
-    ck(cudaStreamSynchronize(cs(st_)), "load rows");
     for (const Block& B : blocks_) {
         if (B.swa) continue;
         const size_t code_row = (size_t) B.n_kv * B.dim;
@@ -526,8 +525,8 @@ void Gemma4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int
         const size_t bytes = (size_t) n * row, dbytes = int8() ? (size_t) n * delta_row : 0;
         if (bytes == 0) continue;
         const auto copy_in = [&](void* cache, size_t one_row) {
-            ck(cudaMemcpy((uint8_t*) cache + (size_t) first * one_row, src + (size_t) (first - from) * one_row,
-                          (size_t) n * one_row, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) cache + (size_t) first * one_row, src + (size_t) (first - from) * one_row,
+                           (size_t) n * one_row, cudaMemcpyHostToDevice, st_, "load rows");
             src += (size_t) count * one_row;
         };
         if (!int8()) {
@@ -545,6 +544,7 @@ void Gemma4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int
         copy_in(B.k_delta, delta_row);
         copy_in(B.v_delta, delta_row);
     }
+    ck(cudaStreamSynchronize(cs(st_)), "load rows");
 }
 
 // The last keep_ positions before `pos` as runs of a ring's rows: f(the run's place among the keep_, its first

@@ -601,7 +601,6 @@ size_t DeepSeek4::card_row_bytes() const {
 void DeepSeek4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
-    ck(cudaStreamSynchronize(cs(st_)), "save rows");
     for (const Block& B : blocks_) {
         if (!B.raw || !B.ratio || n == 0) continue;
         const int64_t r = B.ratio, b0 = (first + r) / r - 1, b1 = (first + n) / r;   // the blocks these rows end
@@ -613,17 +612,17 @@ void DeepSeek4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
             if (b1 > b0)
                 copy_rows_2d(dst + (size_t) (b0 * r + r - 1 - first) * key, (size_t) r * key,
                              (const uint8_t*) cache + (size_t) b0 * key, key, key, (size_t) (b1 - b0),
-                             cudaMemcpyDeviceToHost, "save rows");
+                             cudaMemcpyDeviceToHost, "save rows", st_, false);
             dst += (size_t) n * key;
         }
     }
+    ck(cudaStreamSynchronize(cs(st_)), "save rows");
 }
 
 void DeepSeek4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
-    ck(cudaStreamSynchronize(cs(st_)), "load rows");
     for (const Block& B : blocks_) {
         if (!B.raw || !B.ratio) continue;
         const int64_t r = B.ratio, b0 = (first + r) / r - 1, b1 = (first + n) / r;
@@ -632,10 +631,12 @@ void DeepSeek4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, 
             const size_t key = (size_t) width * sizeof(uint16_t);
             if (b1 > b0)
                 copy_rows_2d((uint8_t*) cache + (size_t) b0 * key, key, src + (size_t) (b0 * r + r - 1 - from) * key,
-                             (size_t) r * key, key, (size_t) (b1 - b0), cudaMemcpyHostToDevice, "load rows");
+                             (size_t) r * key, key, (size_t) (b1 - b0), cudaMemcpyHostToDevice, "load rows", st_,
+                             false);
             src += (size_t) count * key;
         }
     }
+    ck(cudaStreamSynchronize(cs(st_)), "load rows");
 }
 
 }  // namespace strata::poly

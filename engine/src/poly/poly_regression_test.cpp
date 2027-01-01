@@ -12472,6 +12472,71 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    // 31. Stream-ordered 1D / 2D KV copy helpers against a cudaStreamNonBlocking stream.
+    if (!only_26) {
+        cudaStream_t nb = nullptr;
+        expect(cudaStreamCreateWithFlags(&nb, cudaStreamNonBlocking) == cudaSuccess && nb != nullptr,
+               "stream_copy: create cudaStreamNonBlocking");
+        if (nb) {
+            constexpr size_t kRows = 16, kWidth = 96, kHostPitch = 160, kDevPitch = 192;
+            std::vector<uint8_t> h_in(kRows * kHostPitch, 0xA5);
+            for (size_t r = 0; r < kRows; ++r) {
+                for (size_t c = 0; c < kWidth; ++c) {
+                    h_in[r * kHostPitch + c] = static_cast<uint8_t>((r * 37 + c * 13 + 7) & 0xFF);
+                }
+            }
+            void* d_buf = nullptr;
+            expect(cudaMalloc(&d_buf, kRows * kDevPitch) == cudaSuccess && d_buf != nullptr,
+                   "stream_copy: alloc device buffer");
+            if (d_buf) {
+                // Zero via async memset on nb, then stream-order H2D -> D2H via copy_rows_2d and staged_1d.
+                expect(cudaMemsetAsync(d_buf, 0, kRows * kDevPitch, nb) == cudaSuccess,
+                       "stream_copy: async memset on non-blocking stream");
+                copy_rows_2d(d_buf, kDevPitch, h_in.data(), kHostPitch, kWidth, kRows,
+                             cudaMemcpyHostToDevice, "stream_copy h2d 2d", nb, false);
+                std::vector<uint8_t> h_out_2d(kRows * kHostPitch, 0x5A);
+                copy_rows_2d(h_out_2d.data(), kHostPitch, d_buf, kDevPitch, kWidth, kRows,
+                             cudaMemcpyDeviceToHost, "stream_copy d2h 2d", nb, true);
+                bool eq_2d = true;
+                for (size_t r = 0; r < kRows && eq_2d; ++r) {
+                    for (size_t c = 0; c < kWidth; ++c) {
+                        if (h_out_2d[r * kHostPitch + c] != h_in[r * kHostPitch + c]) { eq_2d = false; break; }
+                    }
+                    for (size_t c = kWidth; c < kHostPitch && eq_2d; ++c) {
+                        if (h_out_2d[r * kHostPitch + c] != 0x5A) { eq_2d = false; break; }
+                    }
+                }
+                expect(eq_2d, "stream_copy: copy_rows_2d(nb) round-trip preserves payload and padding");
+
+                // Staged 1D D2H with small chunking on non-blocking stream.
+                std::vector<uint8_t> h_out_staged(kRows * kHostPitch, 0x3C);
+                copy_rows_2d_staged_1d(h_out_staged.data(), kHostPitch, d_buf, kDevPitch, kWidth, kRows,
+                                       cudaMemcpyDeviceToHost, "stream_copy staged d2h", 512, nb, true);
+                bool eq_staged = true;
+                for (size_t r = 0; r < kRows && eq_staged; ++r) {
+                    for (size_t c = 0; c < kWidth; ++c) {
+                        if (h_out_staged[r * kHostPitch + c] != h_in[r * kHostPitch + c]) { eq_staged = false; break; }
+                    }
+                }
+                expect(eq_staged, "stream_copy: copy_rows_2d_staged_1d(nb) matches multi-chunk payload");
+
+                // Contiguous 1D overwrite + readback on nb without extra host sync in between.
+                constexpr size_t kOneD = kRows * kDevPitch;
+                std::vector<uint8_t> v1(kOneD), v2(kOneD), v_out(kOneD, 0);
+                for (size_t i = 0; i < v1.size(); ++i) {
+                    v1[i] = static_cast<uint8_t>(i & 0xFF);
+                    v2[i] = static_cast<uint8_t>((~i) & 0xFF);
+                }
+                stream_copy_1d(d_buf, v1.data(), v1.size(), cudaMemcpyHostToDevice, nb, "stream_copy 1d v1", false);
+                stream_copy_1d(d_buf, v2.data(), v2.size(), cudaMemcpyHostToDevice, nb, "stream_copy 1d v2", false);
+                stream_copy_1d(v_out.data(), d_buf, v_out.size(), cudaMemcpyDeviceToHost, nb, "stream_copy 1d out", true);
+                expect(v_out == v2, "stream_copy: back-to-back stream_copy_1d preserves FIFO stream order");
+                cudaFree(d_buf);
+            }
+            cudaStreamDestroy(nb);
+        }
+    }
+
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }

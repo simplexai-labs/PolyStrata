@@ -1984,13 +1984,14 @@ void Qwen4::sync_hot_ring(int64_t pos) {
             for (int64_t r = hot_lo; r < pos; ) {
                 const int p0 = (int) (r % ring);
                 const int m = (int) std::min<int64_t>(pos - r, ring - p0);
-                ck(cudaMemcpy(B.k_nvfp4 + (size_t) p0 * row, B.h_k_nvfp4 + (size_t) r * row,
-                              (size_t) m * row, cudaMemcpyHostToDevice), "sync_hot_ring k_nvfp4");
-                ck(cudaMemcpy(B.v_nvfp4 + (size_t) p0 * row, B.h_v_nvfp4 + (size_t) r * row,
-                              (size_t) m * row, cudaMemcpyHostToDevice), "sync_hot_ring v_nvfp4");
+                stream_copy_1d(B.k_nvfp4 + (size_t) p0 * row, B.h_k_nvfp4 + (size_t) r * row,
+                               (size_t) m * row, cudaMemcpyHostToDevice, st_, "sync_hot_ring k_nvfp4");
+                stream_copy_1d(B.v_nvfp4 + (size_t) p0 * row, B.h_v_nvfp4 + (size_t) r * row,
+                               (size_t) m * row, cudaMemcpyHostToDevice, st_, "sync_hot_ring v_nvfp4");
                 r += m;
             }
         }
+        ck(cudaStreamSynchronize(cs(st_)), "sync_hot_ring nvfp4");
     } else if (opt_.kv_format == KvFmt::kQ4_0) {
         const size_t q4_row = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(block_q4_0);
         const int nb = kv_stride / 32;
@@ -2048,17 +2049,18 @@ void Qwen4::sync_hot_ring(int64_t pos) {
             for (int64_t r = hot_lo; r < pos; ) {
                 const int p0 = (int) (r % ring);
                 const int m = (int) std::min<int64_t>(pos - r, ring - p0);
-                ck(cudaMemcpy((uint8_t*) B.k_codes + (size_t) p0 * crow, (const uint8_t*) B.h_k_codes + (size_t) r * crow,
-                              (size_t) m * crow, cudaMemcpyHostToDevice), "sync_hot_ring");
-                ck(cudaMemcpy((uint8_t*) B.k_scales + (size_t) p0 * srow, (const uint8_t*) B.h_k_scales + (size_t) r * srow,
-                              (size_t) m * srow, cudaMemcpyHostToDevice), "sync_hot_ring");
-                ck(cudaMemcpy((uint8_t*) B.v_codes + (size_t) p0 * crow, (const uint8_t*) B.h_v_codes + (size_t) r * crow,
-                              (size_t) m * crow, cudaMemcpyHostToDevice), "sync_hot_ring");
-                ck(cudaMemcpy((uint8_t*) B.v_scales + (size_t) p0 * srow, (const uint8_t*) B.h_v_scales + (size_t) r * srow,
-                              (size_t) m * srow, cudaMemcpyHostToDevice), "sync_hot_ring");
+                stream_copy_1d((uint8_t*) B.k_codes + (size_t) p0 * crow, (const uint8_t*) B.h_k_codes + (size_t) r * crow,
+                               (size_t) m * crow, cudaMemcpyHostToDevice, st_, "sync_hot_ring");
+                stream_copy_1d((uint8_t*) B.k_scales + (size_t) p0 * srow, (const uint8_t*) B.h_k_scales + (size_t) r * srow,
+                               (size_t) m * srow, cudaMemcpyHostToDevice, st_, "sync_hot_ring");
+                stream_copy_1d((uint8_t*) B.v_codes + (size_t) p0 * crow, (const uint8_t*) B.h_v_codes + (size_t) r * crow,
+                               (size_t) m * crow, cudaMemcpyHostToDevice, st_, "sync_hot_ring");
+                stream_copy_1d((uint8_t*) B.v_scales + (size_t) p0 * srow, (const uint8_t*) B.h_v_scales + (size_t) r * srow,
+                               (size_t) m * srow, cudaMemcpyHostToDevice, st_, "sync_hot_ring");
                 r += m;
             }
         }
+        ck(cudaStreamSynchronize(cs(st_)), "sync_hot_ring");
     } else {
         const size_t row = (size_t) kv_stride * sizeof(uint16_t);
         for (const CacheSlot& B : slots_) {
@@ -2066,13 +2068,14 @@ void Qwen4::sync_hot_ring(int64_t pos) {
             for (int64_t r = hot_lo; r < pos; ) {
                 const int p0 = (int) (r % ring);
                 const int m = (int) std::min<int64_t>(pos - r, ring - p0);
-                ck(cudaMemcpy((uint8_t*) B.keys + (size_t) p0 * row, (const uint8_t*) B.h_keys + (size_t) r * row,
-                              (size_t) m * row, cudaMemcpyHostToDevice), "sync_hot_ring");
-                ck(cudaMemcpy((uint8_t*) B.vals + (size_t) p0 * row, (const uint8_t*) B.h_vals + (size_t) r * row,
-                              (size_t) m * row, cudaMemcpyHostToDevice), "sync_hot_ring");
+                stream_copy_1d((uint8_t*) B.keys + (size_t) p0 * row, (const uint8_t*) B.h_keys + (size_t) r * row,
+                               (size_t) m * row, cudaMemcpyHostToDevice, st_, "sync_hot_ring");
+                stream_copy_1d((uint8_t*) B.vals + (size_t) p0 * row, (const uint8_t*) B.h_vals + (size_t) r * row,
+                               (size_t) m * row, cudaMemcpyHostToDevice, st_, "sync_hot_ring");
                 r += m;
             }
         }
+        ck(cudaStreamSynchronize(cs(st_)), "sync_hot_ring");
     }
 }
 
@@ -2627,17 +2630,15 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
             const int64_t end = first + n;
             if (first < pfx_len) {
                 const int64_t m1 = std::min<int64_t>(end, pfx_len) - first;
-                ck(cudaMemcpy(dst, (const uint8_t*) pfx_p + (size_t) first * row, (size_t) m1 * row,
-                              cudaMemcpyDeviceToHost),
-                   tag);
+                stream_copy_1d(dst, (const uint8_t*) pfx_p + (size_t) first * row, (size_t) m1 * row,
+                               cudaMemcpyDeviceToHost, st_, tag);
                 dst += (size_t) m1 * row;
             }
             if (end > pfx_len) {
                 const int64_t s0 = std::max<int64_t>(first, pfx_len) - pfx_len;
                 const int64_t m2 = end - std::max<int64_t>(first, pfx_len);
-                ck(cudaMemcpy(dst, (const uint8_t*) sfx_p + (size_t) s0 * row, (size_t) m2 * row,
-                              cudaMemcpyDeviceToHost),
-                   tag);
+                stream_copy_1d(dst, (const uint8_t*) sfx_p + (size_t) s0 * row, (size_t) m2 * row,
+                               cudaMemcpyDeviceToHost, st_, tag);
                 dst += (size_t) m2 * row;
             }
         };
@@ -2679,8 +2680,8 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                 std::memcpy(dst, B.h_k_nvfp4 + at, bytes); dst += bytes;
                 std::memcpy(dst, B.h_v_nvfp4 + at, bytes); dst += bytes;
             } else {
-                ck(cudaMemcpy(dst, B.k_nvfp4 + at, bytes, cudaMemcpyDeviceToHost), "save rows k_nvfp4"); dst += bytes;
-                ck(cudaMemcpy(dst, B.v_nvfp4 + at, bytes, cudaMemcpyDeviceToHost), "save rows v_nvfp4"); dst += bytes;
+                stream_copy_1d(dst, B.k_nvfp4 + at, bytes, cudaMemcpyDeviceToHost, st_, "save rows k_nvfp4"); dst += bytes;
+                stream_copy_1d(dst, B.v_nvfp4 + at, bytes, cudaMemcpyDeviceToHost, st_, "save rows v_nvfp4"); dst += bytes;
             }
         }
     } else if (opt_.kv_format == KvFmt::kQ4_0) {
@@ -2701,8 +2702,8 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                 std::memcpy(dst, (const uint8_t*) B.h_k_q4 + at, bytes); dst += bytes;
                 std::memcpy(dst, (const uint8_t*) B.h_v_q4 + at, bytes); dst += bytes;
             } else {
-                ck(cudaMemcpy(dst, (const uint8_t*) B.k_q4 + at, bytes, cudaMemcpyDeviceToHost), "save rows k_q4"); dst += bytes;
-                ck(cudaMemcpy(dst, (const uint8_t*) B.v_q4 + at, bytes, cudaMemcpyDeviceToHost), "save rows v_q4"); dst += bytes;
+                stream_copy_1d(dst, (const uint8_t*) B.k_q4 + at, bytes, cudaMemcpyDeviceToHost, st_, "save rows k_q4"); dst += bytes;
+                stream_copy_1d(dst, (const uint8_t*) B.v_q4 + at, bytes, cudaMemcpyDeviceToHost, st_, "save rows v_q4"); dst += bytes;
             }
         }
     } else if (k8v4_kv()) {
@@ -2731,9 +2732,9 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                 std::memcpy(dst, (const uint8_t*) B.h_k_scales + at_s, bs); dst += bs;
                 std::memcpy(dst, (const uint8_t*) B.h_v_q4 + at_q4, bq4); dst += bq4;
             } else {
-                ck(cudaMemcpy(dst, (const uint8_t*) B.k_codes + at_c, bc, cudaMemcpyDeviceToHost), "save rows k_codes");
+                stream_copy_1d(dst, (const uint8_t*) B.k_codes + at_c, bc, cudaMemcpyDeviceToHost, st_, "save rows k_codes");
                 dst += bc;
-                ck(cudaMemcpy(dst, (const uint8_t*) B.k_scales + at_s, bs, cudaMemcpyDeviceToHost), "save rows k_scales");
+                stream_copy_1d(dst, (const uint8_t*) B.k_scales + at_s, bs, cudaMemcpyDeviceToHost, st_, "save rows k_scales");
                 dst += bs;
                 constexpr int64_t kChunk = 4096;
                 const size_t chunk_cap = (size_t) std::min<int64_t>(n, kChunk);
@@ -2741,10 +2742,10 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                 if (vs_buf.size() < chunk_cap * nb) vs_buf.resize(chunk_cap * nb);
                 for (int64_t off = 0; off < n; off += kChunk) {
                     const int64_t m = std::min<int64_t>(kChunk, n - off);
-                    ck(cudaMemcpy(vc_buf.data(), (const uint8_t*) B.v_codes + (size_t) (first + off) * crow,
-                                  (size_t) m * crow, cudaMemcpyDeviceToHost), "save rows k8v4 v_codes");
-                    ck(cudaMemcpy(vs_buf.data(), (const uint8_t*) B.v_scales + (size_t) (first + off) * srow,
-                                  (size_t) m * srow, cudaMemcpyDeviceToHost), "save rows k8v4 v_scales");
+                    stream_copy_1d(vc_buf.data(), (const uint8_t*) B.v_codes + (size_t) (first + off) * crow,
+                                   (size_t) m * crow, cudaMemcpyDeviceToHost, st_, "save rows k8v4 v_codes");
+                    stream_copy_1d(vs_buf.data(), (const uint8_t*) B.v_scales + (size_t) (first + off) * srow,
+                                   (size_t) m * srow, cudaMemcpyDeviceToHost, st_, "save rows k8v4 v_scales", true);
                     for (int64_t r = 0; r < m; ++r) {
                         for (size_t b = 0; b < nb; ++b) {
                             uint8_t* out = dst + ((size_t) r * nb + b) * sizeof(block_q4_0);
@@ -2774,7 +2775,7 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
         const size_t at_c = (size_t) dst_row0 * pc, at_s = (size_t) dst_row0 * ps;
         const auto save = [&](const void* cache, bool host, size_t at, size_t pitch, size_t width) {
             if (host) std::memcpy(dst, (const uint8_t*) cache + at, (size_t) n * width);
-            else copy_rows_2d(dst, width, (const uint8_t*) cache + at, pitch, width, (size_t) n, cudaMemcpyDeviceToHost, "save rows");
+            else copy_rows_2d(dst, width, (const uint8_t*) cache + at, pitch, width, (size_t) n, cudaMemcpyDeviceToHost, "save rows", st_, false);
             dst += (size_t) n * width;
         };
 #if defined(STRATA_POLY_HAS_KV_COW)
@@ -2784,14 +2785,14 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
             if (first < pfx_len) {
                 const int64_t m1 = std::min<int64_t>(end, pfx_len) - first;
                 copy_rows_2d(dst, width, (const uint8_t*) pfx_p + (size_t) first * pitch, pitch, width,
-                             (size_t) m1, cudaMemcpyDeviceToHost, "save rows");
+                             (size_t) m1, cudaMemcpyDeviceToHost, "save rows", st_, false);
                 dst += (size_t) m1 * width;
             }
             if (end > pfx_len) {
                 const int64_t s0 = std::max<int64_t>(first, pfx_len) - pfx_len;
                 const int64_t m2 = end - std::max<int64_t>(first, pfx_len);
                 copy_rows_2d(dst, width, (const uint8_t*) sfx_p + (size_t) s0 * pitch, pitch, width,
-                             (size_t) m2, cudaMemcpyDeviceToHost, "save rows");
+                             (size_t) m2, cudaMemcpyDeviceToHost, "save rows", st_, false);
                 dst += (size_t) m2 * width;
             }
         };
@@ -2899,8 +2900,8 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                 std::memcpy(dst, (const uint8_t*) B.h_keys + at, bytes); dst += bytes;
                 std::memcpy(dst, (const uint8_t*) B.h_vals + at, bytes); dst += bytes;
             } else {
-                ck(cudaMemcpy(dst, (const uint8_t*) B.keys + at, bytes, cudaMemcpyDeviceToHost), "save rows"); dst += bytes;
-                ck(cudaMemcpy(dst, (const uint8_t*) B.vals + at, bytes, cudaMemcpyDeviceToHost), "save rows"); dst += bytes;
+                stream_copy_1d(dst, (const uint8_t*) B.keys + at, bytes, cudaMemcpyDeviceToHost, st_, "save rows"); dst += bytes;
+                stream_copy_1d(dst, (const uint8_t*) B.vals + at, bytes, cudaMemcpyDeviceToHost, st_, "save rows"); dst += bytes;
             }
         }
     }
@@ -2936,23 +2937,20 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                     const size_t p1 = sp.pool_off + sp.copy_bytes;
                     if (p0 < pfx_bytes) {
                         const size_t b1 = std::min(p1, pfx_bytes) - p0;
-                        ck(cudaMemcpy(dst + sp.dst_off, (const uint8_t*) ip_pfx + p0, b1,
-                                      cudaMemcpyDeviceToHost),
-                           "save idx_pool");
+                        stream_copy_1d(dst + sp.dst_off, (const uint8_t*) ip_pfx + p0, b1,
+                                       cudaMemcpyDeviceToHost, st_, "save idx_pool");
                     }
                     if (p1 > pfx_bytes) {
                         const size_t q0 = std::max(p0, pfx_bytes);
-                        ck(cudaMemcpy(dst + sp.dst_off + (q0 - p0),
-                                      (const uint8_t*) S.idx_pool + (q0 - pfx_bytes), p1 - q0,
-                                      cudaMemcpyDeviceToHost),
-                           "save idx_pool");
+                        stream_copy_1d(dst + sp.dst_off + (q0 - p0),
+                                       (const uint8_t*) S.idx_pool + (q0 - pfx_bytes), p1 - q0,
+                                       cudaMemcpyDeviceToHost, st_, "save idx_pool");
                     }
                 } else
 #endif
                 {
-                    ck(cudaMemcpy(dst + sp.dst_off, (const uint8_t*) S.idx_pool + sp.pool_off, sp.copy_bytes,
-                                  cudaMemcpyDeviceToHost),
-                       "save idx_pool");
+                    stream_copy_1d(dst + sp.dst_off, (const uint8_t*) S.idx_pool + sp.pool_off, sp.copy_bytes,
+                                   cudaMemcpyDeviceToHost, st_, "save idx_pool");
                 }
             }
             dst += (size_t) n * sp.slice_bytes;
@@ -2972,23 +2970,23 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                 if (pfx_blks > 0 && ip_pfx) {
                     if (b0 < pfx_blks) {
                         const int64_t m1 = std::min(b1, pfx_blks) - b0;
-                        ck(cudaMemcpy(idx_f16_stage.data(), (const uint8_t*) ip_pfx + (size_t) b0 * f16_key_b,
-                                      (size_t) m1 * f16_key_b, cudaMemcpyDeviceToHost),
-                           "save idx_pool f16 pfx");
+                        stream_copy_1d(idx_f16_stage.data(), (const uint8_t*) ip_pfx + (size_t) b0 * f16_key_b,
+                                       (size_t) m1 * f16_key_b, cudaMemcpyDeviceToHost, st_,
+                                       "save idx_pool f16 pfx");
                     }
                     if (b1 > pfx_blks) {
                         const int64_t sb0 = std::max(b0, pfx_blks);
-                        ck(cudaMemcpy(idx_f16_stage.data() + (size_t) (sb0 - b0) * (size_t) idx_dim_,
-                                      (const uint8_t*) S.idx_pool_f16 + (size_t) (sb0 - pfx_blks) * f16_key_b,
-                                      (size_t) (b1 - sb0) * f16_key_b, cudaMemcpyDeviceToHost),
-                           "save idx_pool f16 sfx");
+                        stream_copy_1d(idx_f16_stage.data() + (size_t) (sb0 - b0) * (size_t) idx_dim_,
+                                       (const uint8_t*) S.idx_pool_f16 + (size_t) (sb0 - pfx_blks) * f16_key_b,
+                                       (size_t) (b1 - sb0) * f16_key_b, cudaMemcpyDeviceToHost, st_,
+                                       "save idx_pool f16 sfx");
                     }
+                    ck(cudaStreamSynchronize(cs(st_)), "save idx_pool f16");
                 } else
 #endif
                 {
-                    ck(cudaMemcpy(idx_f16_stage.data(), (const uint8_t*) S.idx_pool_f16 + (size_t) b0 * f16_key_b,
-                                  nb * f16_key_b, cudaMemcpyDeviceToHost),
-                       "save idx_pool f16");
+                    stream_copy_1d(idx_f16_stage.data(), (const uint8_t*) S.idx_pool_f16 + (size_t) b0 * f16_key_b,
+                                   nb * f16_key_b, cudaMemcpyDeviceToHost, st_, "save idx_pool f16", true);
                 }
                 for (size_t j = 0; j < n_el; ++j) idx_stage[j] = strata::quant::fp16_to_fp32(idx_f16_stage[j]);
                 for (size_t bi = 0; bi < nb; ++bi) {
@@ -3000,9 +2998,8 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
             } else if (idx_q8) {
                 const size_t nb = (size_t) (b1 - b0);
                 idx_stage.resize(nb * (size_t) idx_dim_);
-                ck(cudaMemcpy(idx_stage.data(), (const uint8_t*) S.idx_pool + (size_t) b0 * f32_key_b,
-                              nb * f32_key_b, cudaMemcpyDeviceToHost),
-                   "save idx_pool");
+                stream_copy_1d(idx_stage.data(), (const uint8_t*) S.idx_pool + (size_t) b0 * f32_key_b,
+                               nb * f32_key_b, cudaMemcpyDeviceToHost, st_, "save idx_pool", true);
                 for (size_t bi = 0; bi < nb; ++bi) {
                     const size_t row_idx = (size_t) ((b0 + (int64_t) bi) * r + r - 1 - first);
                     pack_idx_q8(idx_stage.data() + bi * (size_t) idx_dim_, dst + row_idx * key_b,
@@ -3015,25 +3012,26 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                         const int64_t m1 = std::min(b1, pfx_blks) - b0;
                         copy_rows_2d(dst + (size_t) (b0 * r + r - 1 - first) * key_b, (size_t) r * key_b,
                                      (const uint8_t*) ip_pfx + (size_t) b0 * key_b, key_b, key_b, (size_t) m1,
-                                     cudaMemcpyDeviceToHost, "save idx_pool");
+                                     cudaMemcpyDeviceToHost, "save idx_pool", st_, false);
                     }
                     if (b1 > pfx_blks) {
                         const int64_t sb0 = std::max(b0, pfx_blks);
                         copy_rows_2d(dst + (size_t) (sb0 * r + r - 1 - first) * key_b, (size_t) r * key_b,
                                      (const uint8_t*) S.idx_pool + (size_t) (sb0 - pfx_blks) * key_b, key_b, key_b,
-                                     (size_t) (b1 - sb0), cudaMemcpyDeviceToHost, "save idx_pool");
+                                     (size_t) (b1 - sb0), cudaMemcpyDeviceToHost, "save idx_pool", st_, false);
                     }
                 } else
 #endif
                 {
                     copy_rows_2d(dst + (size_t) (b0 * r + r - 1 - first) * key_b, (size_t) r * key_b,
                                  (const uint8_t*) S.idx_pool + (size_t) b0 * key_b, key_b, key_b, (size_t) (b1 - b0),
-                                 cudaMemcpyDeviceToHost, "save idx_pool");
+                                 cudaMemcpyDeviceToHost, "save idx_pool", st_, false);
                 }
             }
         }
         dst += (size_t) n * key_b;
     }
+    ck(cudaStreamSynchronize(cs(st_)), "save rows");
 }
 
 #if defined(STRATA_GPU_METAL)
@@ -3472,9 +3470,8 @@ void Qwen4::save_disk_idx_block(int64_t block_index, uint8_t* dst) {
         if (const uint8_t* hv = static_cast<const uint8_t*>(gpu::host_view(S.idx_pool_f16))) {
             std::memcpy(dst, hv + (size_t) b0 * f16_key_b, bytes);
         } else {
-            ck(cudaMemcpy(dst, (const uint8_t*) S.idx_pool_f16 + (size_t) b0 * f16_key_b, bytes,
-                          cudaMemcpyDeviceToHost),
-               "save_disk_idx_block");
+            stream_copy_1d(dst, (const uint8_t*) S.idx_pool_f16 + (size_t) b0 * f16_key_b, bytes,
+                           cudaMemcpyDeviceToHost, st_, "save_disk_idx_block", true);
         }
         dst += bytes;
     }
@@ -3507,9 +3504,8 @@ void Qwen4::load_disk_idx_block(int64_t block_index, const uint8_t* src) {
             std::memcpy(hv + (size_t) b0 * f16_key_b, src, copy_bytes);
             used_host_view = true;
         } else {
-            ck(cudaMemcpy((uint8_t*) S.idx_pool_f16 + (size_t) b0 * f16_key_b, src, copy_bytes,
-                          cudaMemcpyHostToDevice),
-               "load_disk_idx_block");
+            stream_copy_1d((uint8_t*) S.idx_pool_f16 + (size_t) b0 * f16_key_b, src, copy_bytes,
+                           cudaMemcpyHostToDevice, st_, "load_disk_idx_block", true);
         }
         src += nb_full * f16_key_b;
     }
@@ -4056,8 +4052,8 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                 std::memcpy(B.h_k_nvfp4 + at, src + sk, bytes); src += all;
                 std::memcpy(B.h_v_nvfp4 + at, src + sk, bytes); src += all;
             } else {
-                ck(cudaMemcpy(B.k_nvfp4 + at, src + sk, bytes, cudaMemcpyHostToDevice), "load rows k_nvfp4"); src += all;
-                ck(cudaMemcpy(B.v_nvfp4 + at, src + sk, bytes, cudaMemcpyHostToDevice), "load rows v_nvfp4"); src += all;
+                stream_copy_1d(B.k_nvfp4 + at, src + sk, bytes, cudaMemcpyHostToDevice, st_, "load rows k_nvfp4"); src += all;
+                stream_copy_1d(B.v_nvfp4 + at, src + sk, bytes, cudaMemcpyHostToDevice, st_, "load rows v_nvfp4"); src += all;
             }
         }
     } else if (opt_.kv_format == KvFmt::kQ4_0) {
@@ -4121,9 +4117,9 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                 std::memcpy((uint8_t*) B.h_k_scales + at_s, src + sk_s, bs); src += all_s;
                 std::memcpy((uint8_t*) B.h_v_q4 + at_q4, src + sk_q4, bq4); src += all_q4;
             } else {
-                ck(cudaMemcpy((uint8_t*) B.k_codes + at_c, src + sk_c, bc, cudaMemcpyHostToDevice), "load rows k_codes");
+                stream_copy_1d((uint8_t*) B.k_codes + at_c, src + sk_c, bc, cudaMemcpyHostToDevice, st_, "load rows k_codes");
                 src += all_c;
-                ck(cudaMemcpy((uint8_t*) B.k_scales + at_s, src + sk_s, bs, cudaMemcpyHostToDevice), "load rows k_scales");
+                stream_copy_1d((uint8_t*) B.k_scales + at_s, src + sk_s, bs, cudaMemcpyHostToDevice, st_, "load rows k_scales");
                 src += all_s;
                 const uint8_t* v_src = src + sk_q4;
                 constexpr int64_t kChunk = 4096;
@@ -4146,10 +4142,10 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                             }
                         }
                     }
-                    ck(cudaMemcpy((uint8_t*) B.v_codes + (size_t) (first + off) * crow, vc_buf.data(),
-                                  (size_t) m * crow, cudaMemcpyHostToDevice), "load rows k8v4 v_codes");
-                    ck(cudaMemcpy((uint8_t*) B.v_scales + (size_t) (first + off) * srow, vs_buf.data(),
-                                  (size_t) m * srow, cudaMemcpyHostToDevice), "load rows k8v4 v_scales");
+                    stream_copy_1d((uint8_t*) B.v_codes + (size_t) (first + off) * crow, vc_buf.data(),
+                                   (size_t) m * crow, cudaMemcpyHostToDevice, st_, "load rows k8v4 v_codes");
+                    stream_copy_1d((uint8_t*) B.v_scales + (size_t) (first + off) * srow, vs_buf.data(),
+                                   (size_t) m * srow, cudaMemcpyHostToDevice, st_, "load rows k8v4 v_scales", true);
                 }
                 src += all_q4;
             }
@@ -4167,7 +4163,7 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
         const auto load = [&](void* cache, bool host, size_t at, size_t pitch, size_t width) {
             if (host) std::memcpy((uint8_t*) cache + at, src + (size_t) (first - from) * width, (size_t) n * width);
             else copy_rows_2d((uint8_t*) cache + at, pitch, src + (size_t) (first - from) * width, width, width,
-                              (size_t) n, cudaMemcpyHostToDevice, "load rows");
+                              (size_t) n, cudaMemcpyHostToDevice, "load rows", st_, false);
             src += (size_t) count * width;
         };
         for (CacheSlot& B : slots_) {
@@ -4245,8 +4241,8 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                 std::memcpy((uint8_t*) B.h_keys + at, src + sk, bytes); src += all;
                 std::memcpy((uint8_t*) B.h_vals + at, src + sk, bytes); src += all;
             } else {
-                ck(cudaMemcpy((uint8_t*) B.keys + at, src + sk, bytes, cudaMemcpyHostToDevice), "load rows"); src += all;
-                ck(cudaMemcpy((uint8_t*) B.vals + at, src + sk, bytes, cudaMemcpyHostToDevice), "load rows"); src += all;
+                stream_copy_1d((uint8_t*) B.keys + at, src + sk, bytes, cudaMemcpyHostToDevice, st_, "load rows"); src += all;
+                stream_copy_1d((uint8_t*) B.vals + at, src + sk, bytes, cudaMemcpyHostToDevice, st_, "load rows"); src += all;
             }
         }
     }
@@ -4273,14 +4269,12 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                 const size_t p1 = sp.pool_off + sp.copy_bytes;
                 if (p1 > pfx_bytes) {
                     const size_t q0 = std::max(p0, pfx_bytes);
-                    ck(cudaMemcpy((uint8_t*) S.idx_pool + (q0 - pfx_bytes), src + sp.dst_off + (q0 - p0),
-                                  p1 - q0, cudaMemcpyHostToDevice),
-                       "load idx_pool");
+                    stream_copy_1d((uint8_t*) S.idx_pool + (q0 - pfx_bytes), src + sp.dst_off + (q0 - p0),
+                                   p1 - q0, cudaMemcpyHostToDevice, st_, "load idx_pool");
                 }
 #else
-                ck(cudaMemcpy((uint8_t*) S.idx_pool + sp.pool_off, src + sp.dst_off, sp.copy_bytes,
-                              cudaMemcpyHostToDevice),
-                   "load idx_pool");
+                stream_copy_1d((uint8_t*) S.idx_pool + sp.pool_off, src + sp.dst_off, sp.copy_bytes,
+                               cudaMemcpyHostToDevice, st_, "load idx_pool");
 #endif
             }
             src += (size_t) count * sp.slice_bytes;
@@ -4309,9 +4303,9 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                         else std::memcpy(blk, src + row_idx * key_b, f32_key_b);
                     }
                     for (size_t j = 0; j < n_el; ++j) idx_f16_stage[j] = f32_to_idx_f16(idx_stage[j]);
-                    ck(cudaMemcpy((uint8_t*) S.idx_pool_f16 + (size_t) (sb0 - pfx_blks) * f16_key_b,
-                                  idx_f16_stage.data(), nb * f16_key_b, cudaMemcpyHostToDevice),
-                       "load idx_pool f16");
+                    stream_copy_1d((uint8_t*) S.idx_pool_f16 + (size_t) (sb0 - pfx_blks) * f16_key_b,
+                                   idx_f16_stage.data(), nb * f16_key_b, cudaMemcpyHostToDevice, st_,
+                                   "load idx_pool f16", true);
                 } else if (idx_q8) {
                     const size_t nb = (size_t) (b1 - sb0);
                     idx_stage.resize(nb * (size_t) idx_dim_);
@@ -4320,18 +4314,19 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                         unpack_idx_q8(src + row_idx * key_b, idx_stage.data() + bi * (size_t) idx_dim_,
                                       (size_t) idx_dim_);
                     }
-                    ck(cudaMemcpy((uint8_t*) S.idx_pool + (size_t) (sb0 - pfx_blks) * f32_key_b,
-                                  idx_stage.data(), nb * f32_key_b, cudaMemcpyHostToDevice),
-                       "load idx_pool");
+                    stream_copy_1d((uint8_t*) S.idx_pool + (size_t) (sb0 - pfx_blks) * f32_key_b,
+                                   idx_stage.data(), nb * f32_key_b, cudaMemcpyHostToDevice, st_,
+                                   "load idx_pool", true);
                 } else {
                     copy_rows_2d((uint8_t*) S.idx_pool + (size_t) (sb0 - pfx_blks) * key_b, key_b,
                                  src + (size_t) (sb0 * r + r - 1 - from) * key_b, (size_t) r * key_b,
-                                 key_b, (size_t) (b1 - sb0), cudaMemcpyHostToDevice, "load idx_pool");
+                                 key_b, (size_t) (b1 - sb0), cudaMemcpyHostToDevice, "load idx_pool", st_, false);
                 }
             }
         }
         src += (size_t) count * key_b;
     }
+    ck(cudaStreamSynchronize(cs(st_)), "load rows");
     if (ring > 0 && !basinkv_on()) {
         if (in_load_rows_batch_) {
             load_rows_batch_hi_ = std::max(load_rows_batch_hi_, first + n);
@@ -5319,8 +5314,8 @@ void Qwen4::restore_whole_from_host(int64_t pos) {
         const size_t q4_row = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(block_q4_0);
         for (const CacheSlot& B : slots_) {
             if (!B.k_q4 || !B.h_k_q4) continue;
-            ck(cudaMemcpy(B.k_q4, B.h_k_q4, (size_t) pos * q4_row, cudaMemcpyHostToDevice), "restore k_q4");
-            ck(cudaMemcpy(B.v_q4, B.h_v_q4, (size_t) pos * q4_row, cudaMemcpyHostToDevice), "restore v_q4");
+            stream_copy_1d(B.k_q4, B.h_k_q4, (size_t) pos * q4_row, cudaMemcpyHostToDevice, st_, "restore k_q4");
+            stream_copy_1d(B.v_q4, B.h_v_q4, (size_t) pos * q4_row, cudaMemcpyHostToDevice, st_, "restore v_q4");
             dequant_q4_to_q8(B.k_q4, B.k_codes, B.k_scales, kv_stride, (int) pos, st_);
             dequant_q4_to_q8(B.v_q4, B.v_codes, B.v_scales, kv_stride, (int) pos, st_);
         }
@@ -5358,9 +5353,10 @@ void Qwen4::restore_whole_from_host(int64_t pos) {
         hk_planes(B, L);
         if (!L.plane[0].dev || !L.plane[0].host) continue;
         for (int p = 0; p < L.n_planes; ++p)
-            ck(cudaMemcpy(L.plane[p].dev, L.plane[p].host, (size_t) pos * L.plane[p].row_bytes, cudaMemcpyHostToDevice),
-               "restore_whole_from_host");
+            stream_copy_1d(L.plane[p].dev, L.plane[p].host, (size_t) pos * L.plane[p].row_bytes,
+                           cudaMemcpyHostToDevice, st_, "restore_whole_from_host");
     }
+    ck(cudaStreamSynchronize(cs(st_)), "restore_whole_from_host");
 }
 
 uint64_t Qwen4::estimate_solo_kv_vram_bytes(int max_ctx) const {

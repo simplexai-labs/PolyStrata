@@ -298,7 +298,6 @@ size_t Laguna::card_row_bytes() const {
 void Laguna::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
-    ck(cudaStreamSynchronize(cs(st_)), "save rows");
     const bool q8 = opt_.kv_format == KvFmt::kQ8_0;
     const size_t code_row = (size_t) n_kv_ * head_dim_ * (q8 ? 1 : sizeof(uint16_t));
     const size_t scale_row = q8 ? (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t) : 0;
@@ -307,28 +306,28 @@ void Laguna::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     for (const Block& B : blocks_) {
         if (B.swa || n == 0 || !(q8 ? B.k_codes != nullptr : B.keys != nullptr)) continue;
         if (q8) {
-            ck(cudaMemcpy(dst, (const uint8_t*) B.k_codes + at_c, n_c, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) B.k_codes + at_c, n_c, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_c;
-            ck(cudaMemcpy(dst, (const uint8_t*) B.k_scales + at_s, n_s, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) B.k_scales + at_s, n_s, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_s;
-            ck(cudaMemcpy(dst, (const uint8_t*) B.v_codes + at_c, n_c, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) B.v_codes + at_c, n_c, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_c;
-            ck(cudaMemcpy(dst, (const uint8_t*) B.v_scales + at_s, n_s, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) B.v_scales + at_s, n_s, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_s;
             continue;
         }
         for (const uint16_t* cache : {B.keys, B.vals}) {
-            ck(cudaMemcpy(dst, (const uint8_t*) cache + at_c, n_c, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) cache + at_c, n_c, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_c;
         }
     }
+    ck(cudaStreamSynchronize(cs(st_)), "save rows");
 }
 
 void Laguna::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
-    ck(cudaStreamSynchronize(cs(st_)), "load rows");
     const bool q8 = opt_.kv_format == KvFmt::kQ8_0;
     const size_t code_row = (size_t) n_kv_ * head_dim_ * (q8 ? 1 : sizeof(uint16_t));
     const size_t scale_row = q8 ? (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t) : 0;
@@ -339,21 +338,22 @@ void Laguna::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int
     for (const Block& B : blocks_) {
         if (B.swa || n == 0 || !(q8 ? B.k_codes != nullptr : B.keys != nullptr)) continue;
         if (q8) {
-            ck(cudaMemcpy((uint8_t*) B.k_codes + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) B.k_codes + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_c;
-            ck(cudaMemcpy((uint8_t*) B.k_scales + at_s, src + sk_s, n_s, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) B.k_scales + at_s, src + sk_s, n_s, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_s;
-            ck(cudaMemcpy((uint8_t*) B.v_codes + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) B.v_codes + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_c;
-            ck(cudaMemcpy((uint8_t*) B.v_scales + at_s, src + sk_s, n_s, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) B.v_scales + at_s, src + sk_s, n_s, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_s;
             continue;
         }
         for (uint16_t* cache : {B.keys, B.vals}) {
-            ck(cudaMemcpy((uint8_t*) cache + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) cache + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_c;
         }
     }
+    ck(cudaStreamSynchronize(cs(st_)), "load rows");
 }
 
 // The last keep_ positions before `pos` as runs of a ring's rows: f(the run's place among the keep_, its first

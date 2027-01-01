@@ -241,7 +241,6 @@ size_t Kolibri1::card_row_bytes() const {
 void Kolibri1::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
-    ck(cudaStreamSynchronize(cs(st_)), "save rows");
     if (q8()) {
         // q8_0: a layer writes its keys' codes and scales, then the values', so that a load can walk the same runs
         // back.  card_row_bytes() sums to n_full_ * 2 * (codes + scales) a row.
@@ -251,33 +250,34 @@ void Kolibri1::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
         const size_t n_c = (size_t) n * crow, n_s = (size_t) n * srow;
         for (const Block& B : blocks_) {
             if (B.swa || !B.k_codes || n == 0) continue;   // a window layer's rows are its state, another's card's
-            ck(cudaMemcpy(dst, (const uint8_t*) B.k_codes + at_c, n_c, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) B.k_codes + at_c, n_c, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_c;
-            ck(cudaMemcpy(dst, (const uint8_t*) B.k_scales + at_s, n_s, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) B.k_scales + at_s, n_s, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_s;
-            ck(cudaMemcpy(dst, (const uint8_t*) B.v_codes + at_c, n_c, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) B.v_codes + at_c, n_c, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_c;
-            ck(cudaMemcpy(dst, (const uint8_t*) B.v_scales + at_s, n_s, cudaMemcpyDeviceToHost), "save rows");
+            stream_copy_1d(dst, (const uint8_t*) B.v_scales + at_s, n_s, cudaMemcpyDeviceToHost, st_, "save rows");
             dst += n_s;
         }
+        ck(cudaStreamSynchronize(cs(st_)), "save rows");
         return;
     }
     const size_t row = (size_t) n_kv_ * head_dim_ * sizeof(uint16_t), bytes = (size_t) n * row;
     for (const Block& B : blocks_) {
         if (B.swa || !B.keys || bytes == 0) continue;   // a window layer's rows are its state, another's card's
         for (const uint16_t* cache : {B.keys, B.vals}) {
-            ck(cudaMemcpy(dst, (const uint8_t*) cache + (size_t) first * row, bytes, cudaMemcpyDeviceToHost),
-               "save rows");
+            stream_copy_1d(dst, (const uint8_t*) cache + (size_t) first * row, bytes, cudaMemcpyDeviceToHost, st_,
+                           "save rows");
             dst += bytes;
         }
     }
+    ck(cudaStreamSynchronize(cs(st_)), "save rows");
 }
 
 void Kolibri1::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
-    ck(cudaStreamSynchronize(cs(st_)), "load rows");
     if (q8()) {
         // q8_0: mirror save_card_rows run for run, advancing by each run's own saved size (count * row) so
         // multi-layer blobs line up; the rows wanted start `first - from` rows into the run.
@@ -289,27 +289,28 @@ void Kolibri1::load_card_rows(const uint8_t* src, int64_t from, int64_t count, i
         const size_t all_c = (size_t) count * crow, all_s = (size_t) count * srow;
         for (const Block& B : blocks_) {
             if (B.swa || !B.k_codes || n == 0) continue;   // as save_card_rows() skips them
-            ck(cudaMemcpy((uint8_t*) B.k_codes + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) B.k_codes + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_c;
-            ck(cudaMemcpy((uint8_t*) B.k_scales + at_s, src + sk_s, n_s, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) B.k_scales + at_s, src + sk_s, n_s, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_s;
-            ck(cudaMemcpy((uint8_t*) B.v_codes + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) B.v_codes + at_c, src + sk_c, n_c, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_c;
-            ck(cudaMemcpy((uint8_t*) B.v_scales + at_s, src + sk_s, n_s, cudaMemcpyHostToDevice), "load rows");
+            stream_copy_1d((uint8_t*) B.v_scales + at_s, src + sk_s, n_s, cudaMemcpyHostToDevice, st_, "load rows");
             src += all_s;
         }
+        ck(cudaStreamSynchronize(cs(st_)), "load rows");
         return;
     }
     const size_t row = (size_t) n_kv_ * head_dim_ * sizeof(uint16_t), bytes = (size_t) n * row;
     for (const Block& B : blocks_) {
         if (B.swa || !B.keys || bytes == 0) continue;   // as save_card_rows() skips them
         for (uint16_t* cache : {B.keys, B.vals}) {
-            ck(cudaMemcpy((uint8_t*) cache + (size_t) first * row, src + (size_t) (first - from) * row, bytes,
-                          cudaMemcpyHostToDevice),
-               "load rows");
+            stream_copy_1d((uint8_t*) cache + (size_t) first * row, src + (size_t) (first - from) * row, bytes,
+                           cudaMemcpyHostToDevice, st_, "load rows");
             src += (size_t) count * row;
         }
     }
+    ck(cudaStreamSynchronize(cs(st_)), "load rows");
 }
 
 // The last keep_ positions before `pos` as runs of a ring's rows: f(the run's place among the keep_, its first ring

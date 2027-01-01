@@ -399,41 +399,42 @@ size_t Glm5Next::card_row_bytes() const {
 void Glm5Next::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
-    ck(cudaStreamSynchronize(cs(st_)), "save rows");
     const size_t lat = (size_t) kv_rank_ * sizeof(uint16_t), key = (size_t) idx_dim_ * sizeof(float);
     const size_t at = (size_t) first, rows = (size_t) n;
     const int64_t p0 = first / kpool_, p1 = (first + n) / kpool_;   // the pools that end in these rows
     for (const Block& B : blocks_) {
         if (!B.dsa || rows == 0) continue;
-        ck(cudaMemcpy(dst, (const uint8_t*) B.lat + at * lat, rows * lat, cudaMemcpyDeviceToHost), "save rows");
+        stream_copy_1d(dst, (const uint8_t*) B.lat + at * lat, rows * lat, cudaMemcpyDeviceToHost, st_, "save rows");
         dst += rows * lat;
         std::memset(dst, 0, rows * key);
         if (p1 > p0)
             copy_rows_2d(dst + (size_t) (p0 * kpool_ + kpool_ - 1 - first) * key, kpool_ * key,
                          B.pool + (size_t) p0 * idx_dim_, key, key, (size_t) (p1 - p0), cudaMemcpyDeviceToHost,
-                         "save rows");
+                         "save rows", st_, false);
         dst += rows * key;
     }
+    ck(cudaStreamSynchronize(cs(st_)), "save rows");
 }
 
 void Glm5Next::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
-    ck(cudaStreamSynchronize(cs(st_)), "load rows");
     const size_t lat = (size_t) kv_rank_ * sizeof(uint16_t), key = (size_t) idx_dim_ * sizeof(float);
     const size_t at = (size_t) first, rows = (size_t) n, skip = (size_t) (first - from), all = (size_t) count;
     const int64_t p0 = first / kpool_, p1 = (first + n) / kpool_;
     for (const Block& B : blocks_) {
         if (!B.dsa || rows == 0) continue;
-        ck(cudaMemcpy((uint8_t*) B.lat + at * lat, src + skip * lat, rows * lat, cudaMemcpyHostToDevice), "load rows");
+        stream_copy_1d((uint8_t*) B.lat + at * lat, src + skip * lat, rows * lat, cudaMemcpyHostToDevice, st_,
+                       "load rows");
         src += all * lat;
         if (p1 > p0)
             copy_rows_2d(B.pool + (size_t) p0 * idx_dim_, key,
                          src + (size_t) (p0 * kpool_ + kpool_ - 1 - from) * key, kpool_ * key, key,
-                         (size_t) (p1 - p0), cudaMemcpyHostToDevice, "load rows");
+                         (size_t) (p1 - p0), cudaMemcpyHostToDevice, "load rows", st_, false);
         src += all * key;
     }
+    ck(cudaStreamSynchronize(cs(st_)), "load rows");
 }
 
 // Its kernels take a count where the delta net's take a bit a token: they leave the state after a call's first
