@@ -7013,7 +7013,7 @@ def hipblaslt_version(lib_dirs):
     return None
 
 
-def hipblaslt_table(arch, lib_dirs, ver=None, extra_dirs=()):
+def hipblaslt_table(arch, lib_dirs, ver=None, extra_dirs=(), rocm_ver=None):
     """<arch>-hipblaslt-<version>.txt for this card AND the installed hipBLASLt, else None: its solution
     ids are valid only for that pair (the engine refuses any other table and uses plain hipBLAS).  ver: the
     hipBLASLt version the ready-made engine ships (its BUILD.json), else read from the installed headers.  extra_dirs: the
@@ -7024,7 +7024,31 @@ def hipblaslt_table(arch, lib_dirs, ver=None, extra_dirs=()):
         say(f"  hipBLASLt tuning table: off ({HT.SWITCH}=off); the prompt's dense matrix products use plain hipBLAS")
         return None
     ver = ver or hipblaslt_version(lib_dirs)
+    if rocm_ver is None:
+        for folder in extra_dirs:
+            rocm_ver = HT.package_rocm_version(Path(folder).parent)
+            if rocm_ver:
+                break
+    if rocm_ver is None:
+        for d in lib_dirs:
+            for rel in (".info/version", ".info/version-dev"):
+                info = Path(d).parent / rel
+                try:
+                    if info.is_file():
+                        val = info.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+                        if val:
+                            rocm_ver = val
+                            break
+                except (OSError, IndexError):
+                    continue
+            if rocm_ver:
+                break
     for folder in (*extra_dirs, ROOT / "tools" / "hip"):
+        if ver is not None and HT.is_rocm_release_version(rocm_ver):
+            distro = HT.distro_table_for(arch, ver, rocm_ver, folder)
+            if distro is not None:
+                ok(f"hipBLASLt tuning table: {distro.name} (faster prompts)")
+                return distro
         table = Path(folder) / HT.table_name(arch, ver or 0)
         if ver is not None and table.exists() and HT.header_ok(table, arch, ver):
             ok(f"hipBLASLt tuning table: {table.name} (faster prompts)")

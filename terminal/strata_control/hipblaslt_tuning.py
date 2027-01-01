@@ -43,10 +43,29 @@ MIN_V2_VERSION = 100500                      # ROCm 10.2.0 (hipBLASLt 1.5.0): ge
 OFF_WORDS = ("off", "0", "no", "false", "none", "disable", "disabled")
 ON_WORDS = ("on", "1", "yes", "true", "force", "enable", "enabled")
 _NAME = re.compile(r"^(gfx[0-9a-f]+)-hipblaslt-(\d+)\.txt$")
+_VARIANT_NAME = re.compile(r"^(gfx[0-9a-f]+)-hipblaslt-(\d+)-([a-z0-9_]+)\.txt$")
+_ROCM_RELEASE_RE = re.compile(r"^(\d+)\.(\d+)(?:\.\d+)*$")
 
 
 def table_name(arch: str, version: int) -> str:
     return f"{arch}-hipblaslt-{version}.txt"
+
+
+def is_rocm_release_version(rocm: str | None) -> bool:
+    """True when `rocm` is a non-nightly release version such as '10.2' or '10.2.0' (not '10.2.0a20260930')."""
+    if not isinstance(rocm, str):
+        return False
+    return _ROCM_RELEASE_RE.fullmatch(rocm.strip()) is not None
+
+
+def rocm_variant_tag(rocm: str | None) -> str | None:
+    """Return the variant table tag (e.g. 'rocm102') for a non-nightly ROCm release version, else None."""
+    if not isinstance(rocm, str):
+        return None
+    m = _ROCM_RELEASE_RE.fullmatch(rocm.strip())
+    if not m:
+        return None
+    return f"rocm{m.group(1)}{m.group(2)}"
 
 
 def version_number(major: int, minor: int, patch: int) -> int:
@@ -97,19 +116,52 @@ def tables_in(folder) -> dict[tuple[str, int], Path]:
     return found
 
 
+def variant_tables_in(folder) -> dict[tuple[str, int, str], Path]:
+    """{(arch, version, variant): path} for distro/release-specific variant tables such as
+    ``gfx1100-hipblaslt-100500-rocm102.txt`` (#1402)."""
+    found = {}
+    try:
+        entries = sorted(Path(folder).iterdir())
+    except OSError:
+        return found
+    for path in entries:
+        m = _VARIANT_NAME.match(path.name)
+        if m and path.is_file():
+            found[(m.group(1), int(m.group(2)), m.group(3))] = path
+    return found
+
+
+def distro_table_for(arch: str, version: int, rocm_version: str | None, source) -> Path | None:
+    """Return a validated release-specific variant table for `(arch, version, rocm_version)` if present."""
+    tag = rocm_variant_tag(rocm_version)
+    if not tag:
+        return None
+    path = variant_tables_in(source).get((arch, version, tag))
+    if path is None or not header_ok(path, arch, version):
+        return None
+    return path
+
+
 # ------------------------------------------------------------------------------------------------- package side
 
-def stage_tables(stage, archs, version: int | None, source) -> list[str]:
+def stage_tables(stage, archs, version: int | None, source, *, rocm_version: str | None = None) -> list[str]:
     """Copy the tables for ``archs`` and hipBLASLt ``version`` from the repo folder ``source`` (tools/hip) into ``stage/tuning/``.
-    Returns the file names copied. An architecture without a table for that version is left out (plain hipBLAS stays for it); a
-    table whose header disagrees with its name is an error, because the engine would refuse it on every start."""
+    Returns the file names copied. When ``rocm_version`` (or ``stage/BUILD.json`` ``rocm``) is a non-nightly ROCm release
+    version and a matching variant table exists (e.g. ``gfx1100-hipblaslt-100500-rocm102.txt``), that release table is staged
+    in place of the TheRock nightly table. An architecture without a table for that version is left out (plain hipBLAS stays);
+    a table whose header disagrees with its name is an error, because the engine would refuse it on every start."""
     import shutil
     stage, copied = Path(stage), []
     if version is None:
         return copied
     have = tables_in(source)
+    eff_rocm = rocm_version if rocm_version is not None else package_rocm_version(stage)
+    vtag = rocm_variant_tag(eff_rocm)
+    variants = variant_tables_in(source) if vtag else {}
     for arch in archs:
-        path = have.get((arch, version))
+        path = variants.get((arch, version, vtag)) if vtag else None
+        if path is None:
+            path = have.get((arch, version))
         if path is None:
             continue
         if not header_ok(path, arch, version):
@@ -136,7 +188,7 @@ def check_stage(stage, archs) -> list[str]:
     folder = stage / TABLE_DIR
     if folder.is_dir():
         for path in sorted(folder.iterdir()):
-            m = _NAME.match(path.name)
+            m = _NAME.match(path.name) or _VARIANT_NAME.match(path.name)
             if not m:
                 problems.append(f"tuning/{path.name} is not named <arch>-hipblaslt-<version>.txt")
             elif m.group(1) not in archs:
@@ -182,6 +234,15 @@ def package_version(folder) -> int | None:
     except (OSError, ValueError, AttributeError):
         return None
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def package_rocm_version(folder) -> str | None:
+    """rocm version string in the package's BUILD.json (e.g. '10.2.0' or '10.2.0a20260930'), else None."""
+    try:
+        value = json.loads((Path(folder) / "BUILD.json").read_text(encoding="utf-8-sig")).get("rocm")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def user_choice(environ=None, cfg: dict | None = None) -> str | None:
@@ -237,8 +298,16 @@ def resolve(folder, archs_present, *, environ=None, cfg: dict | None = None) -> 
     if not archs:
         return Decision(None, "hipBLASLt tuning table: not used, this PC's AMD GPU architecture could not be read; plain hipBLAS", "warn")
     tables = tables_in(tuning)
+    variants = variant_tables_in(tuning)
+    rocm_ver = package_rocm_version(folder)
+    vtag = rocm_variant_tag(rocm_ver)
     for arch in dict.fromkeys(archs):
-        path = tables.get((arch, version))
+        used_variant = False
+        path = variants.get((arch, version, vtag)) if vtag else None
+        if path is not None:
+            used_variant = True
+        else:
+            path = tables.get((arch, version))
         file_ver = version
         if path is None and version >= MIN_V2_VERSION:
             v2_cands = sorted(((v, p) for (a, v), p in tables.items()
@@ -257,6 +326,9 @@ def resolve(folder, archs_present, *, environ=None, cfg: dict | None = None) -> 
             return Decision(None, f"hipBLASLt tuning table: {path.name} skipped on gfx1103 because amdgpu.cwsr_enable is not 0 "
                                   f"(#6132/#6574; can trigger KFD/MES warm-up resets); add amdgpu.cwsr_enable=0 to kernel cmdline "
                                   f"or set {SWITCH}=on to force; plain hipBLAS", "warn")
+        if vtag == "rocm102" and not used_variant and arch == "gfx1100" and version == 100500 and header_format_version(path, arch, file_ver) == 1:
+            return Decision(path, f"hipBLASLt tuning table: {path.name} (note: ROCm release {rocm_ver} uses different hipBLASLt 100500 solution IDs than "
+                                  f"TheRock nightly; set {ENGINE_VAR}=.../gfx1100-hipblaslt-100500-rocm102.txt if rows are rejected)", "warn")
         return Decision(path, f"hipBLASLt tuning table: {path.name} (faster prompts; {SWITCH}=off turns it off)")
     other = sorted({v for (a, v) in tables if a in archs})
     if other:
@@ -283,9 +355,33 @@ def apply(cfg: dict, folder, archs_present=None, *, environ=None, say=print) -> 
         say(("[strata] " if decision.level == "info" else "[strata] note: ") + decision.message)
     value = cfg.get("hipblaslt_table")
     env_now = os.environ if environ is None else environ
+    extra_env: dict[str, str] = {}
+    if not user_choice(environ, cfg):
+        # The C++ engine auto-discovers only <arch>-hipblaslt-<version>.txt (V1) or V2 tables; when a release
+        # ROCm package selects a V1 variant filename (e.g. gfx1100-hipblaslt-100500-rocm102.txt), pass it via
+        # STRATA_HIPBLASLT_TUNING so the engine loads the matching build table instead of the nightly file (#1402).
+        variant_path: Path | None = None
+        if decision.path is not None and _VARIANT_NAME.match(decision.path.name):
+            variant_path = decision.path
+        elif decision.path is None and mode(environ, cfg) == "auto":
+            # In auto mode, gemm.cu auto-enables gfx1100 under STRATA_GFX11_DEFAULTS!=0; redirect to any staged
+            # release variant table so gemm.cu never loads an incompatible nightly table on distro ROCm 10.2.
+            ver = package_version(folder)
+            vtag = rocm_variant_tag(package_rocm_version(folder))
+            if ver is not None and vtag:
+                variants = variant_tables_in(folder / TABLE_DIR)
+                for arch in dict.fromkeys(a for a in archs_present if isinstance(a, str)):
+                    cand = variants.get((arch, ver, vtag))
+                    if cand is not None and arch == "gfx1100" and header_ok(cand, arch, ver):
+                        variant_path = cand
+                        break
+        if variant_path is not None:
+            extra_env[ENGINE_VAR] = str(variant_path)
     if isinstance(value, bool) and SWITCH not in (cfg.get("env") or {}) and not str(env_now.get(SWITCH, "")).strip() and not user_choice(environ, cfg):
+        extra_env[SWITCH] = "on" if value else "off"
+    if extra_env:
         out = dict(cfg)
-        out["env"] = {**(cfg.get("env") or {}), SWITCH: "on" if value else "off"}
+        out["env"] = {**(cfg.get("env") or {}), **extra_env}
         return out
     return cfg
 

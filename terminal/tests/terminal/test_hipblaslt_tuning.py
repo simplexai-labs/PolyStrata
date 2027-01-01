@@ -303,6 +303,81 @@ class PackageContents(TempDir):
         for (arch, version), path in tables.items():
             self.assertTrue(ht.header_ok(path, arch, version), path.name)
 
+    def test_distro_rocm102_variant_table_header_and_resolution(self):
+        # #1402: distro ROCm 10.2 release table for gfx1100 ships alongside the TheRock nightly table.
+        variants = ht.variant_tables_in(TABLES)
+        self.assertIn(("gfx1100", 100500, "rocm102"), variants)
+        distro_path = ht.distro_table_for("gfx1100", 100500, "10.2.0", TABLES)
+        self.assertEqual(distro_path, TABLES / "gfx1100-hipblaslt-100500-rocm102.txt")
+        self.assertIsNone(ht.distro_table_for("gfx1100", 100500, "10.2.0a20260930", TABLES))
+        self.assertTrue(ht.is_rocm_release_version("10.2"))
+        self.assertTrue(ht.is_rocm_release_version("10.2.0"))
+        self.assertFalse(ht.is_rocm_release_version("10.2.0a20260930"))
+        self.assertEqual(ht.rocm_variant_tag("10.2.0"), "rocm102")
+        self.assertIsNone(ht.rocm_variant_tag("10.2.0a20260930"))
+
+        # Package carrying both nightly and -rocm102 variant picks -rocm102 on release ROCm 10.2 and nightly on TheRock.
+        pkg_rel = self.root / "pkg-rocm102-rel"
+        pkg_rel.mkdir()
+        (pkg_rel / "BUILD.json").write_text(
+            json.dumps({"version": "0.2.20", "backend": "hip", "rocm": "10.2.0", "hipblaslt_version": 100500}),
+            encoding="utf-8",
+        )
+        fake_table(pkg_rel / ht.TABLE_DIR, "gfx1100", 100500)
+        var_dst = pkg_rel / ht.TABLE_DIR / "gfx1100-hipblaslt-100500-rocm102.txt"
+        var_dst.write_text((TABLES / "gfx1100-hipblaslt-100500-rocm102.txt").read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(ht.check_stage(pkg_rel, ("gfx1100",)), [])
+        d_rel = ht.resolve(pkg_rel, ["gfx1100"], environ=ON)
+        self.assertEqual(d_rel.path, var_dst)
+        self.assertEqual(d_rel.level, "info")
+
+        # Release ROCm 10.2 package carrying variant table: apply() sets STRATA_HIPBLASLT_TUNING so gemm.cu loads it.
+        out_on = ht.apply({"backend": "hip"}, pkg_rel, ["gfx1100"], environ=ON, say=lambda line: None)
+        self.assertEqual(out_on["env"][ht.ENGINE_VAR], str(var_dst))
+        out_auto = ht.apply({"backend": "hip"}, pkg_rel, ["gfx1100"], environ=AUTO, say=lambda line: None)
+        self.assertEqual(out_auto["env"][ht.ENGINE_VAR], str(var_dst))
+
+        # stage_tables() automatically picks -rocm102.txt when stage/BUILD.json records release ROCm 10.2.0.
+        stage_rel = self.root / "stage-rocm102"
+        stage_rel.mkdir()
+        (stage_rel / "BUILD.json").write_text(json.dumps({"rocm": "10.2.0"}), encoding="utf-8")
+        copied_rel = ht.stage_tables(stage_rel, ("gfx1100",), 100500, TABLES)
+        self.assertEqual(copied_rel, ["gfx1100-hipblaslt-100500-rocm102.txt"])
+        self.assertTrue((stage_rel / "tuning" / "gfx1100-hipblaslt-100500-rocm102.txt").is_file())
+        self.assertFalse((stage_rel / "tuning" / "gfx1100-hipblaslt-100500.txt").exists())
+
+        # Release ROCm 10.2 package with ONLY the nightly table emits a diagnostic warning pointing to -rocm102.
+        var_dst.unlink()
+        d_warn = ht.resolve(pkg_rel, ["gfx1100"], environ=ON)
+        self.assertEqual(d_warn.path, pkg_rel / ht.TABLE_DIR / "gfx1100-hipblaslt-100500.txt")
+        self.assertEqual(d_warn.level, "warn")
+        self.assertIn("rocm102", d_warn.message)
+
+        # Future non-10.2 ROCm release must NOT emit a nonexistent -rocm103 filename hint.
+        (pkg_rel / "BUILD.json").write_text(
+            json.dumps({"version": "0.2.20", "backend": "hip", "rocm": "10.3.0", "hipblaslt_version": 100500}),
+            encoding="utf-8",
+        )
+        d_103 = ht.resolve(pkg_rel, ["gfx1100"], environ=ON)
+        self.assertEqual(d_103.level, "info")
+        self.assertNotIn("rocm103", d_103.message)
+
+        # Nightly TheRock package keeps the standard nightly table even if a variant table is present.
+        pkg_nightly = self.root / "pkg-rocm102-nightly"
+        pkg_nightly.mkdir()
+        (pkg_nightly / "BUILD.json").write_text(
+            json.dumps({"version": "0.2.20", "backend": "hip", "rocm": "10.2.0a20260930", "hipblaslt_version": 100500}),
+            encoding="utf-8",
+        )
+        fake_table(pkg_nightly / ht.TABLE_DIR, "gfx1100", 100500)
+        (pkg_nightly / ht.TABLE_DIR / "gfx1100-hipblaslt-100500-rocm102.txt").write_text(
+            (TABLES / "gfx1100-hipblaslt-100500-rocm102.txt").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        d_nightly = ht.resolve(pkg_nightly, ["gfx1100"], environ=ON)
+        self.assertEqual(d_nightly.path, pkg_nightly / ht.TABLE_DIR / "gfx1100-hipblaslt-100500.txt")
+        self.assertEqual(d_nightly.level, "info")
+
     def test_version_from_header_reads_the_rocm_tree(self):
         inc = self.root / "include" / "hipblaslt"
         inc.mkdir(parents=True)
@@ -417,6 +492,8 @@ class SetupFindsThePackageTable(TempDir):
             os.environ.pop(ht.SWITCH, None)
             self.assertEqual(setup.hipblaslt_table("gfx1201", [], 100500, [pkg / "tuning"]), pkg / "tuning" / "gfx1201-hipblaslt-100500.txt")
             self.assertEqual(setup.hipblaslt_table("gfx1201", [], 100500), TABLES / "gfx1201-hipblaslt-100500.txt")
+            self.assertEqual(setup.hipblaslt_table("gfx1100", [], 100500, rocm_ver="10.2.0"), TABLES / "gfx1100-hipblaslt-100500-rocm102.txt")
+            self.assertEqual(setup.hipblaslt_table("gfx1100", [], 100500, rocm_ver="10.2.0a20261003"), TABLES / "gfx1100-hipblaslt-100500.txt")
             self.assertIsNone(setup.hipblaslt_table("gfx1201", [], 100200, [pkg / "tuning"]))      # no table for 1.2.0: warned, plain
             os.environ[ht.SWITCH] = "off"
             self.assertIsNone(setup.hipblaslt_table("gfx1201", [], 100500, [pkg / "tuning"]))
