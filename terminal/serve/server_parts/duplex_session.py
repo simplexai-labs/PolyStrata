@@ -70,6 +70,7 @@ from serve.server_parts.duplex_bridges import (
     read_sve1_records,
     split_audio_and_acoustic_bridges,
 )
+from serve.server_parts.duplex_clock import DuplexInputClock
 from serve.server_parts.duplex_ws import (
     DEFAULT_KEEPALIVE_S,
     WsClosed,
@@ -621,6 +622,7 @@ class DuplexSessionRunner:
 
         self._canvas = DuplexCanvasTracker()
         self._audio_buf = PcmRingBuffer()
+        self._clock: DuplexInputClock | None = None
         self._latest_frame = LatestFrameSlot()
         self._frame_dedup = FrameDedupFilter()
         self._pending_events: collections.deque[tuple[str, str]] = collections.deque()
@@ -831,6 +833,13 @@ class DuplexSessionRunner:
         self._use_non_spoken_slot = self._enable_thinking or self._has_tools or self._fc_duplex
         self._tts_turn_started = False
         requested_max_spoken = self._parse_start_options(msg)
+        if (
+            msg.get("input_clock") == "stream-v1"
+            and mode in ("audio", "omni")
+            and self._unit_samples == DEFAULT_UNIT_SAMPLES
+            and not self._use_non_spoken_slot
+        ):
+            self._clock = DuplexInputClock(eager_voice=_parse_bool_opt(msg, "eager_voice", False))
 
         def _open_engine() -> None:
             ensure = getattr(self._svc, "ensure_loaded", None)
@@ -899,11 +908,14 @@ class DuplexSessionRunner:
             "has_vision": self._vision is not None,
             "unit_samples": self._unit_samples,
             "output_sample_rate": OUTPUT_SAMPLE_RATE,
+            **({"input_clock": "stream-v1", "eager_voice": self._clock.eager_voice} if self._clock else {}),
         })
 
     def _trigger_barge_in_immediate(self, played_ms: float) -> None:
         """Immediate Thread-1 barge-in path (< 50 ms): mark barge-in first, then bump acoustic `turn_gen` and STOP engine."""
         with self._work_cond:
+            if self._clock:
+                self._clock.cancel_followup()
             self._barge_in_played_ms = max(0.0, float(played_ms))
             self._barge_in_pending += 1
             self._barge_in_event.set()
@@ -955,7 +967,11 @@ class DuplexSessionRunner:
                 self._work_cond.notify_all()
             return
         if mtype == "input.clear":
-            self._audio_buf.clear()
+            if self._clock:
+                with self._work_cond:
+                    self._clock.clear(self._audio_buf)
+            else:
+                self._audio_buf.clear()
             return
         if mtype == "unit.commit":
             force_unit, force_speak = bool(msg.get("force_unit", False)), bool(msg.get("force_speak", False))
@@ -969,6 +985,8 @@ class DuplexSessionRunner:
                 if isinstance(commit_text, str) and commit_text:
                     self._pending_events.append(("text", commit_text))
                 if force_unit or self._has_unconsumed_input_locked():
+                    if self._clock:
+                        self._clock.commit(self._audio_buf)
                     self._commit_requested = True
                     self._commit_force_unit = self._commit_force_unit or force_unit
                     self._commit_force_speak = self._commit_force_speak or force_speak
@@ -991,6 +1009,14 @@ class DuplexSessionRunner:
         tag = payload[0]
         body = payload[1:]
         if tag == BIN_TAG_AUDIO_PCM16:
+            if self._clock:
+                if not body or len(body) % 2:
+                    self._safe_send_json({"type": "error", "code": "invalid_pcm", "message": "expected PCM16 samples"})
+                    return
+                with self._work_cond:
+                    self._audio_buf.push(body)
+                    self._work_cond.notify_all()
+                return
             if len(body) >= 2:
                 avail = self._audio_buf.push(body)
                 with self._work_cond:
@@ -1203,7 +1229,10 @@ class DuplexSessionRunner:
             return True
         if self._pending_events:
             return True
-        if self._input_mode in ("omni", "audio") and self._audio_buf.available_samples() >= self._unit_samples:
+        if self._clock:
+            if self._clock.ready(self._audio_buf):
+                return True
+        elif self._input_mode in ("omni", "audio") and self._audio_buf.available_samples() >= self._unit_samples:
             return True
         if self._commit_requested:
             if self._commit_force_unit or self._has_unconsumed_input_locked():
@@ -1255,12 +1284,16 @@ class DuplexSessionRunner:
             force_unit, force_speak = self._commit_force_unit, self._commit_force_speak
             self._commit_force_unit = self._commit_force_speak = False
             consumed_commit_seq = self._commit_seq
+            if self._clock:
+                pcm16, reason = self._clock.pop(self._audio_buf)
+                end_sample = self._clock.end_sample
 
-        pcm16 = (
-            self._audio_buf.pop_samples(self._unit_samples, pad_silence=False)
-            if self._input_mode in ("omni", "audio")
-            else b""
-        )
+        if not self._clock:
+            pcm16 = (
+                self._audio_buf.pop_samples(self._unit_samples, pad_silence=False)
+                if self._input_mode in ("omni", "audio")
+                else b""
+            )
         jpeg = self._latest_frame.take() if self._input_mode == "omni" else None
 
         vision_dedup_skipped = False
@@ -1433,6 +1466,7 @@ class DuplexSessionRunner:
             self._unit_emitted_speak_tag = True
 
         unit_gen = self._acoustic.generation
+        was_speaking = self._is_speaking
         action = "speak" if self._is_speaking else "listen"
         saw_turn_eos = False
         emitted_tool_call = False
@@ -1711,6 +1745,9 @@ class DuplexSessionRunner:
             self._is_speaking = False
         touch_duplex_activity(self._svc)
 
+        if self._clock and action == "speak" and self._is_speaking and not was_speaking:
+            with self._work_cond:
+                self._clock.first_speak()
         total_ms = (time.monotonic() - t_unit0) * 1000.0
         self._safe_send_json({
             "type": "unit.state",
@@ -1718,6 +1755,7 @@ class DuplexSessionRunner:
             "action": action,
             "acoustic_queued": acoustic_queued,
             "vision_dedup_skipped": vision_dedup_skipped,
+            **({"end_sample": end_sample, "input_samples": len(pcm16) // 2, "reason": reason} if self._clock else {}),
             "timings_ms": {
                 "vision": round(vision_ms, 2),
                 "audio": round(audio_ms, 2),
@@ -1745,6 +1783,10 @@ class DuplexSessionRunner:
             while not self._stop_event.is_set():
                 with self._work_cond:
                     while not self._stop_event.is_set() and not self._has_unit_work_locked():
+                        if self._clock:
+                            # A stalled live source must not synthesize empty turns.
+                            self._work_cond.wait(timeout=0.25)
+                            continue
                         now = time.monotonic()
                         frame_age = self._latest_frame.frame_age()
                         if self._is_speaking:

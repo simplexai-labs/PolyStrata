@@ -303,6 +303,11 @@ class PcmRingBuffer:
         with self._lock:
             return len(self._buf) // 2
 
+    def peek_samples(self, offset: int, count: int) -> bytes:
+        """Read a range of PCM16 samples without advancing the ring."""
+        with self._lock:
+            return bytes(self._buf[2 * offset:2 * (offset + count)])
+
     def pop_samples(self, n_samples: int, *, pad_silence: bool = False) -> bytes:
         want_bytes = max(0, int(n_samples) * 2)
         with self._lock:

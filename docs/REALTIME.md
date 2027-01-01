@@ -161,6 +161,35 @@ Native mode uses compact RFC 6455 binary frames for raw PCM16 audio and JPEG vid
 | `unit_samples` | `16000` | Input PCM16 samples per audio unit (`160`–`64000`; `16000` = 1.0 s at 16 kHz). |
 | `unit_interval_ms` | `1000` | Pacing interval (`50`–`10000` ms) while speaking or streaming vision frames. |
 
+### Live microphone timing (optional)
+
+For continuous 16 kHz input, request shorter units around pauses in the native protocol.
+
+```json
+{"type":"session.start","input_mode":"audio","input_clock":"stream-v1","eager_voice":true}
+```
+
+Wait for `session.ready` to echo `input_clock` and `eager_voice`. Without that acknowledgement,
+keep the usual fixed timing. This option supports `audio` and `omni` with `unit_samples=16000`,
+thinking off and no tools or `fc_duplex`. The OpenAI adapter keeps its existing timing.
+
+Send small PCM16 packets (for example 640 samples every 40 ms), including quiet audio.
+The worker waits for samples even while speaking. A capture stall pauses progress.
+Use `unit.commit` to flush a final partial packet. Sending whole seconds at once gives
+the worker no earlier opportunity to respond.
+
+The server checks energy every 20 ms. After 400 ms of accumulated activity and 160 ms
+of quiet it can end a unit early. It then checks in 280 ms units for up to 1.36 s.
+With `eager_voice` (default `false`), the first switch to speaking can bring the next
+unit forward to 160 ms. New activity or a barge-in cancels the faster cadence.
+The model decides whether to speak. Shorter units can increase compute and context use.
+Background noise and brief pauses can change where units end.
+
+In this mode `unit.state` includes `input_samples`, the exclusive `end_sample` position
+in the incoming stream (including cleared or dropped samples), and `reason`
+(`normal`, `tail`, `follow`, `continue` or `commit`). The usual bounded ring and
+latest-frame policy still apply.
+
 ### Server JSON Messages
 
 | Type | Key Fields | Description |
