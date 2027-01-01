@@ -5,6 +5,7 @@
 //   4. STRATA_QSA_SELECT_V2: Register/BF16/3xTF32 QSA scoring + partitioned prompt top-k + cluster/reg/wide decode top-k
 #include "cuda_hw_topo.hpp"
 #include "fattn.hpp"
+#include "prefill_q8_fuse_cuda.cuh"
 #include "qwen4_kernels.hpp"
 #include "qwen4_kv_nvfp4.hpp"
 #include "qwen4_qsa_score_f16acc_ada.hpp"
@@ -12,6 +13,7 @@
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/poly/kernels.hpp"
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -744,8 +746,238 @@ void test_gdn_prompt(std::mt19937& rng, cudaStream_t st) {
         cudaFree(d_a);
         cudaFree(d_on);
     }
+
+    // Verify bounded super-chunk workspace (capped at 128 chunks = 2048 tokens) and multi-slice BF16/Q8P/extreme-gate parity.
+    {
+        for (int hv_cap : {32, 48}) {
+            const size_t wb2k = q4_gdn_prompt_work_bytes(2048, hv_cap);
+            const size_t wb4k = q4_gdn_prompt_work_bytes(4096, hv_cap);
+            const size_t wb16k = q4_gdn_prompt_work_bytes(16384, hv_cap);
+            const size_t max_allowed = (hv_cap == 32) ? (38ull << 20) : (48ull << 20);
+            if (wb2k == 0 || wb4k != wb2k || wb16k != wb2k || wb4k >= max_allowed) {
+                std::fprintf(stderr, "FAIL GDN_PROMPT work_bytes cap hv=%d: 2k=%zu 4k=%zu 16k=%zu\n",
+                             hv_cap, wb2k, wb4k, wb16k);
+                std::exit(1);
+            }
+        }
+        if (q4_gdn_prompt_work_bytes(0, 32) != 0 || q4_gdn_prompt_work_bytes(64, 0) != 0) {
+            fail("q4_gdn_prompt_work_bytes must return 0 on non-positive inputs");
+        }
+
+        for (int v_heads : {32, 48}) {
+            const int kd = k_heads * s_dim;
+            const int d_inner = v_heads * s_dim;
+            const int conv_dim = 2 * kd + d_inner;
+            const auto h_cw = make_randn((size_t) 4 * conv_dim, rng, 0.5f);
+            const auto h_dt = make_randn(v_heads, rng, 0.5f);
+            std::vector<float> h_a(v_heads);
+            for (int h = 0; h < v_heads; ++h) h_a[h] = -0.1f - 0.4f * (float) u01(rng);
+            const auto h_on = make_randn(s_dim, rng, 1.0f);
+
+            float* d_cw = d_upload(h_cw);
+            float* d_dt = d_upload(h_dt);
+            float* d_a = d_upload(h_a);
+            float* d_on = d_upload(h_on);
+
+            // Multi-slice boundary rows (> 2048 tokens) + extreme negative gate case (g <= -80).
+            const int slice_cases[] = {2049, 2560};
+            for (int ci = 0; ci < 2; ++ci) {
+                const int rows = slice_cases[ci];
+                const bool extreme_gates = (ci == 0);
+                const auto h_hist0 = make_randn((size_t) conv_dim * 3, rng, 0.5f);
+                const auto h_state0 = make_randn((size_t) v_heads * s_dim * s_dim, rng, 0.25f);
+                auto h_qkv_gate = make_randn((size_t) rows * (conv_dim + d_inner), rng, 0.5f);
+                auto h_beta_alpha = make_randn((size_t) rows * 2 * v_heads, rng, 0.8f);
+                if (extreme_gates) {
+                    // Force cumulative chunk gate < -90 on selected heads/rows to exercise exact ex2 fallback.
+                    for (int r = 2032; r < rows; ++r) {
+                        for (int h = 0; h < v_heads; h += 3) {
+                            h_beta_alpha[(size_t) r * 2 * v_heads + v_heads + h] = 60.0f;
+                        }
+                    }
+                }
+
+                // Quantize qkv_gate to BF16 and mirror exact BF16 values into FP32 reference inputs.
+                std::vector<uint16_t> h_qg_bf16(h_qkv_gate.size());
+                std::vector<float> h_proj((size_t) rows * conv_dim);
+                std::vector<float> h_z((size_t) rows * d_inner);
+                std::vector<float> h_beta((size_t) rows * v_heads);
+                std::vector<float> h_alpha((size_t) rows * v_heads);
+                for (size_t i = 0; i < h_qkv_gate.size(); ++i) {
+                    const __nv_bfloat16 b = __float2bfloat16_rn(h_qkv_gate[i]);
+                    uint16_t bits;
+                    std::memcpy(&bits, &b, sizeof(bits));
+                    h_qg_bf16[i] = bits;
+                    h_qkv_gate[i] = __bfloat162float(b);
+                }
+                for (int r = 0; r < rows; ++r) {
+                    std::memcpy(h_proj.data() + (size_t) r * conv_dim,
+                                h_qkv_gate.data() + (size_t) r * (conv_dim + d_inner), conv_dim * 4);
+                    std::memcpy(h_z.data() + (size_t) r * d_inner,
+                                h_qkv_gate.data() + (size_t) r * (conv_dim + d_inner) + conv_dim, d_inner * 4);
+                    std::memcpy(h_beta.data() + (size_t) r * v_heads,
+                                h_beta_alpha.data() + (size_t) r * 2 * v_heads, v_heads * 4);
+                    std::memcpy(h_alpha.data() + (size_t) r * v_heads,
+                                h_beta_alpha.data() + (size_t) r * 2 * v_heads + v_heads, v_heads * 4);
+                }
+
+                float* d_proj = d_upload(h_proj);
+                float* d_z = d_upload(h_z);
+                float* d_alpha = d_upload(h_alpha);
+                float* d_beta = d_upload(h_beta);
+                float* d_hist_ref = d_upload(h_hist0);
+                float* d_state_ref = d_upload(h_state0);
+                float* d_qkv_tmp = d_alloc<float>((size_t) rows * conv_dim);
+                float* d_out_ref = d_alloc<float>((size_t) rows * d_inner);
+                conv4_silu(d_proj, d_hist_ref, d_cw, d_qkv_tmp, conv_dim, rows, st);
+                gdn_step_sigmoid(d_qkv_tmp, d_alpha, d_beta, d_dt, d_a, d_state_ref, d_z, d_on, d_out_ref,
+                                 s_dim, v_heads, k_heads, rows, eps, st);
+                ck(cudaStreamSynchronize(st), "sync gdn slice ref");
+                const auto h_out_ref = d_download(d_out_ref, (size_t) rows * d_inner);
+                const auto h_hist_ref = d_download(d_hist_ref, h_hist0.size());
+                const auto h_state_ref = d_download(d_state_ref, h_state0.size());
+
+                uint16_t* d_qg_bf16 = d_upload(h_qg_bf16);
+                float* d_ba = d_upload(h_beta_alpha);
+                float* d_hist_new = d_upload(h_hist0);
+                float* d_state_new = d_upload(h_state0);
+                float* d_gate_tmp = d_alloc<float>((size_t) rows * v_heads);
+                float* d_beta_tmp = d_alloc<float>((size_t) rows * v_heads);
+                float* d_out_new = d_alloc<float>((size_t) rows * d_inner);
+                const size_t wbytes = q4_gdn_prompt_work_bytes(rows, v_heads);
+                void* d_work = d_alloc<uint8_t>(wbytes);
+
+                q4_gdn_prompt_override(1);
+                const bool ok_bf16 = q4_gdn_prompt_fused_bf16(
+                    d_qg_bf16, conv_dim + d_inner, d_qg_bf16 + conv_dim, conv_dim + d_inner,
+                    d_ba + v_heads, d_ba, 2 * v_heads, d_cw, d_hist_new, d_dt, d_a,
+                    d_state_new, d_on, d_out_new, d_gate_tmp, d_beta_tmp, d_work, wbytes,
+                    s_dim, v_heads, k_heads, rows, eps, true, st);
+                if (!ok_bf16) fail("q4_gdn_prompt_fused_bf16 returned false on multi-slice shape");
+                ck(cudaStreamSynchronize(st), "sync gdn slice bf16");
+
+                const auto st_out = compare_vec(d_download(d_out_new, (size_t) rows * d_inner), h_out_ref);
+                const auto st_hist = compare_vec(d_download(d_hist_new, h_hist0.size()), h_hist_ref);
+                const auto st_state = compare_vec(d_download(d_state_new, h_state0.size()), h_state_ref);
+                const float out_tol = std::max(5e-2f, 1.5e-2f * st_out.max_ref);
+                if (st_out.nans > 0 || st_hist.nans > 0 || st_state.nans > 0 ||
+                    st_hist.max_abs > 1e-6f || st_out.cosine < 0.9999 || st_state.cosine < 0.9999 ||
+                    st_out.max_abs > out_tol || st_state.max_abs > 3e-2f) {
+                    std::fprintf(stderr,
+                                 "FAIL GDN_PROMPT_BF16_SLICE hv=%d rows=%d ext=%d: out(max=%.5g ref=%.5g cos=%.6f) hist(max=%.5g) state(max=%.5g cos=%.6f)\n",
+                                 v_heads, rows, (int) extreme_gates, st_out.max_abs, st_out.max_ref, st_out.cosine,
+                                 st_hist.max_abs, st_state.max_abs, st_state.cosine);
+                    std::exit(1);
+                }
+
+                // Also verify FP32 multi-slice (IN_BF16=false, t0>0 float2 conv boundary) on rows==2049.
+                if (v_heads == 32 && rows == 2049) {
+                    float* d_qg_f32 = d_upload(h_qkv_gate);
+                    ck(cudaMemcpy(d_hist_new, h_hist0.data(), h_hist0.size() * 4, cudaMemcpyHostToDevice), "reset hist f32");
+                    ck(cudaMemcpy(d_state_new, h_state0.data(), h_state0.size() * 4, cudaMemcpyHostToDevice), "reset state f32");
+                    const bool ok_f32 = q4_gdn_prompt_fused(
+                        d_qg_f32, conv_dim + d_inner, d_qg_f32 + conv_dim, conv_dim + d_inner,
+                        d_ba + v_heads, d_ba, 2 * v_heads, d_cw, d_hist_new, d_dt, d_a,
+                        d_state_new, d_on, d_out_new, d_gate_tmp, d_beta_tmp, d_work, wbytes,
+                        s_dim, v_heads, k_heads, rows, eps, true, st);
+                    if (!ok_f32) fail("q4_gdn_prompt_fused returned false on multi-slice FP32 shape");
+                    ck(cudaStreamSynchronize(st), "sync gdn slice f32");
+                    const auto st_f32_out = compare_vec(d_download(d_out_new, (size_t) rows * d_inner), h_out_ref);
+                    const auto st_f32_hist = compare_vec(d_download(d_hist_new, h_hist0.size()), h_hist_ref);
+                    const auto st_f32_state = compare_vec(d_download(d_state_new, h_state0.size()), h_state_ref);
+                    if (st_f32_out.nans > 0 || st_f32_hist.nans > 0 || st_f32_state.nans > 0 ||
+                        st_f32_hist.max_abs > 1e-6f || st_f32_out.cosine < 0.9999 || st_f32_state.cosine < 0.9999 ||
+                        st_f32_out.max_abs > out_tol || st_f32_state.max_abs > 3e-2f) {
+                        std::fprintf(stderr, "FAIL GDN_PROMPT_F32_SLICE: out(max=%.5g cos=%.6f) hist=%.5g state=%.5g\n",
+                                     st_f32_out.max_abs, st_f32_out.cosine, st_f32_hist.max_abs, st_f32_state.max_abs);
+                        std::exit(1);
+                    }
+                    cudaFree(d_qg_f32);
+                }
+
+                // Also verify fused Q8P output, hist/state parity, and zero-padded tail scale rows across slice boundaries.
+                if (rows == 2049) {
+                    const int64_t sc_ld = q8p_fuse::act_scale_ld(rows);
+                    const int64_t n_blk = d_inner / 32;
+                    const size_t sc_off = q8p_fuse::act_scale_off(rows, d_inner);
+                    const size_t q8p_bytes = sc_off + (size_t) n_blk * (size_t) sc_ld * sizeof(float);
+                    uint8_t* d_q8p = d_alloc<uint8_t>(q8p_bytes);
+                    ck(cudaMemset(d_q8p, 0x7f, q8p_bytes), "poison q8p");
+                    ck(cudaMemcpy(d_hist_new, h_hist0.data(), h_hist0.size() * 4, cudaMemcpyHostToDevice), "reset hist");
+                    ck(cudaMemcpy(d_state_new, h_state0.data(), h_state0.size() * 4, cudaMemcpyHostToDevice), "reset state");
+                    const bool ok_q8p = q4_gdn_prompt_fused_q8p_bf16(
+                        d_qg_bf16, conv_dim + d_inner, d_qg_bf16 + conv_dim, conv_dim + d_inner,
+                        d_ba + v_heads, d_ba, 2 * v_heads, d_cw, d_hist_new, d_dt, d_a,
+                        d_state_new, d_on, d_q8p, d_gate_tmp, d_beta_tmp, d_work, wbytes,
+                        s_dim, v_heads, k_heads, rows, eps, true, st);
+                    if (!ok_q8p) fail("q4_gdn_prompt_fused_q8p_bf16 returned false on multi-slice shape");
+                    ck(cudaStreamSynchronize(st), "sync gdn slice q8p");
+
+                    const auto st_q8p_hist = compare_vec(d_download(d_hist_new, h_hist0.size()), h_hist_ref);
+                    const auto st_q8p_state = compare_vec(d_download(d_state_new, h_state0.size()), h_state_ref);
+                    if (st_q8p_hist.nans > 0 || st_q8p_state.nans > 0 ||
+                        st_q8p_hist.max_abs > 1e-6f || st_q8p_state.cosine < 0.9999 || st_q8p_state.max_abs > 3e-2f) {
+                        std::fprintf(stderr, "FAIL GDN_PROMPT_Q8P_SLICE_STATE hv=%d: hist=%.5g state=%.5g cos=%.6f\n",
+                                     v_heads, st_q8p_hist.max_abs, st_q8p_state.max_abs, st_q8p_state.cosine);
+                        std::exit(1);
+                    }
+
+                    const auto h_q8p = d_download(d_q8p, q8p_bytes);
+                    const int8_t* h_codes = reinterpret_cast<const int8_t*>(h_q8p.data());
+                    const float* h_scales = reinterpret_cast<const float*>(h_q8p.data() + sc_off);
+                    std::vector<float> h_deq((size_t) rows * d_inner);
+                    for (int r = 0; r < rows; ++r) {
+                        for (int b = 0; b < n_blk; ++b) {
+                            const float sc = h_scales[(size_t) b * (size_t) sc_ld + (size_t) r];
+                            for (int k = 0; k < 32; ++k) {
+                                h_deq[(size_t) r * d_inner + b * 32 + k] =
+                                    sc * (float) h_codes[(size_t) r * d_inner + b * 32 + k];
+                            }
+                        }
+                    }
+                    const auto st_q8p = compare_vec(h_deq, h_out_ref);
+                    if (st_q8p.nans > 0 || st_q8p.cosine < 0.9995) {
+                        std::fprintf(stderr, "FAIL GDN_PROMPT_Q8P_SLICE: max=%.5g cos=%.6f nans=%d\n",
+                                     st_q8p.max_abs, st_q8p.cosine, st_q8p.nans);
+                        std::exit(1);
+                    }
+                    for (int b = 0; b < n_blk; ++b) {
+                        for (int64_t rr = rows; rr < sc_ld; ++rr) {
+                            if (h_scales[(size_t) b * (size_t) sc_ld + (size_t) rr] != 0.0f) {
+                                std::fprintf(stderr, "FAIL GDN_PROMPT_Q8P_SLICE: non-zero pad scale b=%d rr=%lld\n",
+                                             b, (long long) rr);
+                                std::exit(1);
+                            }
+                        }
+                    }
+                    cudaFree(d_q8p);
+                }
+
+                cudaFree(d_proj);
+                cudaFree(d_z);
+                cudaFree(d_alpha);
+                cudaFree(d_beta);
+                cudaFree(d_hist_ref);
+                cudaFree(d_state_ref);
+                cudaFree(d_qkv_tmp);
+                cudaFree(d_out_ref);
+                cudaFree(d_qg_bf16);
+                cudaFree(d_ba);
+                cudaFree(d_hist_new);
+                cudaFree(d_state_new);
+                cudaFree(d_gate_tmp);
+                cudaFree(d_beta_tmp);
+                cudaFree(d_out_new);
+                cudaFree(d_work);
+            }
+            cudaFree(d_cw);
+            cudaFree(d_dt);
+            cudaFree(d_a);
+            cudaFree(d_on);
+        }
+    }
     q4_gdn_prompt_override(-1);
-    std::printf("[PASS] test_gdn_prompt (HV=32/48, sigmoid+SiLU, strided qkv_gate/beta_alpha, partial chunks, state+hist parity)\n");
+    std::printf("[PASS] test_gdn_prompt (HV=32/48, sigmoid+SiLU, strided qkv_gate/beta_alpha, multi-slice BF16/Q8P/extreme-gate, work_bytes cap)\n");
 }
 
 // ============================================================================
