@@ -29645,13 +29645,40 @@ bool Engine::full_graph_enabled() noexcept {
     static const int env = metal_detail::parse_optional_bool_env("STRATA_POLY_FULL_GRAPH");
     if (env >= 0) return env != 0;
     return metal_detail::metal_tier_defaults_now().full_graph;
+#elif defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    static const int env_fg = [] {
+        const char* v = env::env_str("STRATA_POLY_FULL_GRAPH");
+        if (v && v[0]) return v[0] != '0' ? 1 : 0;
+        return -1;
+    }();
+    if (env_fg >= 0) return env_fg != 0;
+    if (!hip_detail::hip_autotune_enabled()) return false;
+#if defined(_WIN32)
+    constexpr int kMaxDevs = 64;
+    static std::atomic<int> cached[kMaxDevs] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < kMaxDevs) {
+        int hit = cached[dev].load(std::memory_order_relaxed);
+        if (hit == 0) {
+            cudaDeviceProp prop{};
+            bool allow = true;
+            if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
+                allow = !hip_detail::parse_gcn_arch_name(prop.gcnArchName).is_rdna1();
+            } else {
+                (void) cudaGetLastError();
+            }
+            hit = allow ? 1 : -1;
+            cached[dev].store(hit, std::memory_order_relaxed);
+        }
+        return hit > 0;
+    }
+    (void) cudaGetLastError();
+#endif
+    return true;
 #else
     static const bool on = [] {
-        const char* v = std::getenv("STRATA_POLY_FULL_GRAPH");
-#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-        if (v && v[0]) return v[0] != '0';
-        return hip_detail::hip_autotune_enabled();
-#elif !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+        const char* v = env::env_str("STRATA_POLY_FULL_GRAPH");
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
         return !(v && v[0] == '0');
 #else
         return v && v[0] == '1';

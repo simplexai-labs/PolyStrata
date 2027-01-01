@@ -8,6 +8,7 @@
 #include "cuda_hw_topo.hpp"
 #include "cuda_sm120_decode_opt_policy.hpp"
 #include "gdn_ro_wide_cuda.cuh"
+#include "hip_hw_topo.hpp"
 #include "hip_mall_io.cuh"
 #include "moe_grouped.hpp"
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
@@ -232,6 +233,55 @@ bool q4_hip_is_wave32() {
     return true;
 #endif
 }
+
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+static hip_detail::HipHwTopo q4_hip_device_topo() noexcept {
+    constexpr int kMaxDevs = 64;
+    static std::atomic<uint64_t> packed[kMaxDevs] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevs) {
+        (void) cudaGetLastError();
+        return {};
+    }
+    uint64_t bits = packed[dev].load(std::memory_order_relaxed);
+    if ((bits & (uint64_t(1) << 63)) == 0u) {
+        cudaDeviceProp p{};
+        uint64_t v = uint64_t(1) << 63;
+        if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+            const auto a = hip_detail::parse_gcn_arch_name(p.gcnArchName);
+            const int cus = (p.warpSize == 32 && p.multiProcessorCount > 0) ? std::min(p.multiProcessorCount, 4095) : 0;
+            const int ws = (p.warpSize > 0) ? std::min(p.warpSize, 255) : 0;
+            if (a.valid && a.major >= 0 && a.major <= 63 && a.minor >= 0 && a.minor <= 15 &&
+                a.stepping >= 0 && a.stepping <= 15) {
+                v |= uint64_t(1);
+                v |= (uint64_t(a.major) & 0x3Fu) << 1;
+                v |= (uint64_t(a.minor) & 0x0Fu) << 7;
+                v |= (uint64_t(a.stepping) & 0x0Fu) << 11;
+            }
+            v |= (uint64_t(cus) & 0xFFFu) << 15;
+            v |= (uint64_t(ws) & 0xFFu) << 27;
+            if (p.integrated != 0) v |= uint64_t(1) << 35;
+        } else {
+            (void) cudaGetLastError();
+        }
+        packed[dev].store(v, std::memory_order_relaxed);
+        bits = v;
+    }
+    hip_detail::HipHwTopo out{};
+    out.arch.valid = (bits & 1u) != 0u;
+    out.arch.major = static_cast<int>((bits >> 1) & 0x3Fu);
+    out.arch.minor = static_cast<int>((bits >> 7) & 0x0Fu);
+    out.arch.stepping = static_cast<int>((bits >> 11) & 0x0Fu);
+    out.cu_count = static_cast<int>((bits >> 15) & 0xFFFu);
+    out.wave_size = static_cast<int>((bits >> 27) & 0xFFu);
+    out.is_integrated = ((bits >> 35) & 1u) != 0u;
+#if defined(_WIN32)
+    out.is_windows = true;
+    out.is_wddm = true;
+#endif
+    return out;
+}
+#endif
 
 __device__ __forceinline__ float block_sum_128(float v, float* part) {
     const int tid = threadIdx.x;
@@ -5294,7 +5344,8 @@ q4_hip_gdn_decode_1launch_kernel(const float* __restrict__ qkv_gate, const float
                 while (__hip_atomic_load(&pair_cnt[hk], __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT) == 0u) {
                     __builtin_amdgcn_s_sleep(1);
                 }
-                __hip_atomic_store(&pair_cnt[hk], 0u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+                __hip_atomic_store(&pair_cnt[hk], 0u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
+                __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
             }
             __syncthreads();
             pst_qk[0] = qs0;
@@ -9996,7 +10047,26 @@ void q4_split_2d(const float* in, float* out_a, float* out_b, int na, int nb, in
 }
 
 #if defined(STRATA_USE_HIP) || defined(__HIPCC__)
-static int q4_hip_cu_count() noexcept;
+template <bool QUANT, int MAX_M>
+int q4_hip_gdn_1launch_occ() noexcept {
+    constexpr int kMaxDevs = 64;
+    static std::atomic<int> cached[kMaxDevs] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevs) {
+        (void) cudaGetLastError();
+        return 0;
+    }
+    const int hit = cached[dev].load(std::memory_order_relaxed);
+    if (hit != 0) return hit > 0 ? hit : 0;
+    int occ = 0;
+    if (hipOccupancyMaxActiveBlocksPerMultiprocessor(
+            &occ, q4_hip_gdn_decode_1launch_kernel<QUANT, 0, MAX_M>, 256, 0) != hipSuccess || occ <= 0) {
+        (void) hipGetLastError();
+        occ = -1;
+    }
+    cached[dev].store(occ, std::memory_order_relaxed);
+    return occ > 0 ? occ : 0;
+}
 #endif
 
 void q4_gdn_decode_fused(const float* qkv_gate, const float* beta_alpha, const float* conv_w,
@@ -10028,9 +10098,21 @@ void q4_gdn_decode_fused(const float* qkv_gate, const float* beta_alpha, const f
         const char* v = std::getenv("STRATA_POLY_HIP_GDN_1LAUNCH");
         return !(v && v[0] == '0');
     }();
+    const auto gdn_1launch_safe = [&](bool quant, int max_m) noexcept -> bool {
+        const auto topo = q4_hip_device_topo();
+        if (!topo.arch.valid || !topo.arch.has_wave32_wmma() ||
+            (topo.is_windows && !topo.arch.is_strix_halo()) || topo.cu_count <= 0) {
+            return false;
+        }
+        const int occ = (max_m == 1)
+                            ? (quant ? q4_hip_gdn_1launch_occ<true, 1>() : q4_hip_gdn_1launch_occ<false, 1>())
+                            : (quant ? q4_hip_gdn_1launch_occ<true, 8>() : q4_hip_gdn_1launch_occ<false, 8>());
+        return hip_detail::hip_coop_spin_kernel_safe(topo, v_heads, occ);
+    };
+    const int max_m = (rows == 1) ? 1 : 8;
     if (hip_gdn_1launch && pair_cnt && rows >= 1 && rows <= 8 && !snap_past && !snap_state &&
         sn_p == 0u && sn_s == 0u && v_heads == 2 * k_heads && k_heads <= 16 &&
-        q4_hip_is_wave32() && q4_hip_cu_count() >= (v_heads / 2)) {
+        q4_hip_is_wave32() && gdn_1launch_safe(out_xq != nullptr, max_m)) {
         const SeqStates no_s{};
         if (rows == 1) {
             if (out_xq)
@@ -15293,36 +15375,18 @@ bool q4_hip_router_bf16_shgate_route(const void* w_gate, const void* w_sh, const
 //   Phase 4 (if QUANT): CTAs 0..63 quantize mixed[t, d] -> out_xq (Q8_1).
 //   Self-reset: 80th exiting CTA clears sync_st[0..3] = 0 via AGENT-scope ACQ_REL atomic.
 
-static int q4_hip_cu_count() noexcept {
-    constexpr int kMaxDevs = 64;
-    static std::atomic<int> cached[kMaxDevs] = {};
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevs) {
-        (void) cudaGetLastError();
-        return 0;
-    }
-    const int hit = cached[dev].load(std::memory_order_relaxed);
-    if (hit != 0) return hit > 0 ? hit : 0;
-    cudaDeviceProp p{};
-    int cus = -1;
-    if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
-        cus = (p.warpSize == 32 && p.multiProcessorCount > 0) ? p.multiProcessorCount : -1;
-    } else {
-        (void) cudaGetLastError();
-    }
-    cached[dev].store(cus, std::memory_order_relaxed);
-    return cus > 0 ? cus : 0;
-}
-
 bool q4_hip_hc_mix_fused_enabled() noexcept {
     static const bool env_off = []() {
         const char* v = std::getenv("STRATA_POLY_HIP_HC_FUSED");
         return v && v[0] == '0';
     }();
     if (env_off) return false;
-    // Cooperative 80-CTA spin-wait kernel (__launch_bounds__(256, 2)) requires >= 80 co-resident CTAs;
-    // enforce CU >= 40 static floor per active device plus live per-kernel occupancy verification at launch.
-    return q4_hip_cu_count() >= 40;
+    // Cooperative 80-CTA spin-wait kernel (__launch_bounds__(256, 2)) requires gfx11+, non-discrete-WDDM
+    // (or Strix Halo UMA), CU >= 40 static floor, plus live per-kernel occupancy verification at launch (#1771).
+    const auto topo = q4_hip_device_topo();
+    if (!topo.arch.valid || !topo.arch.has_wave32_wmma()) return false;
+    if (topo.is_windows && !topo.arch.is_strix_halo()) return false;
+    return topo.cu_count >= 40;
 }
 
 __device__ __forceinline__ void hip_hc_done(unsigned* cnt) {
@@ -15886,13 +15950,14 @@ bool q4_hip_hc_kernel_coresident_80() noexcept {
     }
     const int hit = cached[dev].load(std::memory_order_relaxed);
     if (hit != 0) return hit > 0;
-    const int cus = q4_hip_cu_count();
+    const auto topo = q4_hip_device_topo();
     bool ok = false;
-    if (cus >= 40) {
+    if (topo.arch.valid && topo.arch.has_wave32_wmma() &&
+        (!topo.is_windows || topo.arch.is_strix_halo()) && topo.cu_count >= 40) {
         int occ = 0;
         if (hipOccupancyMaxActiveBlocksPerMultiprocessor(
                 &occ, q4_hip_hc_mix_fused_kernel<CM, MT, Q, P, EX>, 256, 0) == hipSuccess) {
-            ok = (occ > 0) && (static_cast<int64_t>(occ) * static_cast<int64_t>(cus) >= 80);
+            ok = hip_detail::hip_coop_spin_kernel_safe(topo, 80, occ);
         } else {
             (void) hipGetLastError();
         }

@@ -180,6 +180,77 @@ void test_dxgi_throttle_and_win_guards() {
     CHECK(resolve_hip_tier_defaults(lin_g12, HipTierContext{}).suffix_draft_default, "Linux gfx12 keeps suffix_draft");
 }
 
+void test_coop_spin_and_stage_ring_guards() {
+    using namespace strata::poly::hip_detail;
+
+    // #1771: RX 5700 XT (gfx1010, 40 CU) on Windows 10 WDDM must NEVER enter 80-CTA or 32-CTA spin-wait kernels,
+    // and defaults full_graph=false / fold_h2d_in_graph=false.
+    HipHwTopo win_5700xt{};
+    win_5700xt.arch = parse_gcn_arch_name("gfx1010");
+    win_5700xt.cu_count = 40;
+    win_5700xt.is_windows = true;
+    win_5700xt.is_wddm = true;
+    CHECK(win_5700xt.arch.is_rdna1() && !win_5700xt.arch.is_rdna2(), "gfx1010 is RDNA1");
+    CHECK(!hip_coop_spin_kernel_safe(win_5700xt, 80, 2), "Win gfx1010 blocks 80-CTA HC spin kernel");
+    CHECK(!hip_coop_spin_kernel_safe(win_5700xt, 32, 2), "Win gfx1010 blocks 32-CTA GDN 1-launch spin kernel");
+    const auto d5700 = resolve_hip_tier_defaults(win_5700xt, HipTierContext{});
+    CHECK(std::strcmp(d5700.tier_name, "hip-rdna1-win") == 0, "Win gfx1010 tier name");
+    CHECK(!d5700.full_graph && !d5700.fold_h2d_in_graph, "Win gfx1010 disables full_graph & fold_h2d");
+
+    // Linux gfx1010 and gfx1030 (RDNA1/2) also lack gfx11+ WMMA and block cooperative spin-wait kernels.
+    HipHwTopo lin_5700xt = win_5700xt;
+    lin_5700xt.is_windows = false;
+    lin_5700xt.is_wddm = false;
+    CHECK(!hip_coop_spin_kernel_safe(lin_5700xt, 80, 2), "Linux gfx1010 blocks HC spin kernel");
+    CHECK(!hip_coop_spin_kernel_safe(lin_5700xt, 32, 2), "Linux gfx1010 blocks GDN spin kernel");
+
+    HipHwTopo lin_6900xt{};
+    lin_6900xt.arch = parse_gcn_arch_name("gfx1030");
+    lin_6900xt.cu_count = 80;
+    lin_6900xt.is_windows = false;
+    CHECK(lin_6900xt.arch.is_rdna2() && !lin_6900xt.arch.is_rdna1(), "gfx1030 is RDNA2");
+    CHECK(!hip_coop_spin_kernel_safe(lin_6900xt, 80, 2), "Linux gfx1030 blocks HC spin kernel");
+    CHECK(!hip_coop_spin_kernel_safe(lin_6900xt, 32, 2), "Linux gfx1030 blocks GDN spin kernel");
+
+    // Discrete Windows WDDM RDNA3/4 GPUs (shared desktop with DWM) must also block cross-CTA spin-wait kernels.
+    HipHwTopo win_7900xtx{};
+    win_7900xtx.arch = parse_gcn_arch_name("gfx1100");
+    win_7900xtx.cu_count = 96;
+    win_7900xtx.is_windows = true;
+    CHECK(!hip_coop_spin_kernel_safe(win_7900xtx, 80, 2), "Win discrete gfx1100 blocks HC spin kernel");
+    CHECK(!hip_coop_spin_kernel_safe(win_7900xtx, 32, 2), "Win discrete gfx1100 blocks GDN spin kernel");
+
+    HipHwTopo win_9070xt{};
+    win_9070xt.arch = parse_gcn_arch_name("gfx1201");
+    win_9070xt.cu_count = 64;
+    win_9070xt.is_windows = true;
+    CHECK(!hip_coop_spin_kernel_safe(win_9070xt, 80, 2), "Win discrete gfx1201 blocks HC spin kernel");
+
+    // Linux RDNA3/4 and Strix Halo (gfx1151) allow cooperative spin-wait ONLY when occ * cu_count >= grid_ctas.
+    HipHwTopo lin_7900xt = win_7900xtx;
+    lin_7900xt.cu_count = 48;
+    lin_7900xt.is_windows = false;
+    CHECK(!hip_coop_spin_kernel_safe(lin_7900xt, 80, 1), "48 CU * occ=1 < 80 blocks HC spin kernel");
+    CHECK(hip_coop_spin_kernel_safe(lin_7900xt, 80, 2), "48 CU * occ=2 >= 80 allows HC spin kernel on Linux RDNA3");
+
+    HipHwTopo lin_strix_pt{};
+    lin_strix_pt.arch = parse_gcn_arch_name("gfx1150");
+    lin_strix_pt.cu_count = 16;
+    lin_strix_pt.is_windows = false;
+    CHECK(!hip_coop_spin_kernel_safe(lin_strix_pt, 32, 1), "16 CU * occ=1 < 32 prevents v_heads/2 GDN deadlock");
+    CHECK(hip_coop_spin_kernel_safe(lin_strix_pt, 32, 2), "16 CU * occ=2 >= 32 allows GDN 1-launch on Linux gfx1150");
+
+    HipHwTopo win_halo{};
+    win_halo.arch = parse_gcn_arch_name("gfx1151");
+    win_halo.cu_count = 40;
+    win_halo.is_integrated = true;
+    win_halo.is_windows = true;
+    CHECK(hip_coop_spin_kernel_safe(win_halo, 80, 2), "Strix Halo gfx1151 retains 80-CTA HC when occ=2");
+    CHECK(!hip_coop_spin_kernel_safe(win_halo, 80, 1), "Strix Halo gfx1151 blocks 80-CTA HC when occ=1");
+    CHECK(hip_coop_spin_kernel_safe(win_halo, 32, 1), "Strix Halo gfx1151 retains 32-CTA GDN when occ=1 (40>=32)");
+
+}
+
 }  // namespace
 
 int main() {
@@ -188,6 +259,7 @@ int main() {
     test_defer_ple_predicate();
     test_tlb_flush_sizes();
     test_dxgi_throttle_and_win_guards();
+    test_coop_spin_and_stage_ring_guards();
     if (g_fail != 0) {
         std::fprintf(stderr, "hip_hw_topo_test: %d failure(s)\n", g_fail);
         return 1;

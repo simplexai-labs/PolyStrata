@@ -25,6 +25,8 @@ struct HipGfxArch {
     constexpr int packed() const noexcept { return valid ? (major * 100 + minor * 10 + stepping) : 0; }
     constexpr bool is_gfx11() const noexcept { return valid && major == 11; }
     constexpr bool is_gfx12() const noexcept { return valid && major == 12; }
+    constexpr bool is_rdna1() const noexcept { return valid && major == 10 && minor == 1; }
+    constexpr bool is_rdna2() const noexcept { return valid && major == 10 && minor == 3; }
     constexpr bool is_gfx906() const noexcept { return valid && major == 9 && minor == 0 && stepping == 6; }
     constexpr bool is_strix_halo() const noexcept { return valid && major == 11 && minor == 5 && stepping == 1; }
     constexpr bool is_strix_point() const noexcept { return valid && major == 11 && minor == 5 && stepping == 0; }
@@ -137,6 +139,20 @@ inline constexpr bool is_hip_strix_halo_uma(const HipHwTopo& t) noexcept {
     return t.arch.is_strix_halo();
 }
 
+/// True when an AMD HIP GPU can safely execute a cross-CTA cooperative spin-wait barrier kernel
+/// (`__builtin_amdgcn_s_sleep` waiting on peer CTAs) without deadlocking or tripping Windows TDR (#1771).
+/// Requires RDNA3/4 (`gfx11+`), verified live co-residency (`max_active_blocks_per_cu * cu_count >= grid_ctas`),
+/// and excludes discrete Windows WDDM cards whose desktop compositor (DWM) can hold CU wave slots mid-step.
+/// Strix Halo (`gfx1151`) UMA retains cooperative launch whenever live co-residency holds.
+inline constexpr bool hip_coop_spin_kernel_safe(const HipHwTopo& topo, int grid_ctas,
+                                                int max_active_blocks_per_cu) noexcept {
+    if (!topo.arch.valid || !topo.arch.has_wave32_wmma()) return false;
+    if (topo.cu_count <= 0 || grid_ctas <= 0 || max_active_blocks_per_cu <= 0) return false;
+    if (topo.is_windows && !topo.arch.is_strix_halo()) return false;
+    return static_cast<int64_t>(max_active_blocks_per_cu) * static_cast<int64_t>(topo.cu_count) >=
+           static_cast<int64_t>(grid_ctas);
+}
+
 /// Centralized resolution of HIP runtime defaults across Strix Halo (Linux & Win32 WDDM)
 /// and discrete RDNA1-4 / gfx906 GPUs. Pure function; zero side effects.
 inline HipTierDefaults resolve_hip_tier_defaults(const HipHwTopo& topo, const HipTierContext& ctx,
@@ -172,6 +188,10 @@ inline HipTierDefaults resolve_hip_tier_defaults(const HipHwTopo& topo, const Hi
         d.tier_name = topo.arch.is_gfx12() ? "hip-rdna4" : "hip-rdna3";
         d.full_graph = true;
         d.dcut_min_slope = 0.22;
+    } else if (topo.is_windows && topo.arch.is_rdna1()) {
+        d.tier_name = "hip-rdna1-win";
+        d.full_graph = false;
+        d.dcut_min_slope = 0.20;
     } else {
         d.tier_name = "hip-generic";
         d.full_graph = true;
