@@ -253,14 +253,14 @@ block_scores_bf16_kernel(const float* __restrict__ idx_q, const float* __restric
     }
     extern __shared__ __align__(16) uint16_t ksm[];
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5, gid = lane >> 2, lid = lane & 3;
-    const int q0 = (int) blockIdx.y * BF_QT;
+    const int q0 = (int) blockIdx.x * BF_QT;
     if (q0 >= rows) return;
     const long long p0 = at ? at[0] : pos;
     const int q_end = min(q0 + BF_QT, rows);
     const long long hi_nv = (p0 + q_end) / idx_block;
     const int64_t hi = min((int64_t) max_blocks, (int64_t) hi_nv);
-    const int64_t first = (int64_t) blockIdx.x * BF_NB;
-    const int64_t stride = (int64_t) gridDim.x * BF_NB;
+    const int64_t first = (int64_t) blockIdx.y * BF_NB;
+    const int64_t stride = (int64_t) gridDim.y * BF_NB;
     const float inv_sqrt_d = rsqrtf((float) IDX_DIM);
     const float NEG = sel_neg_inf();
 
@@ -397,7 +397,7 @@ block_scores_tc_kernel(const float* __restrict__ idx_q, const float* __restrict_
     float* sK = sm + TC_QT * TC_QS;
     __shared__ long long s_nbid[TC_QT];
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5, gid = lane >> 2, tig = lane & 3;
-    const int q0 = (int) blockIdx.y * TC_QT;
+    const int q0 = (int) blockIdx.x * TC_QT;
     if (q0 >= rows) return;
     const long long p0 = at ? at[0] : pos;
     const float inv_sqrt_d = rsqrtf((float) IDX_DIM);
@@ -420,7 +420,7 @@ block_scores_tc_kernel(const float* __restrict__ idx_q, const float* __restrict_
     const int64_t hi = min((int64_t) max_blocks, (int64_t) hi_nbid);
 
     for (int it = 0; it < TC_ITER; ++it) {
-        const int64_t b0 = ((int64_t) blockIdx.x * TC_ITER + it) * TC_NB;
+        const int64_t b0 = ((int64_t) blockIdx.y * TC_ITER + it) * TC_NB;
         if (b0 >= max_blocks) break;
         if (b0 >= hi) {
             const int nb_here = (int) min((int64_t) TC_NB, (int64_t) max_blocks - b0);
@@ -1804,9 +1804,9 @@ bool q4_qsa_score_v2(const float* idx_q, const float* idx_pool, float* score, in
     if (major < 8) return false;
 
     if (mode == 2) {
-        // 3xTF32 Tensor Core prompt scorer (near-FP32 exactness).
+        // 3xTF32 Tensor Core prompt scorer (near-FP32 exactness, tile-first L2 grid).
         const int per = TC_NB * TC_ITER;
-        const dim3 grid((unsigned) ((max_blocks + per - 1) / per), (unsigned) ((rows + TC_QT - 1) / TC_QT));
+        const dim3 grid((unsigned) ((rows + TC_QT - 1) / TC_QT), (unsigned) ((max_blocks + per - 1) / per));
         if (two_seg) {
             if (!tc_score_ready<true>(dev)) return false;
             block_scores_tc_kernel<true><<<grid, 128, TC_SMEM, st>>>(
@@ -1841,11 +1841,11 @@ bool q4_qsa_score_v2(const float* idx_q, const float* idx_pool, float* score, in
     if (stripes > std::max(1, stages / 8)) stripes = std::max(1, stages / 8);
     if (stripes < 1) stripes = 1;
     if (two_seg) {
-        block_scores_bf16_kernel<true><<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, st>>>(
+        block_scores_bf16_kernel<true><<<dim3((unsigned) tiles, (unsigned) stripes), 256, BF_SMEM, st>>>(
             idx_q, idx_pool, pfx_pool, pfx_blocks, score, score_stride, max_blocks,
             idx_block, (long long) pos, at, rows);
     } else {
-        block_scores_bf16_kernel<false><<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, st>>>(
+        block_scores_bf16_kernel<false><<<dim3((unsigned) tiles, (unsigned) stripes), 256, BF_SMEM, st>>>(
             idx_q, idx_pool, nullptr, 0, score, score_stride, max_blocks,
             idx_block, (long long) pos, at, rows);
     }

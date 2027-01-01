@@ -382,7 +382,7 @@ block_scores_f16acc_bf16out_kernel(const float* __restrict__ idx_q,
     const int warp = t >> 5;
     const int gid = lane >> 2;
     const int lid = lane & 3;
-    const int q0 = static_cast<int>(blockIdx.y) * ADA_QT;
+    const int q0 = static_cast<int>(blockIdx.x) * ADA_QT;
     if (q0 >= rows) return;
     const int q_end = (q0 + ADA_QT < rows) ? (q0 + ADA_QT) : rows;
     const long long hi_num = pos + static_cast<long long>(q_end);
@@ -391,8 +391,8 @@ block_scores_f16acc_bf16out_kernel(const float* __restrict__ idx_q,
     const int64_t hi = (hi_clamped < static_cast<int64_t>(max_blocks))
                            ? hi_clamped
                            : static_cast<int64_t>(max_blocks);
-    const int64_t first = static_cast<int64_t>(blockIdx.x) * ADA_NB;
-    const int64_t stride = static_cast<int64_t>(gridDim.x) * ADA_NB;
+    const int64_t first = static_cast<int64_t>(blockIdx.y) * ADA_NB;
+    const int64_t stride = static_cast<int64_t>(gridDim.y) * ADA_NB;
     const float inv_sqrt_d = rsqrtf(static_cast<float>(IDX_DIM));
     const float NEG = sel_neg_inf();
     const uint16_t NEG_BF16 = 0xFF80u;
@@ -983,7 +983,8 @@ bool q4_qsa_score_bf16_topk_run(const float* idx_q, const void* idx_pool,
         if (c_nv_max > static_cast<int64_t>(top_blocks)) {
             const int tiles = (cm + ADA_QT - 1) / ADA_QT;
             const int stripes = pick_stripes_w1_fit(tiles, stages, sms);
-            const dim3 grid(static_cast<unsigned>(stripes), static_cast<unsigned>(tiles));
+            // Tile-first grid: concurrent query tiles share each key stripe in L2 (0-ULP identical).
+            const dim3 grid(static_cast<unsigned>(tiles), static_cast<unsigned>(stripes));
             if (pool_f16) {
                 if (two_seg) {
                     block_scores_f16acc_bf16out_kernel<true, true><<<grid, ADA_THREADS, ADA_SMEM, st>>>(

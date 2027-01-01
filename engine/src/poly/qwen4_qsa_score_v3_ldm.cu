@@ -144,7 +144,7 @@ block_scores_bf16_v3_ldm_kernel(const float* __restrict__ idx_q,
     const int warp = t >> 5;
     const int gid = lane >> 2;
     const int lid = lane & 3;
-    const int q0 = static_cast<int>(blockIdx.y) * BF_QT;
+    const int q0 = static_cast<int>(blockIdx.x) * BF_QT;
     if (q0 >= rows) return;
     const int q_end = (q0 + BF_QT < rows) ? (q0 + BF_QT) : rows;
     const long long hi_nv = (pos + static_cast<long long>(q_end)) / static_cast<long long>(idx_block);
@@ -152,8 +152,8 @@ block_scores_bf16_v3_ldm_kernel(const float* __restrict__ idx_q,
     const int64_t hi = (hi_clamped < static_cast<int64_t>(max_blocks))
                            ? hi_clamped
                            : static_cast<int64_t>(max_blocks);
-    const int64_t first = static_cast<int64_t>(blockIdx.x) * BF_NB;
-    const int64_t stride = static_cast<int64_t>(gridDim.x) * BF_NB;
+    const int64_t first = static_cast<int64_t>(blockIdx.y) * BF_NB;
+    const int64_t stride = static_cast<int64_t>(gridDim.y) * BF_NB;
     const float inv_sqrt_d = rsqrtf(static_cast<float>(IDX_DIM));
     const float NEG = sel_neg_inf();
 
@@ -492,7 +492,8 @@ bool launch_v3_ldm_score(const float* idx_q, const uint16_t* bf16_buf,
     int stripes = (4 * sms + tiles - 1) / tiles;
     if (stripes > std::max(1, stages / 8)) stripes = std::max(1, stages / 8);
     if (stripes < 1) stripes = 1;
-    block_scores_bf16_v3_ldm_kernel<<<dim3(static_cast<unsigned>(stripes), static_cast<unsigned>(tiles)),
+    // Tile-first grid: concurrent query tiles share each key stripe in L2 (0-ULP identical).
+    block_scores_bf16_v3_ldm_kernel<<<dim3(static_cast<unsigned>(tiles), static_cast<unsigned>(stripes)),
                                       256, V3_LDM_SMEM, st>>>(
         idx_q, bf16_buf, score, score_stride, max_blocks, idx_block, static_cast<long long>(pos), rows);
     if (cudaGetLastError() != cudaSuccess) {

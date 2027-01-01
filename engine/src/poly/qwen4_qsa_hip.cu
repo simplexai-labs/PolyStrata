@@ -152,7 +152,8 @@ q4_qsa_score_wmma_kernel(const float* __restrict__ idx_q, const float* __restric
 #endif
     const int l16 = lane & 15;
     const int g = lane >> 4;
-    const int q0 = (int) blockIdx.y * kCTAQueries;
+    // Tile-first grid: concurrent query tiles share each key stripe in L2/MALL (0-ULP identical).
+    const int q0 = (int) blockIdx.x * kCTAQueries;
     const long long p0 = at ? at[0] : pos;
     const int q_end = min(q0 + kCTAQueries, rows);
     const long long hi_nv = (p0 + q_end) / idx_block;      // max valid blocks for any query in this CTA
@@ -224,7 +225,7 @@ q4_qsa_score_wmma_kernel(const float* __restrict__ idx_q, const float* __restric
     // Cooperative K-loader coordinates: 8 threads per key block x 4 float4s = 128 floats (512 B coalesced!).
     const int kb_ld = t >> 3;          // 0..31 (key block in 32-block chunk)
     const int d_ld = (t & 7) * 16;     // 0, 16, ..., 112 (16 floats = 4 x float4 per thread)
-    const int key_base = (int) blockIdx.x * (kScChunks * kScKT);
+    const int key_base = (int) blockIdx.y * (kScChunks * kScKT);
     const int key_end = min(key_base + kScChunks * kScKT, max_blocks);
 
     for (int c = 0; c < kScChunks; ++c) {
@@ -840,13 +841,13 @@ bool q4_qsa_score_hip(const float* idx_q, const float* idx_pool, float* score, i
     if ((reinterpret_cast<uintptr_t>(idx_q) & 15u) != 0 || (reinterpret_cast<uintptr_t>(idx_pool) & 15u) != 0)
         return false;
 
-    const unsigned gx = (unsigned) ((max_blocks + kScChunks * kScKT - 1) / (kScChunks * kScKT));
+    const unsigned gy = (unsigned) ((max_blocks + kScChunks * kScKT - 1) / (kScChunks * kScKT));
     if (idx_heads == 4) {
-        const unsigned gy = (unsigned) ((rows + 32 - 1) / 32);
+        const unsigned gx = (unsigned) ((rows + 32 - 1) / 32);
         q4_qsa_score_wmma_kernel<4><<<dim3(gx, gy), 256, 0, cs(stream)>>>(
             idx_q, idx_pool, score, score_stride, max_blocks, rows, idx_block, (long long) pos, at);
     } else {
-        const unsigned gy = (unsigned) ((rows + 16 - 1) / 16);
+        const unsigned gx = (unsigned) ((rows + 16 - 1) / 16);
         q4_qsa_score_wmma_kernel<8><<<dim3(gx, gy), 256, 0, cs(stream)>>>(
             idx_q, idx_pool, score, score_stride, max_blocks, rows, idx_block, (long long) pos, at);
     }
