@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from serve.server_parts.base import _srv
+from serve.server_parts.monitor_json import MONITOR_CHARS, dump_bounded
 from serve.server_parts import duplex_session as _duplex_session, duplex_ws as _duplex_ws
 
 _CLIENT_WATCH_INTERVAL_S = 0.2
@@ -794,10 +795,10 @@ def make_handler(svc: Service):
                 obj = {"type": "error", **obj, "error": error, "request_id": request_id}
                 headers = {**(headers or {}), "request-id": request_id}
             if self.record is not None:
+                preview, truncated = dump_bounded(obj, MONITOR_CHARS, indent=2)
                 with svc.status_lock:
                     self.record["http_status"] = code
-                    raw = json.dumps(obj, ensure_ascii=False, indent=2)
-                    self.record.update(response=raw[:262144], response_truncated=len(raw) > 262144)
+                    self.record.update(response=preview, response_truncated=truncated)
                     for key in ("error", "usage", "timings"):
                         if key in obj:
                             self.record[key] = obj[key]
@@ -2064,9 +2065,16 @@ def make_handler(svc: Service):
                         with svc.status_lock:
                             for name, value in (("output", content), ("reasoning", reasoning)):
                                 if value:
-                                    combined = self.record[name] + value
-                                    self.record[name] = combined[:262144]
-                                    self.record[name + "_truncated"] |= len(combined) > 262144
+                                    cur = self.record[name]
+                                    if len(cur) >= MONITOR_CHARS:
+                                        self.record[name + "_truncated"] = True
+                                    else:
+                                        rem = MONITOR_CHARS - len(cur)
+                                        if len(value) > rem:
+                                            self.record[name] = cur + value[:rem]
+                                            self.record[name + "_truncated"] = True
+                                        else:
+                                            self.record[name] = cur + value
                             if usage:
                                 self.record["usage"] = usage
                             if timings:
