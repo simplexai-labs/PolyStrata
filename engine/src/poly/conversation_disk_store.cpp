@@ -2028,12 +2028,16 @@ bool DiskConversationStore::switch_identity(uint64_t new_identity, std::string& 
             if (queue_.empty()) gc_locked(0);
             unlink_unread_locked();
         } else {
+            unlink_unread_locked();
             opts_.identity = new_identity;
             identity_.store(new_identity, std::memory_order_release);
             ++revision_;
             entries_.clear();
             parts_.clear();
-            unlinked_.clear();
+            for (auto it = unlinked_.begin(); it != unlinked_.end(); ) {
+                if (reading_.find(*it) == reading_.end()) it = unlinked_.erase(it);
+                else ++it;
+            }
             ok = index_directory_locked(error);
             if (ok) {
                 gc_locked(opts_.orphan_age_s);
