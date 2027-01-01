@@ -1,5 +1,5 @@
-// terminal/tools/omni/t2w_conformer_cuda.hpp - Pure C++ opaque bridge for T2wConformer CUDA backend.
-// Intentionally free of CUDA headers so t2w_conformer.cpp stays plain C++17 clean.
+// terminal/tools/omni/t2w_conformer_gpu.hpp - Pure C++ opaque bridge for the T2wConformer GPU (CUDA/HIP) backend.
+// Intentionally free of GPU runtime headers so t2w_conformer.cpp stays plain C++17 clean.
 #pragma once
 
 #include <cstddef>
@@ -9,7 +9,7 @@
 
 namespace strata_omni {
 
-struct T2wConfCudaConvLayout {
+struct T2wConfGpuConvLayout {
     int kernel_size = 0;
     int in_ch = 0;
     int out_ch = 0;
@@ -17,7 +17,7 @@ struct T2wConfCudaConvLayout {
     size_t bias = 0;    // [Cout]
 };
 
-struct T2wConfCudaLayerLayout {
+struct T2wConfGpuLayerLayout {
     size_t norm_mha_w = 0;  // [512]
     size_t norm_mha_b = 0;  // [512]
     size_t q_w = 0;         // [512, 512]
@@ -39,7 +39,7 @@ struct T2wConfCudaLayerLayout {
     size_t ff_w2_b = 0;     // [512]
 };
 
-struct T2wConfCudaLayout {
+struct T2wConfGpuLayout {
     int d_model = 0;
     int ffn_dim = 0;
     int n_heads = 0;
@@ -52,36 +52,36 @@ struct T2wConfCudaLayout {
     size_t embed_lin_b = 0;     // [512]
     size_t embed_ln_w = 0;      // [512]
     size_t embed_ln_b = 0;      // [512]
-    T2wConfCudaConvLayout pre_conv1;  // K=4, 512->512
-    T2wConfCudaConvLayout pre_conv2;  // K=3, 512->512
-    std::vector<T2wConfCudaLayerLayout> enc_layers_layout;
-    T2wConfCudaConvLayout up_conv;    // K=5, 512->512
+    T2wConfGpuConvLayout pre_conv1;  // K=4, 512->512
+    T2wConfGpuConvLayout pre_conv2;  // K=3, 512->512
+    std::vector<T2wConfGpuLayerLayout> enc_layers_layout;
+    T2wConfGpuConvLayout up_conv;    // K=5, 512->512
     size_t up_embed_lin_w = 0;  // [512, 512]
     size_t up_embed_lin_b = 0;  // [512]
     size_t up_embed_ln_w = 0;   // [512]
     size_t up_embed_ln_b = 0;   // [512]
-    std::vector<T2wConfCudaLayerLayout> up_enc_layers_layout;
+    std::vector<T2wConfGpuLayerLayout> up_enc_layers_layout;
     size_t after_norm_w = 0;    // [512]
     size_t after_norm_b = 0;    // [512]
     size_t encoder_proj_w = 0;  // [80, 512]
     size_t encoder_proj_b = 0;  // [80]
 };
 
-class T2wConformerCuda;
+class T2wConformerGpu;
 
-bool t2w_conformer_cuda_is_available();
+bool t2w_conformer_gpu_is_available();
 
-T2wConformerCuda* t2w_conformer_cuda_create(const std::vector<uint8_t>& weight_arena,
-                                            const T2wConfCudaLayout& layout,
+T2wConformerGpu* t2w_conformer_gpu_create(const std::vector<uint8_t>& weight_arena,
+                                            const T2wConfGpuLayout& layout,
                                             std::string& err);
 
-void t2w_conformer_cuda_destroy(T2wConformerCuda* state);
+void t2w_conformer_gpu_destroy(T2wConformerGpu* state);
 
-size_t t2w_conformer_cuda_alloc_bytes(const T2wConformerCuda* state);
+size_t t2w_conformer_gpu_alloc_bytes(const T2wConformerGpu* state);
 
 // prompt_k_packed / prompt_v_packed have size 10 (6 token-rate + 4 mel-rate).
 // Each layer is head-major [H=8, valid_t, HD=64] with valid_t = prompt_frames/2 (l < 6) or prompt_frames (l >= 6).
-bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
+bool t2w_conformer_gpu_init_prompt_cache(T2wConformerGpu* state,
                                           const float* cnn_cache1,
                                           size_t cnn1_floats,
                                           const float* cnn_cache2,
@@ -91,9 +91,9 @@ bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
                                           int prompt_frames,
                                           std::string& err);
 
-bool t2w_conformer_cuda_reset_to_prompt(T2wConformerCuda* state, std::string& err);
+bool t2w_conformer_gpu_reset_to_prompt(T2wConformerGpu* state, std::string& err);
 
-bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
+bool t2w_conformer_gpu_encode_chunk(T2wConformerGpu* state,
                                      const float* xs_f32,
                                      int T_in,
                                      bool is_final,

@@ -24,14 +24,14 @@ public:
     // Returns true if Metal + MPS device is available on this host.
     static bool metal_available();
 
-    // Returns true if an NVIDIA CUDA device is available in this build.
-    static bool cuda_available();
+    // Returns true if a GPU device is available in this build (CUDA or HIP).
+    static bool gpu_available();
 
     // Loads flow_matching.gguf weights; if use_metal is true on Apple Silicon, prepares Metal MPS/MSL pipelines.
     bool load(const std::string& flow_matching_gguf, bool use_metal, std::string& err);
 
-    // Loads flow_matching.gguf weights onto NVIDIA CUDA/cuBLAS (FP16 blocks, FP32 in_proj/final & IO).
-    bool load_cuda(const std::string& flow_matching_gguf, std::string& err);
+    // Loads flow_matching.gguf weights onto the GPU (CUDA/cuBLAS or HIP/hipBLAS; FP16 blocks, FP32 in_proj/final & IO).
+    bool load_gpu(const std::string& flow_matching_gguf, std::string& err);
 
     // Initializes persistent prompt caches from prompt_cache.gguf tensors (GGML layout from T2wConformer::prompt_info()).
     // est_cnn_cache: [1024, 2, n_timesteps * 16, 2]
@@ -42,9 +42,9 @@ public:
 
     bool is_loaded() const;
     bool using_metal() const;
-    bool using_cuda() const;
+    bool using_gpu() const;
     size_t gpu_alloc_bytes() const;
-    void set_cuda_graph_enabled(bool enabled);
+    void set_gpu_graph_enabled(bool enabled);
     int n_timesteps() const;
     int prompt_frames() const;
     int current_cache_frames() const;

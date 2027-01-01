@@ -2722,6 +2722,14 @@ class TestDuplexHttpAndE2E(unittest.TestCase):
                             self.assertTrue(a.has_audio and not a.has_tts and not a.has_t2w)
                             self.assertTrue((not b.has_audio) and b.has_tts and b.has_t2w)
 
+            # AMD HIP on a small card uses the single process too (VRAM from the KFD topology).
+            for total_mib, expect_single in ((8192, True), (24576, False)):
+                with self.subTest(hip_total_mib=total_mib):
+                    with mock.patch("serve.server_parts.duplex_bridges._detect_cuda_total_mib", return_value=None), \
+                            mock.patch("serve.server_parts.duplex_bridges._detect_hip_total_mib", return_value=total_mib):
+                        a, b = split_audio_and_acoustic_bridges(fake_svc)
+                    self.assertEqual(a is b, expect_single)
+
             # macOS skips VRAM detection and retains dual-process split.
             with mock.patch("serve.server_parts.duplex_bridges.sys.platform", "darwin"):
                 with mock.patch(
@@ -3267,6 +3275,31 @@ class TestDuplexHttpAndE2E(unittest.TestCase):
             self.assertEqual(err_ev["type"], "error")
             self.assertIn("audio boom", err_ev["message"])
             self.assertEqual((shm_entry.retain_calls, shm_entry.release_calls, shm_entry.refcount), (1, 1, 0))
+
+    def test_omni_child_env_passes_config_lib_dirs_and_env(self):
+        import types
+        from unittest import mock
+        from serve.server_parts import duplex_bridges as db
+
+        with tempfile.TemporaryDirectory() as td:
+            md = Path(td)
+            rocm = md / "rocm" / "lib"
+            rocm.mkdir(parents=True)
+            cfg = {"lib_dirs": [str(rocm), str(md / "missing")], "env": {"HIP_VISIBLE_DEVICES": "0", "OMNI_X": "1"}}
+            svc = SimpleNamespace(cfg=cfg)
+            with mock.patch.dict(sys.modules, {"serve.server": None, "__main__": types.SimpleNamespace()}):
+                with mock.patch.dict(os.environ, {"LD_LIBRARY_PATH": "/old/lib"}):
+                    env = db._omni_child_env(svc)
+            self.assertIsNotNone(env)
+            assert env is not None
+            parts = env["LD_LIBRARY_PATH"].split(os.pathsep)
+            self.assertEqual(parts[0], str(rocm))
+            self.assertEqual(parts[-1], "/old/lib")
+            self.assertEqual(env["HIP_VISIBLE_DEVICES"], "0")
+            self.assertEqual(env["OMNI_X"], "1")
+            client = db.OmniSidecarClient(env=env)
+            self.assertEqual(client._env_overrides["HIP_VISIBLE_DEVICES"], "0")
+            self.assertIsNone(db._omni_child_env(SimpleNamespace()))
 
 
 if __name__ == "__main__":

@@ -897,6 +897,48 @@ def discover_t2w_dir(svc: Any) -> Path | None:
     return None
 
 
+def _service_cfg(svc: Any) -> dict | None:
+    """The run config of a Service-like object, or the JSON at its config_path."""
+    cfg = getattr(svc, "cfg", None) or getattr(svc, "config", None)
+    if isinstance(cfg, dict):
+        return cfg
+    cfg_path = getattr(svc, "config_path", None)
+    if cfg_path:
+        try:
+            loaded = json.loads(Path(str(cfg_path)).read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                return loaded
+        except (OSError, ValueError, TypeError):
+            pass
+    return None
+
+
+def _omni_child_env(svc: Any) -> dict[str, str] | None:
+    """Environment for the strata-omni sidecar: the engine's own child environment (ROCm/CUDA library folders from
+    the config's lib_dirs, the selected GPU, config env) when the server module is loaded, else a lib_dirs fallback."""
+    cfg = _service_cfg(svc)
+    if not isinstance(cfg, dict):
+        return None
+    mod = sys.modules.get("serve.server") or sys.modules.get("__main__")
+    fn = getattr(mod, "child_env", None) if mod is not None else None
+    if callable(fn):
+        try:
+            env = fn(cfg)
+            if isinstance(env, dict):
+                return {str(k): str(v) for k, v in env.items()}
+        except Exception:
+            pass
+    out: dict[str, str] = {}
+    dirs = [str(d) for d in (cfg.get("lib_dirs") or []) if Path(d).is_dir()]
+    if dirs:
+        var = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+        cur = os.environ.get(var, "")
+        out[var] = os.pathsep.join(dirs + ([cur] if cur else []))
+    for k, v in (cfg.get("env") or {}).items():
+        out[str(k)] = str(v)
+    return out
+
+
 class OmniSidecarClient:
     """On-demand resident `strata-omni --serve` client with strict timeouts and lock-free `close()`."""
 
@@ -908,8 +950,9 @@ class OmniSidecarClient:
         projector_gguf: Path | str | None = None,
         *,
         t2w_dir: Path | str | None = None,
-        timeout_s: float = 15.0,
+        timeout_s: float = 180.0,
         startup_timeout_s: float | None = None,
+        env: dict[str, str] | None = None,
     ):
         self._exe = Path(omni_exe) if omni_exe else None
         self._audio_gguf = Path(audio_gguf) if audio_gguf else None
@@ -917,6 +960,7 @@ class OmniSidecarClient:
         self._projector_gguf = Path(projector_gguf) if projector_gguf else None
         self._t2w_dir = Path(t2w_dir) if t2w_dir else None
         self._t2w_ready: bool | None = None
+        self._env_overrides = dict(env or {})
         self._supports_pcm16: bool = False
         self._timeout_s = max(0.05, float(timeout_s))
         self._startup_timeout_s = (
@@ -947,6 +991,7 @@ class OmniSidecarClient:
             tts_gguf=tts_gguf,
             projector_gguf=projector_gguf,
             t2w_dir=discover_t2w_dir(svc),
+            env=_omni_child_env(svc),
         )
 
     @property
@@ -1066,6 +1111,7 @@ class OmniSidecarClient:
             cmd += ["--t2w-dir", str(self._t2w_dir)]
         from strata_control.childenv import quiet_crash_env, windows_no_window_kwargs
         env = quiet_crash_env(dict(os.environ))
+        env.update(self._env_overrides)
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -1556,16 +1602,7 @@ def _detect_cuda_total_mib(svc: Any) -> int | None:
     """Return total VRAM in MiB for the active CUDA device, or None when unknown/non-CUDA/macOS."""
     if sys.platform == "darwin":
         return None
-    cfg = getattr(svc, "cfg", None) or getattr(svc, "config", None)
-    if not isinstance(cfg, dict):
-        cfg_path = getattr(svc, "config_path", None)
-        if cfg_path:
-            try:
-                loaded = json.loads(Path(str(cfg_path)).read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    cfg = loaded
-            except (OSError, ValueError, TypeError):
-                cfg = None
+    cfg = _service_cfg(svc)
     if isinstance(cfg, dict):
         cfg_env = cfg.get("env")
         has_explicit_gpu = (
@@ -1615,6 +1652,47 @@ def _detect_cuda_total_mib(svc: Any) -> int | None:
         return None
 
 
+def _detect_hip_total_mib(svc: Any) -> int | None:
+    """Linux AMD: total VRAM in MiB of the configured HIP card, from the kernel's KFD topology (the same order the
+    HIP runtime numbers the cards), or None when unknown or not an HIP config."""
+    if not sys.platform.startswith("linux"):
+        return None
+    cfg = _service_cfg(svc)
+    if not isinstance(cfg, dict) or cfg.get("backend") != "hip":
+        return None
+    try:
+        gpus = cfg.get("gpus")
+        if isinstance(gpus, list) and len(gpus) > 1:
+            return None
+        if isinstance(gpus, list) and gpus:
+            want = int(gpus[0])
+        elif cfg.get("gpu") not in (None, ""):
+            want = int(cfg["gpu"])
+        elif cfg.get("hip_ordinal") not in (None, ""):
+            want = int(cfg["hip_ordinal"])
+        else:
+            want = 0
+        base = Path("/sys/class/kfd/kfd/topology/nodes")
+        cards: list[int] = []
+        for node in sorted((x for x in base.iterdir() if x.name.isdigit()), key=lambda x: int(x.name)):
+            try:
+                props: dict[str, str] = {}
+                for line in (node / "properties").read_text().splitlines():
+                    k, _, v = line.partition(" ")
+                    props[k] = v.strip()
+                if int(props.get("gfx_target_version") or 0) == 0 or int(props.get("simd_count") or 0) == 0:
+                    continue
+                dev = Path(f"/sys/class/drm/renderD{props.get('drm_render_minor', '')}/device")
+                cards.append(int((dev / "mem_info_vram_total").read_text()))
+            except (OSError, ValueError):
+                continue
+        if 0 <= want < len(cards):
+            return cards[want] >> 20
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def split_audio_and_acoustic_bridges(svc: Any) -> tuple[OmniSidecarClient, OmniSidecarClient]:
     """Build dual-process `(omni_audio, omni_acoustic)` bridges when both roles have weights and VRAM allows.
 
@@ -1630,13 +1708,17 @@ def split_audio_and_acoustic_bridges(svc: Any) -> tuple[OmniSidecarClient, OmniS
     has_acoustic = exe is not None and (tts_gguf is not None or t2w_dir is not None)
     if has_audio and has_acoustic:
         total_mib = _detect_cuda_total_mib(svc) if sys.platform != "darwin" else None
+        if total_mib is None and sys.platform != "darwin":
+            total_mib = _detect_hip_total_mib(svc)
         if not (total_mib is not None and 0 < total_mib < _DUAL_OMNI_MIN_VRAM_MIB):
-            omni_audio = OmniSidecarClient(omni_exe=exe, audio_gguf=audio_gguf)
+            child_env = _omni_child_env(svc)
+            omni_audio = OmniSidecarClient(omni_exe=exe, audio_gguf=audio_gguf, env=child_env)
             omni_acoustic = OmniSidecarClient(
                 omni_exe=exe,
                 tts_gguf=tts_gguf,
                 projector_gguf=projector_gguf,
                 t2w_dir=t2w_dir,
+                env=child_env,
             )
             return (omni_audio, omni_acoustic)
     single = OmniSidecarClient(
@@ -1645,5 +1727,6 @@ def split_audio_and_acoustic_bridges(svc: Any) -> tuple[OmniSidecarClient, OmniS
         tts_gguf=tts_gguf,
         projector_gguf=projector_gguf,
         t2w_dir=t2w_dir,
+        env=_omni_child_env(svc),
     )
     return (single, single)

@@ -1,7 +1,7 @@
-// terminal/tools/omni/t2w_conformer_cuda.cu - NVIDIA CUDA/cuBLAS backend for T2wConformer
+// terminal/tools/omni/t2w_conformer_gpu.cu - GPU (CUDA/cuBLAS or HIP/hipBLAS) backend for T2wConformer.
 // (FP16 GEMM/conv weights & FP16 KV caches; FP32 norms, biases, pos_bias, PE, CNN caches, activations, and softmax).
-#include "t2w_conformer_cuda.hpp"
-#include "omni_cuda_internal.hpp"
+#include "t2w_conformer_gpu.hpp"
+#include "omni_gpu_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,14 +18,14 @@ namespace strata_omni {
 
 namespace {
 
-using cuda_detail::align256;
-using cuda_detail::checked_mul_size;
-using cuda_detail::cuda_check;
-using cuda_detail::float_to_half_clamped;
-using cuda_detail::gemm_f16_f32;
-using cuda_detail::validate_mat_f32;
-using cuda_detail::validate_vec_f32;
-using cuda_detail::warp_sum_f32;
+using gpu_detail::align256;
+using gpu_detail::checked_mul_size;
+using gpu_detail::gpu_check;
+using gpu_detail::float_to_half_clamped;
+using gpu_detail::gemm_f16_f32;
+using gpu_detail::validate_mat_f32;
+using gpu_detail::validate_vec_f32;
+using gpu_detail::warp_sum_f32;
 
 constexpr int kDModel = 512;
 constexpr int kFfnDim = 2048;
@@ -364,20 +364,20 @@ size_t pack_f16_mat(std::vector<uint8_t>& dst, const uint8_t* src_base, size_t o
 }
 
 bool validate_conv_layout(size_t arena_bytes,
-                          const T2wConfCudaConvLayout& l,
+                          const T2wConfGpuConvLayout& l,
                           int exp_k,
                           int exp_cin,
                           int exp_cout,
                           const char* what,
                           std::string& err) {
     if (l.kernel_size != exp_k || l.in_ch != exp_cin || l.out_ch != exp_cout) {
-        err = std::string("T2wConformerCuda: invalid conv geometry for ") + what;
+        err = std::string("T2wConformerGpu: invalid conv geometry for ") + what;
         return false;
     }
     size_t w_rows = 0;
     if (!checked_mul_size(static_cast<size_t>(exp_k), static_cast<size_t>(exp_cout), w_rows) ||
         w_rows > static_cast<size_t>(std::numeric_limits<int>::max())) {
-        err = std::string("T2wConformerCuda: conv weight size overflow for ") + what;
+        err = std::string("T2wConformerGpu: conv weight size overflow for ") + what;
         return false;
     }
     return validate_mat_f32(l.w_by_k, static_cast<int>(w_rows), exp_cin,
@@ -386,7 +386,7 @@ bool validate_conv_layout(size_t arena_bytes,
 }
 
 bool validate_layer_layout(size_t arena_bytes,
-                           const T2wConfCudaLayerLayout& l,
+                           const T2wConfGpuLayerLayout& l,
                            const char* what,
                            std::string& err) {
     return validate_vec_f32(l.norm_mha_w, kDModel, arena_bytes, what, err) &&
@@ -410,7 +410,7 @@ bool validate_layer_layout(size_t arena_bytes,
            validate_vec_f32(l.ff_w2_b, kDModel, arena_bytes, what, err);
 }
 
-bool validate_all_layouts(size_t arena_bytes, const T2wConfCudaLayout& layout, std::string& err) {
+bool validate_all_layouts(size_t arena_bytes, const T2wConfGpuLayout& layout, std::string& err) {
     if (!validate_mat_f32(layout.embed_lin_w, kDModel, kDModel, kDModel, kDModel, arena_bytes, "embed_lin_w", err) ||
         !validate_vec_f32(layout.embed_lin_b, kDModel, arena_bytes, "embed_lin_b", err) ||
         !validate_vec_f32(layout.embed_ln_w, kDModel, arena_bytes, "embed_ln_w", err) ||
@@ -448,7 +448,7 @@ bool validate_all_layouts(size_t arena_bytes, const T2wConfCudaLayout& layout, s
 PackedConvOff pack_conv_split(std::vector<uint8_t>& f32_arena,
                               std::vector<uint8_t>& f16_arena,
                               const uint8_t* src_base,
-                              const T2wConfCudaConvLayout& l) {
+                              const T2wConfGpuConvLayout& l) {
     PackedConvOff out;
     out.kernel_size = l.kernel_size;
     out.in_ch = l.in_ch;
@@ -463,7 +463,7 @@ PackedConvOff pack_conv_split(std::vector<uint8_t>& f32_arena,
 PackedLayerOff pack_layer_split(std::vector<uint8_t>& f32_arena,
                                 std::vector<uint8_t>& f16_arena,
                                 const uint8_t* src_base,
-                                const T2wConfCudaLayerLayout& l) {
+                                const T2wConfGpuLayerLayout& l) {
     PackedLayerOff out;
     const size_t dd = static_cast<size_t>(kDModel) * kDModel;
     const size_t df = static_cast<size_t>(kFfnDim) * kDModel;
@@ -491,12 +491,12 @@ PackedLayerOff pack_layer_split(std::vector<uint8_t>& f32_arena,
 
 }  // namespace
 
-class T2wConformerCuda {
+class T2wConformerGpu {
 public:
     cudaStream_t stream = nullptr;
     cublasHandle_t blas = nullptr;
-    int cuda_dev = -1;
-    bool owns_shared_cuda = false;
+    int gpu_dev = -1;
+    bool owns_shared_gpu = false;
     size_t alloc_bytes = 0;
 
     // FP32 arena for biases / norms / pos_bias (~1 MB) + FP16 arena for GEMM/conv matrices (~72 MB)
@@ -578,7 +578,7 @@ public:
     __half* s_trim_kv = nullptr;
     size_t trim_kv_bytes = 0;
 
-    ~T2wConformerCuda() {
+    ~T2wConformerGpu() {
         free_prompt_buffers();
         free_tracked(s_trim_kv, trim_kv_bytes);
         free_tracked_elems(s_xs, cap_xs);
@@ -603,10 +603,10 @@ public:
         pe_extent = 0;
         free_tracked(d_weights_f16, weights_f16_bytes);
         free_tracked(d_weights, weights_bytes);
-        if (owns_shared_cuda) {
-            cuda_detail::release_shared_cuda(cuda_dev);
-            owns_shared_cuda = false;
-            cuda_dev = -1;
+        if (owns_shared_gpu) {
+            gpu_detail::release_shared_gpu(gpu_dev);
+            owns_shared_gpu = false;
+            gpu_dev = -1;
             blas = nullptr;
             stream = nullptr;
         }
@@ -684,7 +684,7 @@ public:
     bool alloc_raw(void*& ptr, size_t nbytes, size_t& out_alloc, const char* what, std::string& err) {
         const size_t rb = std::max<size_t>(align256(nbytes), 256u);
         void* raw = nullptr;
-        if (!cuda_check(cudaMalloc(&raw, rb), what, err)) {
+        if (!gpu_check(cudaMalloc(&raw, rb), what, err)) {
             ptr = nullptr;
             out_alloc = 0;
             return false;
@@ -703,7 +703,7 @@ public:
         const size_t new_cap = std::max(need_elems, std::max(doubled, size_t(64u)));
         size_t nbytes = 0;
         if (!checked_mul_size(new_cap, sizeof(T), nbytes)) {
-            err = std::string("T2wConformerCuda: buffer size overflow for ") + what;
+            err = std::string("T2wConformerGpu: buffer size overflow for ") + what;
             return false;
         }
         void* raw = nullptr;
@@ -728,7 +728,7 @@ public:
     bool ensure_pe(int needed_size, std::string& err) {
         if (needed_size <= pe_extent && d_pe_table) return true;
         if (needed_size <= 0 || needed_size > kMaxPeExtent) {
-            err = "T2wConformerCuda: pe extent out of bounds (" + std::to_string(needed_size) + ")";
+            err = "T2wConformerGpu: pe extent out of bounds (" + std::to_string(needed_size) + ")";
             return false;
         }
         const int doubled = (pe_extent > 0 && pe_extent <= (kMaxPeExtent / 2)) ? (pe_extent * 2) : 512;
@@ -738,7 +738,7 @@ public:
         size_t bytes = 0;
         if (!checked_mul_size(rows, static_cast<size_t>(kDModel), floats) ||
             !checked_mul_size(floats, sizeof(float), bytes)) {
-            err = "T2wConformerCuda: pe_table size overflow";
+            err = "T2wConformerGpu: pe_table size overflow";
             return false;
         }
 
@@ -770,10 +770,10 @@ public:
 
         void* raw = nullptr;
         size_t new_rb = 0;
-        if (!alloc_raw(raw, bytes, new_rb, "cudaMalloc(conf_pe)", err)) return false;
-        if (!cuda_check(cudaMemcpyAsync(raw, host_pe.data(), bytes, cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(conf_pe)", err) ||
-            !cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(conf_pe)", err)) {
+        if (!alloc_raw(raw, bytes, new_rb, "gpuMalloc(conf_pe)", err)) return false;
+        if (!gpu_check(cudaMemcpyAsync(raw, host_pe.data(), bytes, cudaMemcpyHostToDevice, stream),
+                        "gpuMemcpyAsync(conf_pe)", err) ||
+            !gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(conf_pe)", err)) {
             (void)cudaFree(raw);
             if (alloc_bytes >= new_rb) alloc_bytes -= new_rb;
             else alloc_bytes = 0;
@@ -793,7 +793,7 @@ public:
                                     ? (prompt_mel + kO5MelHistoryFrames + 2 * kMaxChunkTokens)
                                     : (prompt_tok + kO5TokHistoryFrames + kMaxChunkTokens);
         if (needed_len <= 0 || needed_len > max_allowed) {
-            err = "T2wConformerCuda: KV cache length out of bounds (" + std::to_string(needed_len) + ")";
+            err = "T2wConformerGpu: KV cache length out of bounds (" + std::to_string(needed_len) + ")";
             return false;
         }
         const int doubled = (cap_ref > 0 && cap_ref <= max_allowed / 2) ? (cap_ref * 2) : max_allowed;
@@ -807,7 +807,7 @@ public:
         if (!checked_mul_size(static_cast<size_t>(kNumHeads), static_cast<size_t>(new_cap), new_elems) ||
             !checked_mul_size(new_elems, static_cast<size_t>(kHeadDim), new_elems) ||
             !checked_mul_size(new_elems, sizeof(__half), new_bytes)) {
-            err = "T2wConformerCuda: KV cache allocation overflow";
+            err = "T2wConformerGpu: KV cache allocation overflow";
             return false;
         }
 
@@ -840,30 +840,30 @@ public:
             void* rk = nullptr;
             void* rv = nullptr;
             size_t rbk = 0, rbv = 0;
-            if (!alloc_raw(rk, new_bytes, rbk, "cudaMalloc(conf_kv_grow_k)", err)) {
+            if (!alloc_raw(rk, new_bytes, rbk, "gpuMalloc(conf_kv_grow_k)", err)) {
                 cleanup_temps();
                 return false;
             }
             new_k[ii] = static_cast<__half*>(rk);
             new_rb[ii] = rbk;
-            if (!alloc_raw(rv, new_bytes, rbv, "cudaMalloc(conf_kv_grow_v)", err)) {
+            if (!alloc_raw(rv, new_bytes, rbv, "gpuMalloc(conf_kv_grow_v)", err)) {
                 cleanup_temps();
                 return false;
             }
             new_v[ii] = static_cast<__half*>(rv);
             if (cur_len > 0) {
-                if (!cuda_check(cudaMemcpy2DAsync(new_k[ii], dpitch, d_k_cache[li], spitch,
+                if (!gpu_check(cudaMemcpy2DAsync(new_k[ii], dpitch, d_k_cache[li], spitch,
                                                   copy_w, kNumHeads, cudaMemcpyDeviceToDevice, stream),
-                                "cudaMemcpy2DAsync(conf_kv_grow_k)", err) ||
-                    !cuda_check(cudaMemcpy2DAsync(new_v[ii], dpitch, d_v_cache[li], spitch,
+                                "gpuMemcpy2DAsync(conf_kv_grow_k)", err) ||
+                    !gpu_check(cudaMemcpy2DAsync(new_v[ii], dpitch, d_v_cache[li], spitch,
                                                   copy_w, kNumHeads, cudaMemcpyDeviceToDevice, stream),
-                                "cudaMemcpy2DAsync(conf_kv_grow_v)", err)) {
+                                "gpuMemcpy2DAsync(conf_kv_grow_v)", err)) {
                     cleanup_temps();
                     return false;
                 }
             }
         }
-        if (!cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(conf_kv_grow)", err)) {
+        if (!gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(conf_kv_grow)", err)) {
             cleanup_temps();
             return false;
         }
@@ -914,38 +914,38 @@ public:
             !req_dim(tp_s, kDModel, e_p) ||
             !req_dim(t2_s, kFfnDim, e_ff) ||
             !req_dim(t2_s, kMelDim, e_mu)) {
-            err = "T2wConformerCuda: scratch size overflow";
+            err = "T2wConformerGpu: scratch size overflow";
             return false;
         }
         const size_t e_act_h = std::max({e_xs, e_x, e_y1_cat, e_x_up_cat, e_x2, e_p, e_ff});
-        return ensure_float_buf(s_xs, cap_xs, e_xs, "cudaMalloc(conf_s_xs)", err) &&
-               ensure_float_buf(s_x, cap_x, e_x, "cudaMalloc(conf_s_x)", err) &&
-               ensure_float_buf(s_y1, cap_y1, e_y1, "cudaMalloc(conf_s_y1)", err) &&
-               ensure_float_buf(s_y1_cat, cap_y1_cat, e_y1_cat, "cudaMalloc(conf_s_y1_cat)", err) &&
-               ensure_float_buf(s_y2, cap_y2, e_y2, "cudaMalloc(conf_s_y2)", err) &&
-               ensure_float_buf(s_x_up_cat, cap_x_up_cat, e_x_up_cat, "cudaMalloc(conf_s_x_up_cat)", err) &&
-               ensure_float_buf(s_x_up, cap_x_up, e_x_up, "cudaMalloc(conf_s_x_up)", err) &&
-               ensure_float_buf(s_x2, cap_x2, e_x2, "cudaMalloc(conf_s_x2)", err) &&
-               ensure_float_buf(s_norm, cap_norm, e_x2, "cudaMalloc(conf_s_norm)", err) &&
-               ensure_float_buf(s_q, cap_q, e_x2, "cudaMalloc(conf_s_q)", err) &&
-               ensure_float_buf(s_k, cap_k, e_x2, "cudaMalloc(conf_s_k)", err) &&
-               ensure_float_buf(s_v, cap_v, e_x2, "cudaMalloc(conf_s_v)", err) &&
-               ensure_float_buf(s_p, cap_p, e_p, "cudaMalloc(conf_s_p)", err) &&
-               ensure_float_buf(s_merged, cap_merged, e_x2, "cudaMalloc(conf_s_merged)", err) &&
-               ensure_float_buf(s_proj, cap_proj, e_x2, "cudaMalloc(conf_s_proj)", err) &&
-               ensure_float_buf(s_ff, cap_ff, e_ff, "cudaMalloc(conf_s_ff)", err) &&
-               ensure_float_buf(s_mu, cap_mu, e_mu, "cudaMalloc(conf_s_mu)", err) &&
-               ensure_buf(s_act_h, cap_act_h, e_act_h, "cudaMalloc(conf_s_act_h)", err);
+        return ensure_float_buf(s_xs, cap_xs, e_xs, "gpuMalloc(conf_s_xs)", err) &&
+               ensure_float_buf(s_x, cap_x, e_x, "gpuMalloc(conf_s_x)", err) &&
+               ensure_float_buf(s_y1, cap_y1, e_y1, "gpuMalloc(conf_s_y1)", err) &&
+               ensure_float_buf(s_y1_cat, cap_y1_cat, e_y1_cat, "gpuMalloc(conf_s_y1_cat)", err) &&
+               ensure_float_buf(s_y2, cap_y2, e_y2, "gpuMalloc(conf_s_y2)", err) &&
+               ensure_float_buf(s_x_up_cat, cap_x_up_cat, e_x_up_cat, "gpuMalloc(conf_s_x_up_cat)", err) &&
+               ensure_float_buf(s_x_up, cap_x_up, e_x_up, "gpuMalloc(conf_s_x_up)", err) &&
+               ensure_float_buf(s_x2, cap_x2, e_x2, "gpuMalloc(conf_s_x2)", err) &&
+               ensure_float_buf(s_norm, cap_norm, e_x2, "gpuMalloc(conf_s_norm)", err) &&
+               ensure_float_buf(s_q, cap_q, e_x2, "gpuMalloc(conf_s_q)", err) &&
+               ensure_float_buf(s_k, cap_k, e_x2, "gpuMalloc(conf_s_k)", err) &&
+               ensure_float_buf(s_v, cap_v, e_x2, "gpuMalloc(conf_s_v)", err) &&
+               ensure_float_buf(s_p, cap_p, e_p, "gpuMalloc(conf_s_p)", err) &&
+               ensure_float_buf(s_merged, cap_merged, e_x2, "gpuMalloc(conf_s_merged)", err) &&
+               ensure_float_buf(s_proj, cap_proj, e_x2, "gpuMalloc(conf_s_proj)", err) &&
+               ensure_float_buf(s_ff, cap_ff, e_ff, "gpuMalloc(conf_s_ff)", err) &&
+               ensure_float_buf(s_mu, cap_mu, e_mu, "gpuMalloc(conf_s_mu)", err) &&
+               ensure_buf(s_act_h, cap_act_h, e_act_h, "gpuMalloc(conf_s_act_h)", err);
     }
 
     bool cast_f32_to_f16(const float* X_f32, size_t n, std::string& err) {
         if (n == 0) return true;
-        if (!ensure_buf(s_act_h, cap_act_h, n, "cudaMalloc(conf_s_act_h)", err)) {
+        if (!ensure_buf(s_act_h, cap_act_h, n, "gpuMalloc(conf_s_act_h)", err)) {
             return false;
         }
         const uint32_t blocks = static_cast<uint32_t>((n + 255u) / 256u);
         conf_f32_to_f16_kernel<<<blocks, 256, 0, stream>>>(X_f32, s_act_h, n);
-        return cuda_check(cudaGetLastError(), "conf_f32_to_f16", err);
+        return gpu_check(cudaGetLastError(), "conf_f32_to_f16", err);
     }
 
     bool cast_and_gemm_f16(const float* X_f32,
@@ -969,7 +969,7 @@ public:
         const int Cout = conv.out_ch;
         const int T_out = T_in - K + 1;
         if (T_out <= 0) {
-            err = "T2wConformerCuda: invalid conv1d T_out <= 0";
+            err = "T2wConformerGpu: invalid conv1d T_out <= 0";
             return false;
         }
         if (!cast_f32_to_f16(x, static_cast<size_t>(T_in) * static_cast<size_t>(Cin), err)) {
@@ -1054,7 +1054,7 @@ public:
         }
         conf_add_bias_res_f32_kernel<<<grid_d, 256, 0, stream>>>(x, s_proj, w.ff_w2_b, tq_u, kDModel);
 
-        return cuda_check(cudaPeekAtLastError(), "T2wConformerCuda layer kernel launch", err);
+        return gpu_check(cudaPeekAtLastError(), "T2wConformerGpu layer kernel launch", err);
     }
 
     void bind_packed_weights(const uint8_t* f32_base,
@@ -1124,28 +1124,28 @@ public:
         const size_t row_bytes = static_cast<size_t>(keep_tail) * kHeadDim * sizeof(__half);
         const size_t cap_pitch = static_cast<size_t>(cache_cap) * kHeadDim * sizeof(__half);
         // Non-overlapping two-stage copy via dedicated s_trim_kv buffer.
-        return cuda_check(cudaMemcpy2DAsync(s_trim_kv, row_bytes,
+        return gpu_check(cudaMemcpy2DAsync(s_trim_kv, row_bytes,
                                             d_kv + src_off, cap_pitch,
                                             row_bytes, kNumHeads,
                                             cudaMemcpyDeviceToDevice, stream),
-                          "cudaMemcpy2DAsync(conf_trim_stage1)", err) &&
-               cuda_check(cudaMemcpy2DAsync(d_kv + dst_off, cap_pitch,
+                          "gpuMemcpy2DAsync(conf_trim_stage1)", err) &&
+               gpu_check(cudaMemcpy2DAsync(d_kv + dst_off, cap_pitch,
                                             s_trim_kv, row_bytes,
                                             row_bytes, kNumHeads,
                                             cudaMemcpyDeviceToDevice, stream),
-                          "cudaMemcpy2DAsync(conf_trim_stage2)", err);
+                          "gpuMemcpy2DAsync(conf_trim_stage2)", err);
     }
 };
 
-bool t2w_conformer_cuda_is_available() {
-    return cuda_detail::cuda_available();
+bool t2w_conformer_gpu_is_available() {
+    return gpu_detail::gpu_available();
 }
 
-T2wConformerCuda* t2w_conformer_cuda_create(const std::vector<uint8_t>& weight_arena,
-                                            const T2wConfCudaLayout& layout,
+T2wConformerGpu* t2w_conformer_gpu_create(const std::vector<uint8_t>& weight_arena,
+                                            const T2wConfGpuLayout& layout,
                                             std::string& err) {
-    if (!cuda_detail::cuda_available()) {
-        err = "T2wConformerCuda: no CUDA device available";
+    if (!gpu_detail::gpu_available()) {
+        err = "T2wConformerGpu: no GPU device available";
         return nullptr;
     }
     if (layout.d_model != kDModel || layout.ffn_dim != kFfnDim ||
@@ -1154,16 +1154,16 @@ T2wConformerCuda* t2w_conformer_cuda_create(const std::vector<uint8_t>& weight_a
         layout.mel_dim != kMelDim ||
         layout.enc_layers_layout.size() != static_cast<size_t>(kNumEncLayers) ||
         layout.up_enc_layers_layout.size() != static_cast<size_t>(kNumUpEncLayers)) {
-        err = "T2wConformerCuda: unsupported model geometry";
+        err = "T2wConformerGpu: unsupported model geometry";
         return nullptr;
     }
     if (weight_arena.empty()) {
-        err = "T2wConformerCuda: empty weight arena";
+        err = "T2wConformerGpu: empty weight arena";
         return nullptr;
     }
 
     const size_t arena_bytes = weight_arena.size();
-    std::unique_ptr<T2wConformerCuda> st(new T2wConformerCuda());
+    std::unique_ptr<T2wConformerGpu> st(new T2wConformerGpu());
     // Validate all layout shapes and offsets against weight_arena before allocating GPU memory.
     if (!validate_all_layouts(arena_bytes, layout, err)) {
         return nullptr;
@@ -1203,29 +1203,29 @@ T2wConformerCuda* t2w_conformer_cuda_create(const std::vector<uint8_t>& weight_a
         pack_f16_mat(f16_arena, src_base, layout.encoder_proj_w, static_cast<size_t>(kMelDim) * kDModel);
     packed.encoder_proj_b = pack_f32_vec(f32_arena, src_base, layout.encoder_proj_b, kMelDim);
 
-    if (!cuda_detail::acquire_shared_cuda(st->stream, st->blas, st->cuda_dev, err)) {
+    if (!gpu_detail::acquire_shared_gpu(st->stream, st->blas, st->gpu_dev, err)) {
         return nullptr;
     }
-    st->owns_shared_cuda = true;
+    st->owns_shared_gpu = true;
 
     void* raw_w = nullptr;
-    if (!st->alloc_raw(raw_w, f32_arena.size(), st->weights_bytes, "cudaMalloc(conf_weights_f32)", err)) {
+    if (!st->alloc_raw(raw_w, f32_arena.size(), st->weights_bytes, "gpuMalloc(conf_weights_f32)", err)) {
         return nullptr;
     }
     st->d_weights = static_cast<uint8_t*>(raw_w);
     void* raw_w16 = nullptr;
-    if (!st->alloc_raw(raw_w16, f16_arena.size(), st->weights_f16_bytes, "cudaMalloc(conf_weights_f16)", err)) {
+    if (!st->alloc_raw(raw_w16, f16_arena.size(), st->weights_f16_bytes, "gpuMalloc(conf_weights_f16)", err)) {
         return nullptr;
     }
     st->d_weights_f16 = static_cast<uint8_t*>(raw_w16);
     if ((!f32_arena.empty() &&
-         !cuda_check(cudaMemcpyAsync(st->d_weights, f32_arena.data(), f32_arena.size(),
+         !gpu_check(cudaMemcpyAsync(st->d_weights, f32_arena.data(), f32_arena.size(),
                                      cudaMemcpyHostToDevice, st->stream),
-                     "cudaMemcpyAsync(conf_weights_f32)", err)) ||
+                     "gpuMemcpyAsync(conf_weights_f32)", err)) ||
         (!f16_arena.empty() &&
-         !cuda_check(cudaMemcpyAsync(st->d_weights_f16, f16_arena.data(), f16_arena.size(),
+         !gpu_check(cudaMemcpyAsync(st->d_weights_f16, f16_arena.data(), f16_arena.size(),
                                      cudaMemcpyHostToDevice, st->stream),
-                     "cudaMemcpyAsync(conf_weights_f16)", err))) {
+                     "gpuMemcpyAsync(conf_weights_f16)", err))) {
         return nullptr;
     }
     st->bind_packed_weights(st->d_weights, st->d_weights_f16, packed);
@@ -1233,26 +1233,26 @@ T2wConformerCuda* t2w_conformer_cuda_create(const std::vector<uint8_t>& weight_a
     const size_t trim_bytes =
         static_cast<size_t>(kNumHeads) * static_cast<size_t>(kO5MelHistoryFrames) * kHeadDim * sizeof(__half);
     void* raw_trim = nullptr;
-    if (!st->alloc_raw(raw_trim, trim_bytes, st->trim_kv_bytes, "cudaMalloc(conf_trim_kv)", err)) {
+    if (!st->alloc_raw(raw_trim, trim_bytes, st->trim_kv_bytes, "gpuMalloc(conf_trim_kv)", err)) {
         return nullptr;
     }
     st->s_trim_kv = static_cast<__half*>(raw_trim);
 
-    if (!cuda_check(cudaStreamSynchronize(st->stream), "cudaStreamSynchronize(conf_create)", err)) {
+    if (!gpu_check(cudaStreamSynchronize(st->stream), "gpuStreamSynchronize(conf_create)", err)) {
         return nullptr;
     }
     return st.release();
 }
 
-void t2w_conformer_cuda_destroy(T2wConformerCuda* state) {
+void t2w_conformer_gpu_destroy(T2wConformerGpu* state) {
     delete state;
 }
 
-size_t t2w_conformer_cuda_alloc_bytes(const T2wConformerCuda* state) {
+size_t t2w_conformer_gpu_alloc_bytes(const T2wConformerGpu* state) {
     return state ? state->alloc_bytes : 0u;
 }
 
-bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
+bool t2w_conformer_gpu_init_prompt_cache(T2wConformerGpu* state,
                                           const float* cnn_cache1,
                                           size_t cnn1_floats,
                                           const float* cnn_cache2,
@@ -1262,22 +1262,22 @@ bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
                                           int prompt_frames,
                                           std::string& err) {
     if (!state) {
-        err = "T2wConformerCuda: null state";
+        err = "T2wConformerGpu: null state";
         return false;
     }
     if (!cnn_cache1 || !cnn_cache2 ||
         cnn1_floats != static_cast<size_t>(kCnnCache1Frames) * kDModel ||
         cnn2_floats != static_cast<size_t>(kCnnCache2Frames) * kDModel) {
-        err = "T2wConformerCuda: invalid CNN prompt cache dimensions";
+        err = "T2wConformerGpu: invalid CNN prompt cache dimensions";
         return false;
     }
     if (prompt_frames <= 0 || prompt_frames > kMaxPromptFrames || (prompt_frames % 2) != 0) {
-        err = "T2wConformerCuda: invalid prompt_frames (" + std::to_string(prompt_frames) + ")";
+        err = "T2wConformerGpu: invalid prompt_frames (" + std::to_string(prompt_frames) + ")";
         return false;
     }
     if (prompt_k_packed.size() != static_cast<size_t>(kTotalLayers) ||
         prompt_v_packed.size() != static_cast<size_t>(kTotalLayers)) {
-        err = "T2wConformerCuda: prompt KV cache layer count mismatch";
+        err = "T2wConformerGpu: prompt KV cache layer count mismatch";
         return false;
     }
     const int prompt_tok = prompt_frames / 2;
@@ -1286,7 +1286,7 @@ bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
         const int valid_t = (l < kNumEncLayers) ? prompt_tok : prompt_frames;
         const size_t exp_floats = static_cast<size_t>(kNumHeads) * static_cast<size_t>(valid_t) * kHeadDim;
         if (prompt_k_packed[li].size() != exp_floats || prompt_v_packed[li].size() != exp_floats) {
-            err = "T2wConformerCuda: prompt KV cache size mismatch at layer " + std::to_string(l);
+            err = "T2wConformerGpu: prompt KV cache size mismatch at layer " + std::to_string(l);
             return false;
         }
     }
@@ -1301,33 +1301,33 @@ bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
     const size_t cnn2_bytes = cnn2_floats * sizeof(float);
     void* raw = nullptr;
     size_t rb = 0;
-    if (!state->alloc_raw(raw, cnn1_bytes, state->prompt_cnn1_bytes, "cudaMalloc(conf_p_cnn1)", err)) {
+    if (!state->alloc_raw(raw, cnn1_bytes, state->prompt_cnn1_bytes, "gpuMalloc(conf_p_cnn1)", err)) {
         state->free_prompt_buffers();
         return false;
     }
     state->d_prompt_cnn1 = static_cast<float*>(raw);
-    if (!state->alloc_raw(raw, cnn1_bytes, rb, "cudaMalloc(conf_cnn1)", err)) {
+    if (!state->alloc_raw(raw, cnn1_bytes, rb, "gpuMalloc(conf_cnn1)", err)) {
         state->free_prompt_buffers();
         return false;
     }
     state->d_cnn1 = static_cast<float*>(raw);
-    if (!state->alloc_raw(raw, cnn2_bytes, state->prompt_cnn2_bytes, "cudaMalloc(conf_p_cnn2)", err)) {
+    if (!state->alloc_raw(raw, cnn2_bytes, state->prompt_cnn2_bytes, "gpuMalloc(conf_p_cnn2)", err)) {
         state->free_prompt_buffers();
         return false;
     }
     state->d_prompt_cnn2 = static_cast<float*>(raw);
-    if (!state->alloc_raw(raw, cnn2_bytes, rb, "cudaMalloc(conf_cnn2)", err)) {
+    if (!state->alloc_raw(raw, cnn2_bytes, rb, "gpuMalloc(conf_cnn2)", err)) {
         state->free_prompt_buffers();
         return false;
     }
     state->d_cnn2 = static_cast<float*>(raw);
 
-    if (!cuda_check(cudaMemcpyAsync(state->d_prompt_cnn1, cnn_cache1, cnn1_bytes,
+    if (!gpu_check(cudaMemcpyAsync(state->d_prompt_cnn1, cnn_cache1, cnn1_bytes,
                                     cudaMemcpyHostToDevice, state->stream),
-                    "cudaMemcpyAsync(conf_p_cnn1)", err) ||
-        !cuda_check(cudaMemcpyAsync(state->d_prompt_cnn2, cnn_cache2, cnn2_bytes,
+                    "gpuMemcpyAsync(conf_p_cnn1)", err) ||
+        !gpu_check(cudaMemcpyAsync(state->d_prompt_cnn2, cnn_cache2, cnn2_bytes,
                                     cudaMemcpyHostToDevice, state->stream),
-                    "cudaMemcpyAsync(conf_p_cnn2)", err)) {
+                    "gpuMemcpyAsync(conf_p_cnn2)", err)) {
         state->free_prompt_buffers();
         return false;
     }
@@ -1343,22 +1343,22 @@ bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
         const size_t c_bytes =
             static_cast<size_t>(kNumHeads) * static_cast<size_t>(cap) * kHeadDim * sizeof(__half);
 
-        if (!state->alloc_raw(raw, p_bytes, state->prompt_kv_bytes[li], "cudaMalloc(conf_pk)", err)) {
+        if (!state->alloc_raw(raw, p_bytes, state->prompt_kv_bytes[li], "gpuMalloc(conf_pk)", err)) {
             state->free_prompt_buffers();
             return false;
         }
         state->d_prompt_k[li] = static_cast<__half*>(raw);
-        if (!state->alloc_raw(raw, p_bytes, rb, "cudaMalloc(conf_pv)", err)) {
+        if (!state->alloc_raw(raw, p_bytes, rb, "gpuMalloc(conf_pv)", err)) {
             state->free_prompt_buffers();
             return false;
         }
         state->d_prompt_v[li] = static_cast<__half*>(raw);
-        if (!state->alloc_raw(raw, c_bytes, state->kv_cache_bytes[li], "cudaMalloc(conf_kc)", err)) {
+        if (!state->alloc_raw(raw, c_bytes, state->kv_cache_bytes[li], "gpuMalloc(conf_kc)", err)) {
             state->free_prompt_buffers();
             return false;
         }
         state->d_k_cache[li] = static_cast<__half*>(raw);
-        if (!state->alloc_raw(raw, c_bytes, rb, "cudaMalloc(conf_vc)", err)) {
+        if (!state->alloc_raw(raw, c_bytes, rb, "gpuMalloc(conf_vc)", err)) {
             state->free_prompt_buffers();
             return false;
         }
@@ -1371,14 +1371,14 @@ bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
             h_pv[i] = float_to_half_clamped(prompt_v_packed[li][i]);
         }
 
-        if (!cuda_check(cudaMemcpyAsync(state->d_prompt_k[li], h_pk.data(), p_bytes,
+        if (!gpu_check(cudaMemcpyAsync(state->d_prompt_k[li], h_pk.data(), p_bytes,
                                         cudaMemcpyHostToDevice, state->stream),
-                        "cudaMemcpyAsync(conf_pk)", err) ||
-            !cuda_check(cudaMemcpyAsync(state->d_prompt_v[li], h_pv.data(), p_bytes,
+                        "gpuMemcpyAsync(conf_pk)", err) ||
+            !gpu_check(cudaMemcpyAsync(state->d_prompt_v[li], h_pv.data(), p_bytes,
                                         cudaMemcpyHostToDevice, state->stream),
-                        "cudaMemcpyAsync(conf_pv)", err) ||
-            !cuda_check(cudaStreamSynchronize(state->stream),
-                        "cudaStreamSynchronize(conf_pkv)", err)) {
+                        "gpuMemcpyAsync(conf_pv)", err) ||
+            !gpu_check(cudaStreamSynchronize(state->stream),
+                        "gpuStreamSynchronize(conf_pkv)", err)) {
             state->free_prompt_buffers();
             return false;
         }
@@ -1391,26 +1391,26 @@ bool t2w_conformer_cuda_init_prompt_cache(T2wConformerCuda* state,
     }
 
     state->cache_ready = true;
-    if (!t2w_conformer_cuda_reset_to_prompt(state, err)) {
+    if (!t2w_conformer_gpu_reset_to_prompt(state, err)) {
         state->free_prompt_buffers();
         return false;
     }
     return true;
 }
 
-bool t2w_conformer_cuda_reset_to_prompt(T2wConformerCuda* state, std::string& err) {
+bool t2w_conformer_gpu_reset_to_prompt(T2wConformerGpu* state, std::string& err) {
     if (!state || !state->cache_ready) {
-        err = "T2wConformerCuda: prompt cache not initialized";
+        err = "T2wConformerGpu: prompt cache not initialized";
         return false;
     }
     const size_t cnn1_bytes = static_cast<size_t>(kCnnCache1Frames) * kDModel * sizeof(float);
     const size_t cnn2_bytes = static_cast<size_t>(kCnnCache2Frames) * kDModel * sizeof(float);
-    if (!cuda_check(cudaMemcpyAsync(state->d_cnn1, state->d_prompt_cnn1, cnn1_bytes,
+    if (!gpu_check(cudaMemcpyAsync(state->d_cnn1, state->d_prompt_cnn1, cnn1_bytes,
                                     cudaMemcpyDeviceToDevice, state->stream),
-                    "cudaMemcpyAsync(conf_reset_cnn1)", err) ||
-        !cuda_check(cudaMemcpyAsync(state->d_cnn2, state->d_prompt_cnn2, cnn2_bytes,
+                    "gpuMemcpyAsync(conf_reset_cnn1)", err) ||
+        !gpu_check(cudaMemcpyAsync(state->d_cnn2, state->d_prompt_cnn2, cnn2_bytes,
                                     cudaMemcpyDeviceToDevice, state->stream),
-                    "cudaMemcpyAsync(conf_reset_cnn2)", err)) {
+                    "gpuMemcpyAsync(conf_reset_cnn2)", err)) {
         return false;
     }
     for (int l = 0; l < kTotalLayers; ++l) {
@@ -1419,23 +1419,23 @@ bool t2w_conformer_cuda_reset_to_prompt(T2wConformerCuda* state, std::string& er
         const int cap = (l < kNumEncLayers) ? state->tok_cap : state->mel_cap;
         const size_t row_bytes = static_cast<size_t>(valid_t) * kHeadDim * sizeof(__half);
         const size_t cap_pitch = static_cast<size_t>(cap) * kHeadDim * sizeof(__half);
-        if (!cuda_check(cudaMemcpy2DAsync(state->d_k_cache[li], cap_pitch,
+        if (!gpu_check(cudaMemcpy2DAsync(state->d_k_cache[li], cap_pitch,
                                           state->d_prompt_k[li], row_bytes,
                                           row_bytes, kNumHeads,
                                           cudaMemcpyDeviceToDevice, state->stream),
-                        "cudaMemcpy2DAsync(conf_reset_k)", err) ||
-            !cuda_check(cudaMemcpy2DAsync(state->d_v_cache[li], cap_pitch,
+                        "gpuMemcpy2DAsync(conf_reset_k)", err) ||
+            !gpu_check(cudaMemcpy2DAsync(state->d_v_cache[li], cap_pitch,
                                           state->d_prompt_v[li], row_bytes,
                                           row_bytes, kNumHeads,
                                           cudaMemcpyDeviceToDevice, state->stream),
-                        "cudaMemcpy2DAsync(conf_reset_v)", err)) {
+                        "gpuMemcpy2DAsync(conf_reset_v)", err)) {
             return false;
         }
     }
-    return cuda_check(cudaStreamSynchronize(state->stream), "cudaStreamSynchronize(conf_reset)", err);
+    return gpu_check(cudaStreamSynchronize(state->stream), "gpuStreamSynchronize(conf_reset)", err);
 }
 
-bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
+bool t2w_conformer_gpu_encode_chunk(T2wConformerGpu* state,
                                      const float* xs_f32,
                                      int T_in,
                                      bool is_final,
@@ -1447,20 +1447,20 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
     mu_out.clear();
     out_frames = 0;
     if (!state || !state->cache_ready) {
-        err = "T2wConformerCuda: prompt cache not initialized";
+        err = "T2wConformerGpu: prompt cache not initialized";
         return false;
     }
     if (!xs_f32 || T_in <= 0 || T_in > kMaxChunkTokens) {
-        err = "T2wConformerCuda: invalid chunk input (T_in=" + std::to_string(T_in) + ")";
+        err = "T2wConformerGpu: invalid chunk input (T_in=" + std::to_string(T_in) + ")";
         return false;
     }
     if (!is_final && T_in < kPreConv1Kernel) {
-        err = "T2wConformerCuda: non-final chunk requires T_in >= 4, got " + std::to_string(T_in);
+        err = "T2wConformerGpu: non-final chunk requires T_in >= 4, got " + std::to_string(T_in);
         return false;
     }
     if (token_cache_len < state->prompt_tok || mel_cache_len < state->prompt_mel ||
         token_cache_len > state->tok_cap || mel_cache_len > state->mel_cap) {
-        err = "T2wConformerCuda: invalid cache lengths";
+        err = "T2wConformerGpu: invalid cache lengths";
         return false;
     }
 
@@ -1474,7 +1474,7 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
     const int64_t L_mel_64 = static_cast<int64_t>(mel_cache_len) + T2;
     const int64_t max_L_64 = std::max(L_tok_64, L_mel_64);
     if (L_tok_64 <= 0 || L_mel_64 <= 0 || max_L_64 > kMaxPeExtent) {
-        err = "T2wConformerCuda: total sequence length exceeds PE limit";
+        err = "T2wConformerGpu: total sequence length exceeds PE limit";
         return false;
     }
     const int L_tok = static_cast<int>(L_tok_64);
@@ -1493,7 +1493,7 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
     if (!checked_mul_size(static_cast<size_t>(T_in) * kDModel, sizeof(float), xs_bytes) ||
         !checked_mul_size(static_cast<size_t>(T2), static_cast<size_t>(kMelDim), mu_floats) ||
         !checked_mul_size(mu_floats, sizeof(float), mu_bytes)) {
-        err = "T2wConformerCuda: chunk byte size overflow";
+        err = "T2wConformerGpu: chunk byte size overflow";
         return false;
     }
 
@@ -1520,8 +1520,8 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
     cudaStream_t stream = state->stream;
 
     // 1. Single H2D upload of token embeddings xs [T_in, 512]
-    if (!cuda_check(cudaMemcpyAsync(state->s_xs, xs_f32, xs_bytes, cudaMemcpyHostToDevice, stream),
-                    "cudaMemcpyAsync(conf_xs)", err)) {
+    if (!gpu_check(cudaMemcpyAsync(state->s_xs, xs_f32, xs_bytes, cudaMemcpyHostToDevice, stream),
+                    "gpuMemcpyAsync(conf_xs)", err)) {
         return false;
     }
 
@@ -1537,9 +1537,9 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
         state->s_x, state->s_x, state->embed_ln_w, state->embed_ln_b,
         t_in_u, kDModel, kEmbedNormEps, emb_scale);
     if (is_final) {
-        if (!cuda_check(cudaMemsetAsync(state->s_x + static_cast<size_t>(T_in) * kDModel, 0,
+        if (!gpu_check(cudaMemsetAsync(state->s_x + static_cast<size_t>(T_in) * kDModel, 0,
                                         static_cast<size_t>(kPreLookaheadLen) * kDModel * sizeof(float), stream),
-                        "cudaMemsetAsync(conf_final_pad)", err)) {
+                        "gpuMemsetAsync(conf_final_pad)", err)) {
             return false;
         }
     }
@@ -1553,16 +1553,16 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
 
     const size_t c1_bytes = static_cast<size_t>(kCnnCache1Frames) * kDModel * sizeof(float);
     const size_t t1_bytes = static_cast<size_t>(t1) * kDModel * sizeof(float);
-    if (!cuda_check(cudaMemcpyAsync(state->s_y1_cat, state->d_cnn1, c1_bytes,
+    if (!gpu_check(cudaMemcpyAsync(state->s_y1_cat, state->d_cnn1, c1_bytes,
                                     cudaMemcpyDeviceToDevice, stream),
-                    "cudaMemcpyAsync(conf_y1_cat_c1)", err) ||
-        !cuda_check(cudaMemcpyAsync(state->s_y1_cat + static_cast<size_t>(kCnnCache1Frames) * kDModel,
+                    "gpuMemcpyAsync(conf_y1_cat_c1)", err) ||
+        !gpu_check(cudaMemcpyAsync(state->s_y1_cat + static_cast<size_t>(kCnnCache1Frames) * kDModel,
                                     state->s_y1, t1_bytes, cudaMemcpyDeviceToDevice, stream),
-                    "cudaMemcpyAsync(conf_y1_cat_y1)", err) ||
-        !cuda_check(cudaMemcpyAsync(state->d_cnn1,
+                    "gpuMemcpyAsync(conf_y1_cat_y1)", err) ||
+        !gpu_check(cudaMemcpyAsync(state->d_cnn1,
                                     state->s_y1_cat + static_cast<size_t>(t1) * kDModel,
                                     c1_bytes, cudaMemcpyDeviceToDevice, stream),
-                    "cudaMemcpyAsync(conf_cnn1_upd)", err)) {
+                    "gpuMemcpyAsync(conf_cnn1_upd)", err)) {
         return false;
     }
 
@@ -1587,10 +1587,10 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
     conf_upsample2x_cat_f32_kernel<<<grid_up_cat, 256, 0, stream>>>(
         state->d_cnn2, state->s_y2, state->s_x_up_cat, t1_u, kDModel);
     const size_t c2_bytes = static_cast<size_t>(kCnnCache2Frames) * kDModel * sizeof(float);
-    if (!cuda_check(cudaMemcpyAsync(state->d_cnn2,
+    if (!gpu_check(cudaMemcpyAsync(state->d_cnn2,
                                     state->s_x_up_cat + static_cast<size_t>(T2) * kDModel,
                                     c2_bytes, cudaMemcpyDeviceToDevice, stream),
-                    "cudaMemcpyAsync(conf_cnn2_upd)", err)) {
+                    "gpuMemcpyAsync(conf_cnn2_upd)", err)) {
         return false;
     }
     if (!state->enqueue_conv1d_valid(state->up_conv, state->s_x_up_cat, x_up_cat_len, state->s_x_up, err)) {
@@ -1632,7 +1632,7 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
     conf_add_bias_act_f32_kernel<0><<<grid_mel_t2, 256, 0, stream>>>(
         state->s_mu, state->encoder_proj_b, t2_u, kMelDim);
 
-    if (!cuda_check(cudaPeekAtLastError(), "T2wConformerCuda post-proj kernel launch", err)) {
+    if (!gpu_check(cudaPeekAtLastError(), "T2wConformerGpu post-proj kernel launch", err)) {
         return false;
     }
 
@@ -1663,10 +1663,10 @@ bool t2w_conformer_cuda_encode_chunk(T2wConformerCuda* state,
     }
 
     // Single D2H copy of mu_out [T2, 80] and sync; advance host cache lengths only on success.
-    if (!cuda_check(cudaMemcpyAsync(mu_out.data(), state->s_mu, mu_bytes,
+    if (!gpu_check(cudaMemcpyAsync(mu_out.data(), state->s_mu, mu_bytes,
                                     cudaMemcpyDeviceToHost, stream),
-                    "cudaMemcpyAsync(conf_mu_d2h)", err) ||
-        !cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(conf_encode)", err)) {
+                    "gpuMemcpyAsync(conf_mu_d2h)", err) ||
+        !gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(conf_encode)", err)) {
         return false;
     }
 

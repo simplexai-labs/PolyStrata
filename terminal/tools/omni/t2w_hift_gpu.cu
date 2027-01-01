@@ -1,7 +1,7 @@
-// terminal/tools/omni/t2w_hift_cuda.cu - NVIDIA CUDA/cuBLAS backend for O5 Causal HiFT (F0 + Decoder).
+// terminal/tools/omni/t2w_hift_gpu.cu - GPU (CUDA/cuBLAS or HIP/hipBLAS) backend for O5 Causal HiFT (F0 + Decoder).
 // FP32 weights + FP32 activations, single reusable GPU weight arena, zero per-layer H2D/D2H round-trips.
-#include "t2w_hift_cuda.hpp"
-#include "omni_cuda_internal.hpp"
+#include "t2w_hift_gpu.hpp"
+#include "omni_gpu_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,12 +17,12 @@ namespace strata_omni {
 
 namespace {
 
-using cuda_detail::align256;
-using cuda_detail::checked_mul_size;
-using cuda_detail::cublas_check;
-using cuda_detail::cuda_check;
-using cuda_detail::gemm_f32_nn;
-using cuda_detail::warp_sum_f32;
+using gpu_detail::align256;
+using gpu_detail::checked_mul_size;
+using gpu_detail::blas_check;
+using gpu_detail::gpu_check;
+using gpu_detail::gemm_f32_nn;
+using gpu_detail::warp_sum_f32;
 
 constexpr int kMelChannels = 80;
 constexpr int kSpecChannels = 18;
@@ -220,7 +220,7 @@ __global__ void hift_f0_classify_f32_kernel(const float* __restrict__ feat,
     }
 }
 
-struct CudaConv {
+struct GpuConv {
     int64_t k = 0;
     int64_t c_in = 0;
     int64_t c_out = 0;
@@ -228,22 +228,22 @@ struct CudaConv {
     const float* bias = nullptr;
 };
 
-struct CudaResBlock {
+struct GpuResBlock {
     std::array<const float*, kPairs> alpha1{};
-    std::array<CudaConv, kPairs> conv1;
+    std::array<GpuConv, kPairs> conv1;
     std::array<const float*, kPairs> alpha2{};
-    std::array<CudaConv, kPairs> conv2;
+    std::array<GpuConv, kPairs> conv2;
 };
 
-struct CudaScale {
+struct GpuScale {
     int rate = 0;
     int stride = 0;
     int64_t c_in = 0;
     int64_t c_out = 0;
-    CudaConv up;
-    CudaConv source_down;
-    CudaResBlock source_resblock;
-    std::array<CudaResBlock, kBranches> resblocks;
+    GpuConv up;
+    GpuConv source_down;
+    GpuResBlock source_resblock;
+    std::array<GpuResBlock, kBranches> resblocks;
     HiftResidualHistory source_hist{};
     std::array<HiftResidualHistory, kBranches> branch_hist{};
     int64_t max_sr_k = 1;
@@ -270,11 +270,11 @@ inline void launch_2d(dim3& grid, dim3& block, uint32_t width, uint32_t height) 
 
 }  // namespace
 
-struct T2wHiftCudaDecoder::Impl {
+struct T2wHiftGpuDecoder::Impl {
     cublasHandle_t blas = nullptr;
     cudaStream_t stream = nullptr;
-    int cuda_dev = -1;
-    bool owns_shared_cuda = false;
+    int gpu_dev = -1;
+    bool owns_shared_gpu = false;
     size_t alloc_bytes = 0;
 
     float lrelu_slope = 0.1f;
@@ -283,14 +283,14 @@ struct T2wHiftCudaDecoder::Impl {
     uint8_t* d_w_arena = nullptr;
     size_t w_arena_bytes = 0;
 
-    std::array<CudaConv, kF0Layers> f0_condnet;
+    std::array<GpuConv, kF0Layers> f0_condnet;
     const float* f0_cls_w = nullptr;
     int64_t f0_cls_c = 0;
     float f0_cls_b = 0.0f;
 
-    CudaConv conv_pre;
-    std::array<CudaScale, kScales> scales;
-    CudaConv conv_post;
+    GpuConv conv_pre;
+    std::array<GpuScale, kScales> scales;
+    GpuConv conv_post;
 
     // Reusable grow-on-demand device activation & im2col buffers
     ScratchBuf s_mel;
@@ -335,10 +335,10 @@ struct T2wHiftCudaDecoder::Impl {
             (void)cudaFree(d_w_arena);
             d_w_arena = nullptr;
         }
-        if (owns_shared_cuda) {
-            cuda_detail::release_shared_cuda(cuda_dev);
-            owns_shared_cuda = false;
-            cuda_dev = -1;
+        if (owns_shared_gpu) {
+            gpu_detail::release_shared_gpu(gpu_dev);
+            owns_shared_gpu = false;
+            gpu_dev = -1;
             blas = nullptr;
             stream = nullptr;
         }
@@ -348,7 +348,7 @@ struct T2wHiftCudaDecoder::Impl {
         const size_t aligned = std::max<size_t>(align256(need_bytes), 256u);
         if (sb.ptr && sb.cap >= aligned) return true;
         void* raw = nullptr;
-        if (!cuda_check(cudaMalloc(&raw, aligned), what, err)) {
+        if (!gpu_check(cudaMalloc(&raw, aligned), what, err)) {
             return false;
         }
         if (sb.ptr) {
@@ -363,20 +363,20 @@ struct T2wHiftCudaDecoder::Impl {
     }
 
     bool init(const HiftF0WeightsView& f0v, const HiftDecoderWeightsView& wv, std::string& err) {
-        if (!cuda_detail::cuda_available()) {
-            err = "T2wHiftCuda: no CUDA device available";
+        if (!gpu_detail::gpu_available()) {
+            err = "T2wHiftGpu: no GPU device available";
             return false;
         }
         if (f0v.cls_channels != kF0Channels || !f0v.cls_weight) {
-            err = "T2wHiftCuda: invalid F0 classifier weights";
+            err = "T2wHiftGpu: invalid F0 classifier weights";
             return false;
         }
         if (wv.conv_pre.c_in != kMelChannels || wv.conv_pre.c_out != wv.scales[0].c_in) {
-            err = "T2wHiftCuda: conv_pre channel mismatch";
+            err = "T2wHiftGpu: conv_pre channel mismatch";
             return false;
         }
         if (wv.conv_post.c_in != wv.scales[kScales - 1].c_out || wv.conv_post.c_out != kSpecChannels) {
-            err = "T2wHiftCuda: conv_post channel mismatch";
+            err = "T2wHiftGpu: conv_post channel mismatch";
             return false;
         }
 
@@ -385,7 +385,7 @@ struct T2wHiftCudaDecoder::Impl {
 
         std::vector<uint8_t> arena;
         struct PendingConv {
-            CudaConv* dst = nullptr;
+            GpuConv* dst = nullptr;
             int64_t k = 0, c_in = 0, c_out = 0;
             size_t w_off = 0, b_off = 0;
         };
@@ -398,17 +398,17 @@ struct T2wHiftCudaDecoder::Impl {
 
         auto push_vec = [&](const float* ptr, int64_t len, size_t& off_out) -> bool {
             if (!ptr || len <= 0) {
-                err = "T2wHiftCuda: null or empty vector weight";
+                err = "T2wHiftGpu: null or empty vector weight";
                 return false;
             }
             size_t bytes = 0;
             if (!checked_mul_size(static_cast<size_t>(len), sizeof(float), bytes)) {
-                err = "T2wHiftCuda: vector weight size overflow";
+                err = "T2wHiftGpu: vector weight size overflow";
                 return false;
             }
             const size_t off = align256(arena.size());
             if (off > arena.max_size() - bytes) {
-                err = "T2wHiftCuda: arena overflow";
+                err = "T2wHiftGpu: arena overflow";
                 return false;
             }
             arena.resize(off + bytes, 0);
@@ -417,22 +417,22 @@ struct T2wHiftCudaDecoder::Impl {
             return true;
         };
 
-        auto push_conv = [&](const HiftConv1dView& src, CudaConv& dst) -> bool {
+        auto push_conv = [&](const HiftConv1dView& src, GpuConv& dst) -> bool {
             if (!src.weight || !src.bias || !fits_i32_pos(src.k) ||
                 !fits_i32_pos(src.c_in) || !fits_i32_pos(src.c_out)) {
-                err = "T2wHiftCuda: invalid conv1d weight view";
+                err = "T2wHiftGpu: invalid conv1d weight view";
                 return false;
             }
             size_t k_cin = 0, elems = 0, w_bytes = 0;
             if (!checked_mul_i64_pos(src.c_in, src.k, k_cin) ||
                 !checked_mul_size(static_cast<size_t>(src.c_out), k_cin, elems) ||
                 !checked_mul_size(elems, sizeof(float), w_bytes)) {
-                err = "T2wHiftCuda: conv1d weight size overflow";
+                err = "T2wHiftGpu: conv1d weight size overflow";
                 return false;
             }
             const size_t w_off = align256(arena.size());
             if (w_off > arena.max_size() - w_bytes) {
-                err = "T2wHiftCuda: arena overflow";
+                err = "T2wHiftGpu: arena overflow";
                 return false;
             }
             arena.resize(w_off + w_bytes, 0);
@@ -444,13 +444,13 @@ struct T2wHiftCudaDecoder::Impl {
         };
 
         auto push_rb = [&](const HiftResBlockView& src, const HiftResidualHistory& hist,
-                           int64_t channels, CudaResBlock& dst, int64_t& max_k) -> bool {
+                           int64_t channels, GpuResBlock& dst, int64_t& max_k) -> bool {
             int64_t exp_total = 0;
             for (int p = 0; p < kPairs; ++p) {
                 const size_t pi = static_cast<size_t>(p);
                 if (src.conv1[pi].c_in != channels || src.conv1[pi].c_out != channels ||
                     src.conv2[pi].c_in != channels || src.conv2[pi].c_out != channels) {
-                    err = "T2wHiftCuda: resblock conv channel mismatch";
+                    err = "T2wHiftGpu: resblock conv channel mismatch";
                     return false;
                 }
                 size_t a1_off = 0, a2_off = 0;
@@ -465,14 +465,14 @@ struct T2wHiftCudaDecoder::Impl {
                 const int64_t exp_first = (src.conv1[pi].k - 1) * static_cast<int64_t>(residual_dilation(p));
                 const int64_t exp_second = src.conv2[pi].k - 1;
                 if (hist.first[pi] != exp_first || hist.second[pi] != exp_second) {
-                    err = "T2wHiftCuda: residual history mismatch";
+                    err = "T2wHiftGpu: residual history mismatch";
                     return false;
                 }
                 exp_total += exp_first + exp_second;
                 max_k = std::max(max_k, std::max(src.conv1[pi].k, src.conv2[pi].k));
             }
             if (hist.total != exp_total) {
-                err = "T2wHiftCuda: residual history total mismatch";
+                err = "T2wHiftGpu: residual history total mismatch";
                 return false;
             }
             return true;
@@ -483,7 +483,7 @@ struct T2wHiftCudaDecoder::Impl {
             const size_t idx = static_cast<size_t>(i);
             const int64_t exp_cin = (i == 0) ? kMelChannels : kF0Channels;
             if (f0v.condnet[idx].c_in != exp_cin || f0v.condnet[idx].c_out != kF0Channels) {
-                err = "T2wHiftCuda: F0 condnet channel mismatch";
+                err = "T2wHiftGpu: F0 condnet channel mismatch";
                 return false;
             }
             if (!push_conv(f0v.condnet[idx], f0_condnet[idx])) return false;
@@ -501,16 +501,16 @@ struct T2wHiftCudaDecoder::Impl {
             const auto& sv = wv.scales[si];
             auto& dst = scales[si];
             if (sv.rate <= 0 || sv.stride <= 0 || sv.c_in <= 0 || sv.c_out <= 0) {
-                err = "T2wHiftCuda: invalid decoder scale config";
+                err = "T2wHiftGpu: invalid decoder scale config";
                 return false;
             }
             if (i > 0 && sv.c_in != wv.scales[si - 1].c_out) {
-                err = "T2wHiftCuda: decoder scale channel chain mismatch";
+                err = "T2wHiftGpu: decoder scale channel chain mismatch";
                 return false;
             }
             if (sv.up.c_in != sv.c_in || sv.up.c_out != sv.c_out ||
                 sv.source_down.c_in != kSpecChannels || sv.source_down.c_out != sv.c_out) {
-                err = "T2wHiftCuda: decoder scale conv channel mismatch";
+                err = "T2wHiftGpu: decoder scale conv channel mismatch";
                 return false;
             }
             dst.rate = sv.rate;
@@ -536,25 +536,25 @@ struct T2wHiftCudaDecoder::Impl {
         }
         if (!push_conv(wv.conv_post, conv_post)) return false;
 
-        if (!cuda_detail::acquire_shared_cuda(stream, blas, cuda_dev, err)) {
+        if (!gpu_detail::acquire_shared_gpu(stream, blas, gpu_dev, err)) {
             return false;
         }
-        owns_shared_cuda = true;
+        owns_shared_gpu = true;
 
         const size_t upload_bytes = arena.size();
         w_arena_bytes = std::max<size_t>(align256(upload_bytes), 256u);
         void* raw = nullptr;
-        if (!cuda_check(cudaMalloc(&raw, w_arena_bytes), "cudaMalloc(hift_weights)", err)) {
+        if (!gpu_check(cudaMalloc(&raw, w_arena_bytes), "gpuMalloc(hift_weights)", err)) {
             w_arena_bytes = 0;
             return false;
         }
         d_w_arena = static_cast<uint8_t*>(raw);
         alloc_bytes += w_arena_bytes;
         if (upload_bytes > 0 &&
-            (!cuda_check(cudaMemcpyAsync(d_w_arena, arena.data(), upload_bytes,
+            (!gpu_check(cudaMemcpyAsync(d_w_arena, arena.data(), upload_bytes,
                                          cudaMemcpyHostToDevice, stream),
-                         "cudaMemcpyAsync(hift_weights)", err) ||
-             !cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(hift_weights)", err))) {
+                         "gpuMemcpyAsync(hift_weights)", err) ||
+             !gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(hift_weights)", err))) {
             return false;
         }
 
@@ -582,7 +582,7 @@ struct T2wHiftCudaDecoder::Impl {
     }
 
     bool enqueue_conv1d(const DeviceTensor& in,
-                        const CudaConv& w,
+                        const GpuConv& w,
                         int stride,
                         int dilation,
                         int64_t pad_left,
@@ -593,13 +593,13 @@ struct T2wHiftCudaDecoder::Impl {
                         std::string& err) {
         if (in.T <= 0 || in.stride < in.T || stride <= 0 || dilation <= 0 ||
             pad_left < 0 || pad_right < 0) {
-            err = "T2wHiftCuda: invalid conv1d parameters";
+            err = "T2wHiftGpu: invalid conv1d parameters";
             return false;
         }
         const int64_t eff_k = (w.k - 1) * static_cast<int64_t>(dilation) + 1;
         const int64_t T_pad = in.T + pad_left + pad_right;
         if (T_pad < eff_k) {
-            err = "T2wHiftCuda: conv1d input shorter than effective kernel";
+            err = "T2wHiftGpu: conv1d input shorter than effective kernel";
             return false;
         }
         const int64_t T_out = (T_pad - eff_k) / static_cast<int64_t>(stride) + 1;
@@ -607,7 +607,7 @@ struct T2wHiftCudaDecoder::Impl {
         if (!fits_i32_pos(T_out) || !fits_i32_pos(k_gemm) || !fits_i32_pos(in.T) ||
             !fits_i32_pos(in.stride) || in.offset < 0 || in.offset > INT_MAX ||
             pad_left > INT_MAX) {
-            err = "T2wHiftCuda: conv1d dimension out of int32 range";
+            err = "T2wHiftGpu: conv1d dimension out of int32 range";
             return false;
         }
 
@@ -622,7 +622,7 @@ struct T2wHiftCudaDecoder::Impl {
             dim3 grid, block;
             launch_2d(grid, block, static_cast<uint32_t>(T_out), static_cast<uint32_t>(k_gemm));
             if (grid.y > 65535u) {
-                err = "T2wHiftCuda: im2col grid.y exceeds CUDA limit";
+                err = "T2wHiftGpu: im2col grid.y exceeds GPU grid limit";
                 return false;
             }
             if (stride == 1) {
@@ -663,14 +663,14 @@ struct T2wHiftCudaDecoder::Impl {
     }
 
     bool enqueue_residual(const DeviceTensor& x_in,
-                          const CudaResBlock& rb,
+                          const GpuResBlock& rb,
                           const HiftResidualHistory& hist,
                           int64_t skip,
                           float* dst_ptr,
                           DeviceTensor& y_out,
                           std::string& err) {
         if (skip < 0 || skip >= x_in.T) {
-            err = "T2wHiftCuda: residual skip out of range";
+            err = "T2wHiftGpu: residual skip out of range";
             return false;
         }
         std::array<int64_t, kPairs + 1> start{};
@@ -724,7 +724,7 @@ struct T2wHiftCudaDecoder::Impl {
 
             const int64_t res_shift = start[pi + 1] - start[pi];
             if (cur.T - res_shift != next_t.T) {
-                err = "T2wHiftCuda: residual addition length mismatch";
+                err = "T2wHiftGpu: residual addition length mismatch";
                 return false;
             }
             launch_2d(sgrid, sblock, static_cast<uint32_t>(next_t.T), static_cast<uint32_t>(cur.C));
@@ -743,7 +743,7 @@ struct T2wHiftCudaDecoder::Impl {
         size_t need_mel_elems = 0, need_mel_bytes = 0;
         if (!checked_mul_i64_pos(kMelChannels, frames, need_mel_elems) ||
             !checked_mul_size(need_mel_elems, sizeof(float), need_mel_bytes)) {
-            err = "T2wHiftCuda: F0 mel size overflow";
+            err = "T2wHiftGpu: F0 mel size overflow";
             return false;
         }
 
@@ -751,7 +751,7 @@ struct T2wHiftCudaDecoder::Impl {
         size_t need_col_bytes = 256u;
         int64_t sim_t = frames;
         for (int layer = 0; layer < kF0Layers; ++layer) {
-            const CudaConv& conv = f0_condnet[static_cast<size_t>(layer)];
+            const GpuConv& conv = f0_condnet[static_cast<size_t>(layer)];
             const int64_t left = (layer == 0) ? 0 : (conv.k - 1);
             const int64_t rem_left = static_cast<int64_t>(kF0Layers - 1 - layer) * left;
             const int64_t discard = std::clamp<int64_t>(skip_f0 - rem_left, 0, left);
@@ -759,7 +759,7 @@ struct T2wHiftCudaDecoder::Impl {
             const int64_t pad_right = (layer == 0 && final) ? 3 : 0;
             const int64_t next_t = sim_t + pad_left + pad_right - conv.k + 1;
             if (next_t <= 0) {
-                err = "T2wHiftCuda: F0 layer produced empty output";
+                err = "T2wHiftGpu: F0 layer produced empty output";
                 return false;
             }
             size_t act_elems = 0, act_b = 0, k_gemm = 0, col_elems = 0, col_b = 0;
@@ -768,7 +768,7 @@ struct T2wHiftCudaDecoder::Impl {
                 !checked_mul_i64_pos(conv.c_in, conv.k, k_gemm) ||
                 !checked_mul_size(k_gemm, static_cast<size_t>(next_t), col_elems) ||
                 !checked_mul_size(col_elems, sizeof(float), col_b)) {
-                err = "T2wHiftCuda: F0 scratch size overflow";
+                err = "T2wHiftGpu: F0 scratch size overflow";
                 return false;
             }
             need_act_bytes = std::max(need_act_bytes, act_b);
@@ -777,15 +777,15 @@ struct T2wHiftCudaDecoder::Impl {
         }
         size_t need_f0_bytes = 0;
         if (!checked_mul_size(static_cast<size_t>(sim_t), sizeof(float), need_f0_bytes)) {
-            err = "T2wHiftCuda: F0 output size overflow";
+            err = "T2wHiftGpu: F0 output size overflow";
             return false;
         }
         out_t = sim_t;
-        return ensure_buf(s_mel, need_mel_bytes, "cudaMalloc(hift_mel)", err) &&
-               ensure_buf(s_x, need_act_bytes, "cudaMalloc(hift_x)", err) &&
-               ensure_buf(s_res_h, need_act_bytes, "cudaMalloc(hift_res_h)", err) &&
-               ensure_buf(s_im2col, need_col_bytes, "cudaMalloc(hift_im2col)", err) &&
-               ensure_buf(s_f0, need_f0_bytes, "cudaMalloc(hift_f0)", err);
+        return ensure_buf(s_mel, need_mel_bytes, "gpuMalloc(hift_mel)", err) &&
+               ensure_buf(s_x, need_act_bytes, "gpuMalloc(hift_x)", err) &&
+               ensure_buf(s_res_h, need_act_bytes, "gpuMalloc(hift_res_h)", err) &&
+               ensure_buf(s_im2col, need_col_bytes, "gpuMalloc(hift_im2col)", err) &&
+               ensure_buf(s_f0, need_f0_bytes, "gpuMalloc(hift_f0)", err);
     }
 
     bool presize_decoder(int64_t mel_frames,
@@ -797,7 +797,7 @@ struct T2wHiftCudaDecoder::Impl {
                          std::string& err) {
         const int64_t t_pre = mel_frames + (final ? 4 : 0) - conv_pre.k + 1;
         if (t_pre <= 0) {
-            err = "T2wHiftCuda: conv_pre output length <= 0";
+            err = "T2wHiftGpu: conv_pre output length <= 0";
             return false;
         }
 
@@ -818,7 +818,7 @@ struct T2wHiftCudaDecoder::Impl {
             !mul_f32_bytes(kSpecChannels, T_spec, need_spec) ||
             !mul3_f32_bytes(conv_pre.c_in, conv_pre.k, t_pre, need_col) ||
             !mul_f32_bytes(conv_pre.c_out, t_pre, need_x)) {
-            err = "T2wHiftCuda: decoder scratch size overflow (pre)";
+            err = "T2wHiftGpu: decoder scratch size overflow (pre)";
             return false;
         }
 
@@ -830,42 +830,42 @@ struct T2wHiftCudaDecoder::Impl {
 
             size_t up_t_sz = 0;
             if (!checked_mul_i64_pos(sim_x_t, sc.rate, up_t_sz) || up_t_sz > static_cast<size_t>(INT_MAX)) {
-                err = "T2wHiftCuda: upsample length overflow";
+                err = "T2wHiftGpu: upsample length overflow";
                 return false;
             }
             const int64_t up_t = static_cast<int64_t>(up_t_sz);
             if (i + 1 == kScales && up_t < 2) {
-                err = "T2wHiftCuda: reflect pad left-1 requires T >= 2";
+                err = "T2wHiftGpu: reflect pad left-1 requires T >= 2";
                 return false;
             }
             const int64_t x_after = up_t + (i + 1 == kScales ? 1 : 0);
 
             const int64_t spec_off = st.source * static_cast<int64_t>(sc.stride);
             if (spec_off < 0 || spec_off >= T_spec) {
-                err = "T2wHiftCuda: decoder source spectrum offset out of range";
+                err = "T2wHiftGpu: decoder source spectrum offset out of range";
                 return false;
             }
             const int64_t sd_pad = (T_spec - spec_off) + (sc.stride - 1);
             if (sd_pad < sc.source_down.k) {
-                err = "T2wHiftCuda: source_down input shorter than kernel";
+                err = "T2wHiftGpu: source_down input shorter than kernel";
                 return false;
             }
             const int64_t sd_t = (sd_pad - sc.source_down.k) / static_cast<int64_t>(sc.stride) + 1;
             const int64_t sr_skip = st.input - st.source;
             if (sr_skip < 0 || sr_skip >= sd_t) {
-                err = "T2wHiftCuda: source_resblock skip out of range";
+                err = "T2wHiftGpu: source_resblock skip out of range";
                 return false;
             }
             const int64_t sr_t = sd_t - sr_skip;
 
             const int64_t x_shift = st.input - sim_prev * static_cast<int64_t>(sc.rate);
             if (x_shift < 0 || x_after - x_shift != sr_t) {
-                err = "T2wHiftCuda: decoder stage main/source length mismatch";
+                err = "T2wHiftGpu: decoder stage main/source length mismatch";
                 return false;
             }
             const int64_t b_skip = st.output - st.input;
             if (b_skip < 0 || b_skip >= sr_t) {
-                err = "T2wHiftCuda: resblock branch skip out of range";
+                err = "T2wHiftGpu: resblock branch skip out of range";
                 return false;
             }
             const int64_t stage_out_t = sr_t - b_skip;
@@ -885,7 +885,7 @@ struct T2wHiftCudaDecoder::Impl {
                 !mul3_f32_bytes(kSpecChannels, sc.source_down.k, sd_t, c2) ||
                 !mul3_f32_bytes(sc.c_out, sc.max_sr_k, sd_t, c3) ||
                 !mul3_f32_bytes(sc.c_out, sc.max_rb_k, sr_t, c4)) {
-                err = "T2wHiftCuda: decoder scratch size overflow";
+                err = "T2wHiftGpu: decoder scratch size overflow";
                 return false;
             }
 
@@ -902,30 +902,30 @@ struct T2wHiftCudaDecoder::Impl {
         }
 
         if (sim_x_t <= 1) {
-            err = "T2wHiftCuda: conv_post output too short for ISTFT";
+            err = "T2wHiftGpu: conv_post output too short for ISTFT";
             return false;
         }
         expected_TT = sim_x_t;
         size_t need_col_post = 0, need_post = 0;
         if (!mul3_f32_bytes(conv_post.c_in, conv_post.k, sim_x_t, need_col_post) ||
             !mul_f32_bytes(conv_post.c_out, sim_x_t, need_post)) {
-            err = "T2wHiftCuda: decoder scratch size overflow (post)";
+            err = "T2wHiftGpu: decoder scratch size overflow (post)";
             return false;
         }
         need_col = std::max(need_col, need_col_post);
 
-        return ensure_buf(s_mel, need_mel, "cudaMalloc(hift_mel)", err) &&
-               ensure_buf(s_spec, need_spec, "cudaMalloc(hift_spec)", err) &&
-               ensure_buf(s_im2col, need_col, "cudaMalloc(hift_im2col)", err) &&
-               ensure_buf(s_x, need_x, "cudaMalloc(hift_x)", err) &&
-               ensure_buf(s_up, need_up, "cudaMalloc(hift_up)", err) &&
-               ensure_buf(s_src_down, need_src_down, "cudaMalloc(hift_src_down)", err) &&
-               ensure_buf(s_src_res, need_src_res, "cudaMalloc(hift_src_res)", err) &&
-               ensure_buf(s_res_act, need_res, "cudaMalloc(hift_res_act)", err) &&
-               ensure_buf(s_res_cur, need_res, "cudaMalloc(hift_res_cur)", err) &&
-               ensure_buf(s_res_h, need_res, "cudaMalloc(hift_res_h)", err) &&
-               ensure_buf(s_branch_tmp, need_b, "cudaMalloc(hift_branch_tmp)", err) &&
-               ensure_buf(s_post, need_post, "cudaMalloc(hift_post)", err);
+        return ensure_buf(s_mel, need_mel, "gpuMalloc(hift_mel)", err) &&
+               ensure_buf(s_spec, need_spec, "gpuMalloc(hift_spec)", err) &&
+               ensure_buf(s_im2col, need_col, "gpuMalloc(hift_im2col)", err) &&
+               ensure_buf(s_x, need_x, "gpuMalloc(hift_x)", err) &&
+               ensure_buf(s_up, need_up, "gpuMalloc(hift_up)", err) &&
+               ensure_buf(s_src_down, need_src_down, "gpuMalloc(hift_src_down)", err) &&
+               ensure_buf(s_src_res, need_src_res, "gpuMalloc(hift_src_res)", err) &&
+               ensure_buf(s_res_act, need_res, "gpuMalloc(hift_res_act)", err) &&
+               ensure_buf(s_res_cur, need_res, "gpuMalloc(hift_res_cur)", err) &&
+               ensure_buf(s_res_h, need_res, "gpuMalloc(hift_res_h)", err) &&
+               ensure_buf(s_branch_tmp, need_b, "gpuMalloc(hift_branch_tmp)", err) &&
+               ensure_buf(s_post, need_post, "gpuMalloc(hift_post)", err);
     }
 
     bool run_f0(const float* mel_ct,
@@ -936,7 +936,7 @@ struct T2wHiftCudaDecoder::Impl {
                 std::vector<float>& f0_out,
                 std::string& err) {
         if (!mel_ct || frames <= 0 || mel_stride < frames) {
-            err = "T2wHiftCuda: invalid F0 mel input";
+            err = "T2wHiftGpu: invalid F0 mel input";
             return false;
         }
         int64_t expected_t = 0;
@@ -945,15 +945,15 @@ struct T2wHiftCudaDecoder::Impl {
         }
         pack_mel_to_host(mel_ct, frames, mel_stride);
         const size_t mel_bytes = static_cast<size_t>(kMelChannels) * static_cast<size_t>(frames) * sizeof(float);
-        if (!cuda_check(cudaMemcpyAsync(s_mel.ptr, h_mel_pack.data(), mel_bytes,
+        if (!gpu_check(cudaMemcpyAsync(s_mel.ptr, h_mel_pack.data(), mel_bytes,
                                         cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(hift_f0_mel)", err)) {
+                        "gpuMemcpyAsync(hift_f0_mel)", err)) {
             return false;
         }
 
         DeviceTensor cur{s_mel.ptr, kMelChannels, frames, frames, 0};
         for (int layer = 0; layer < kF0Layers; ++layer) {
-            const CudaConv& conv = f0_condnet[static_cast<size_t>(layer)];
+            const GpuConv& conv = f0_condnet[static_cast<size_t>(layer)];
             const int64_t left = (layer == 0) ? 0 : (conv.k - 1);
             const int64_t rem_left = static_cast<int64_t>(kF0Layers - 1 - layer) * left;
             const int64_t discard = std::clamp<int64_t>(skip_f0 - rem_left, 0, left);
@@ -969,23 +969,23 @@ struct T2wHiftCudaDecoder::Impl {
             cur = next;
         }
         if (cur.T != expected_t) {
-            err = "T2wHiftCuda: unexpected F0 output length";
+            err = "T2wHiftGpu: unexpected F0 output length";
             return false;
         }
 
         hift_f0_classify_f32_kernel<<<static_cast<uint32_t>(cur.T), 256, 0, stream>>>(
             cur.ptr, f0_cls_w, f0_cls_b, s_f0.ptr,
             static_cast<uint32_t>(f0_cls_c), static_cast<uint32_t>(cur.T));
-        if (!cuda_check(cudaPeekAtLastError(), "T2wHiftCuda F0 kernel launch", err)) {
+        if (!gpu_check(cudaPeekAtLastError(), "T2wHiftGpu F0 kernel launch", err)) {
             return false;
         }
 
         f0_out.resize(static_cast<size_t>(cur.T));
-        if (!cuda_check(cudaMemcpyAsync(f0_out.data(), s_f0.ptr,
+        if (!gpu_check(cudaMemcpyAsync(f0_out.data(), s_f0.ptr,
                                         static_cast<size_t>(cur.T) * sizeof(float),
                                         cudaMemcpyDeviceToHost, stream),
-                        "cudaMemcpyAsync(hift_f0_out)", err) ||
-            !cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(hift_f0)", err)) {
+                        "gpuMemcpyAsync(hift_f0_out)", err) ||
+            !gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(hift_f0)", err)) {
             return false;
         }
         return true;
@@ -1003,7 +1003,7 @@ struct T2wHiftCudaDecoder::Impl {
                            int64_t& TT_out,
                            std::string& err) {
         if (!mel_ct || !spectrum_ct || mel_frames <= 0 || mel_stride < mel_frames || T_spec <= 0) {
-            err = "T2wHiftCuda: invalid decoder block inputs";
+            err = "T2wHiftGpu: invalid decoder block inputs";
             return false;
         }
         int64_t expected_TT = 0;
@@ -1014,12 +1014,12 @@ struct T2wHiftCudaDecoder::Impl {
         pack_mel_to_host(mel_ct, mel_frames, mel_stride);
         const size_t mel_bytes = static_cast<size_t>(kMelChannels) * static_cast<size_t>(mel_frames) * sizeof(float);
         const size_t spec_bytes = static_cast<size_t>(kSpecChannels) * static_cast<size_t>(T_spec) * sizeof(float);
-        if (!cuda_check(cudaMemcpyAsync(s_mel.ptr, h_mel_pack.data(), mel_bytes,
+        if (!gpu_check(cudaMemcpyAsync(s_mel.ptr, h_mel_pack.data(), mel_bytes,
                                         cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(hift_dec_mel)", err) ||
-            !cuda_check(cudaMemcpyAsync(s_spec.ptr, spectrum_ct, spec_bytes,
+                        "gpuMemcpyAsync(hift_dec_mel)", err) ||
+            !gpu_check(cudaMemcpyAsync(s_spec.ptr, spectrum_ct, spec_bytes,
                                         cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(hift_dec_spec)", err)) {
+                        "gpuMemcpyAsync(hift_dec_spec)", err)) {
             return false;
         }
 
@@ -1080,7 +1080,7 @@ struct T2wHiftCudaDecoder::Impl {
 
             const int64_t x_shift = st.input - prev_start * static_cast<int64_t>(sc.rate);
             if (x_shift < 0 || x_main.T - x_shift != sr_t.T) {
-                err = "T2wHiftCuda: decoder stage main/source length mismatch";
+                err = "T2wHiftGpu: decoder stage main/source length mismatch";
                 return false;
             }
             launch_2d(grid, block, static_cast<uint32_t>(sr_t.T), static_cast<uint32_t>(sc.c_out));
@@ -1105,7 +1105,7 @@ struct T2wHiftCudaDecoder::Impl {
                     b_sum = bt;
                 } else {
                     if (bt.T != b_sum.T || bt.C != b_sum.C) {
-                        err = "T2wHiftCuda: decoder resblock branch shape mismatch";
+                        err = "T2wHiftGpu: decoder resblock branch shape mismatch";
                         return false;
                     }
                     launch_2d(grid, block, static_cast<uint32_t>(b_sum.T), static_cast<uint32_t>(sc.c_out));
@@ -1132,36 +1132,36 @@ struct T2wHiftCudaDecoder::Impl {
                             /*fuse_elu=*/false, s_post.ptr, post_t, err)) {
             return false;
         }
-        if (!cuda_check(cudaPeekAtLastError(), "T2wHiftCuda decoder kernel launch", err)) {
+        if (!gpu_check(cudaPeekAtLastError(), "T2wHiftGpu decoder kernel launch", err)) {
             return false;
         }
         if (post_t.T != expected_TT || post_t.T <= 1) {
-            err = "T2wHiftCuda: unexpected conv_post output length";
+            err = "T2wHiftGpu: unexpected conv_post output length";
             return false;
         }
 
         TT_out = post_t.T;
         const size_t out_elems = static_cast<size_t>(kSpecChannels) * static_cast<size_t>(TT_out);
         post_out.resize(out_elems);
-        if (!cuda_check(cudaMemcpyAsync(post_out.data(), post_t.ptr,
+        if (!gpu_check(cudaMemcpyAsync(post_out.data(), post_t.ptr,
                                         out_elems * sizeof(float),
                                         cudaMemcpyDeviceToHost, stream),
-                        "cudaMemcpyAsync(hift_post_out)", err) ||
-            !cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(hift_dec)", err)) {
+                        "gpuMemcpyAsync(hift_post_out)", err) ||
+            !gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(hift_dec)", err)) {
             return false;
         }
         return true;
     }
 };
 
-bool T2wHiftCudaDecoder::cuda_available() {
-    return cuda_detail::cuda_available();
+bool T2wHiftGpuDecoder::gpu_available() {
+    return gpu_detail::gpu_available();
 }
 
-T2wHiftCudaDecoder::T2wHiftCudaDecoder() = default;
-T2wHiftCudaDecoder::~T2wHiftCudaDecoder() = default;
+T2wHiftGpuDecoder::T2wHiftGpuDecoder() = default;
+T2wHiftGpuDecoder::~T2wHiftGpuDecoder() = default;
 
-bool T2wHiftCudaDecoder::init(const HiftF0WeightsView& f0_weights,
+bool T2wHiftGpuDecoder::init(const HiftF0WeightsView& f0_weights,
                               const HiftDecoderWeightsView& dec_weights,
                               std::string& err) {
     err.clear();
@@ -1173,11 +1173,11 @@ bool T2wHiftCudaDecoder::init(const HiftF0WeightsView& f0_weights,
     return true;
 }
 
-size_t T2wHiftCudaDecoder::gpu_alloc_bytes() const {
+size_t T2wHiftGpuDecoder::gpu_alloc_bytes() const {
     return impl_ ? impl_->alloc_bytes : 0u;
 }
 
-bool T2wHiftCudaDecoder::run_f0(const float* mel_ct,
+bool T2wHiftGpuDecoder::run_f0(const float* mel_ct,
                                 int64_t frames,
                                 int64_t mel_stride,
                                 bool final,
@@ -1185,13 +1185,13 @@ bool T2wHiftCudaDecoder::run_f0(const float* mel_ct,
                                 std::vector<float>& f0_out,
                                 std::string& err) {
     if (!impl_) {
-        err = "T2wHiftCuda: decoder not initialized";
+        err = "T2wHiftGpu: decoder not initialized";
         return false;
     }
     return impl_->run_f0(mel_ct, frames, mel_stride, final, skip_f0, f0_out, err);
 }
 
-bool T2wHiftCudaDecoder::run_decoder_block(
+bool T2wHiftGpuDecoder::run_decoder_block(
     const float* mel_ct,
     int64_t mel_frames,
     int64_t mel_stride,
@@ -1204,7 +1204,7 @@ bool T2wHiftCudaDecoder::run_decoder_block(
     int64_t& TT_out,
     std::string& err) {
     if (!impl_) {
-        err = "T2wHiftCuda: decoder not initialized";
+        err = "T2wHiftGpu: decoder not initialized";
         return false;
     }
     return impl_->run_decoder_block(mel_ct, mel_frames, mel_stride, prev_start, final,

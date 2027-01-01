@@ -27,7 +27,10 @@ polystrata serve /path/to/MiniCPM-o-5_5-Q4_K_M.gguf
 
 PolyStrata auto-discovers the companion binaries and weights beside the engine and model files:
 
-- **`strata-omni`** (or `strata-omni.exe` on Windows): placed next to `strata-poly` or on `PATH`.
+- **`strata-omni`** (or `strata-omni.exe` on Windows): placed next to `strata-poly` or on `PATH`. On Linux with an AMD
+  card, a source build compiles it with HIP/hipBLAS for the card when it builds `strata-poly` (`--family minicpmo`); the
+  sidecar prints `backend=hip` in its `READY` line. See [AMD GPUs (HIP)](#amd-gpus-hip) below for its VRAM reserve and
+  measurements.
 - **`strata-vision`**: placed next to `strata-poly`, paired with `MiniCPM-o-5_5-vision-F16.gguf` (beside the main GGUF or under `vision/`) or any `mmproj*.gguf`.
 - **Model directory layout** (beside the main MiniCPM-o 5.5 `.gguf` file):
   - `vision/*.gguf` or `MiniCPM-o-5_5-vision-F16.gguf` — vision projector weights
@@ -314,10 +317,34 @@ Warm TTFA is the multi-turn median time from `unit.commit` to the first 24 kHz a
 
 **Host RAM headroom on 8–16 GB GPUs:** When uncached MoE experts fit in free system RAM (such as a dedicated 32 GB RAM host with an RTX 5060 Laptop 8 GB), **prompt/context prefill** stays fast (`~311 ms`). On a shared desktop with `<10 GiB` of free host RAM (the RTX 4060 Ti row above), Windows RAM trimming slows uncached prefill (`~1,086 ms`), even though `strata-omni` itself runs at `~21–25 ms` for audio encoding and `RTF = 0.076` for Token2Wav.
 
+### AMD GPUs (HIP)
+
+Measured on one RX 6650 XT 8 GB (`gfx1032`, Ryzen 7 5800X, 31 GB RAM, Arch Linux, ROCm 7.13.0a20260515 wheels) with
+MiniCPM-o 5.5 35B-A3B `mix_q3gud_im`, engine 0.1.66, `--kv q8_0 --kv-whole`, 16 kHz audio input and 24 kHz PCM16
+speech output. `strata-omni` is the HIP build from setup (`full HIP pipeline`, `READY ... backend=hip`); the picture
+reader is `strata-vision-hip` (HIP) or `strata-vision` (CPU). Details of the build and the reserve:
+[AMD_HIP.md](../AMD_HIP.md#minicpm-o-hip).
+
+| Workload | Configuration | Measured result |
+| --- | --- | --- |
+| `/v1/realtime` text -> speech | 262,144 context, `--vram-reserve-mib 2560`, pictures on CPU | 3.6 s first audio (cold sidecar, its weights load on first use); 0.79-0.85 s on turns 2-3 |
+| `/v1/realtime` audio in -> speech out | same | speech detected; reply "Bienvenido, ¿en qué puedo ayudarte hoy?"; 4.6 s from connect to first audio (sidecar cold) |
+| Picture -> answer (`/v1/chat/completions`) | CPU reader / HIP reader | both described the test picture correctly; HIP encode 0.64 s vs 4.07 s CPU (6.4x), global embedding cosine 0.9999994 |
+| Realtime image frame -> speech | 32,768 context, `--vram-reserve-mib 4608`, HIP picture reader | answered from the frame with speech; peak 6,803 MiB of 8,176 MiB VRAM |
+| Same card, audio -> speech | same 32K configuration | answered with speech; first audio 5.0 s from connect (sidecar cold); turns 2-3 text -> speech 1.07-1.25 s |
+| `test_omni` real-weight parity (GPU vs CPU) | audio encoder / TTS / Conformer / DiT / HiFT | 228 ms vs 57.3 s; 16 ms vs 552 ms; 23.5 ms vs 3.72 s; 48 ms vs 13.4 s; 152 ms vs 8.54 s; cosine 0.999974-1.000000, TTS codes identical |
+
+On an 8 GB card, 262,144 tokens of `q8_0` attention caches take 5.25 GiB (`--kv-whole`). The `strata-omni` sidecar
+needs about 2.0 GiB of VRAM, so setup reserves 2560 MiB (`--vram-reserve-mib`; plus 2048 MiB with `--vision gpu`):
+at 262K this leaves no 35B experts in VRAM (decode 43 tok/s from the CPU's copy; none beside the GPU picture reader,
+30 tok/s), while at 32K about 136 experts fit beside omni and the GPU picture reader. If the sidecar cannot
+allocate, each component falls back to its CPU path and logs the OOM; CPU audio/TTS/Token2Wav is much slower than
+real time. `strata-poly` on HIP cannot shrink its expert cache during a run, which is why the reserve is set up front.
+
 ### Current Limits
 
 - **One active duplex session per server process:** A live `/v1/realtime` session claims the engine lease. A second WebSocket connection receives an `error` (`code: "session_busy"`) and closes with `1013`, and concurrent HTTP inference/control routes return HTTP `503` until the duplex session closes.
-- **Hardware acceleration:** `strata-omni` (Audio Encoder, TTS LM, and Token2Wav) accelerates on both **Apple Silicon Metal** and **NVIDIA CUDA** (Windows & Linux; see the [NVIDIA GPUs (CUDA)](#nvidia-gpus-cuda) table above), with CPU fallback on other platforms. Performance on AMD (ROCm/HIP) and Intel (SYCL) GPUs has not been measured for `/v1/realtime` yet. Official `v0.2.20-poly.20` NVIDIA CUDA acceptance results (with `#1767` single-process + FP16 KV/Conformer slimming):
+- **Hardware acceleration:** `strata-omni` (Audio Encoder, TTS LM, and Token2Wav) accelerates on **Apple Silicon Metal**, **NVIDIA CUDA** (Windows & Linux; see the [NVIDIA GPUs (CUDA)](#nvidia-gpus-cuda) table above) and **AMD HIP/hipBLAS on Linux** (source builds compile it for the card; see [AMD GPUs (HIP)](#amd-gpus-hip)), with CPU fallback on other platforms. Performance on Intel (SYCL) GPUs has not been measured for `/v1/realtime` yet. Official `v0.2.20-poly.20` NVIDIA CUDA acceptance results (with `#1767` single-process + FP16 KV/Conformer slimming):
   - **RTX 5060 Laptop (8 GB, Windows 11, `mix_q3gud_im` + Vision + `strata-omni.exe` all at once):** `6.29 GiB` peak total VRAM (`1.6 GiB` free), `828 ms` first audio (min `765 ms`), `2.27×` real-time throughput, `63 ms` barge-in, `0 ms` underrun, `0` OOM; standalone `strata-omni` `1,870 MiB` ready / `1,926 MiB` peak, Token2Wav `15.5×` real-time (`RTF 0.0646`; `#1767` `0.0629`).
   - **RTX 4060 Ti (16 GB, Windows 11, `mix_q3gud_im` + Vision + `strata-omni.exe`):** `12.8 GiB` peak total VRAM, `10/10` 1 fps omni + `10/10` audio soak, `0` stale barge-in, Token2Wav `20.7×` real-time (`RTF 0.0482`).
   - **RTX 4090 D (24 GB, Linux, `Q4_K_M` + Elastic Vision + `strata-omni`):** `22.8 GiB` LLM+Vis + `2.34 GiB` omni (`#1767` `2,190 MiB` ready / `2,270 MiB` peak), Token2Wav `28.8×` real-time (`145 ms` / `4.16 s` audio), warm `first_audio_ms` `433.4–443.1 ms` default / `266.0 ms` (`ttfa_first_tokens=4`), `0.0 ms` underrun.

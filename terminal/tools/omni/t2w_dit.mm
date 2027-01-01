@@ -7,8 +7,8 @@
 #include "gguf_lite.h"
 #include "vit_f16.h"
 
-#if defined(STRATA_OMNI_CUDA)
-#include "t2w_dit_cuda.hpp"
+#if defined(STRATA_OMNI_GPU)
+#include "t2w_dit_gpu.hpp"
 #endif
 
 #if defined(__APPLE__)
@@ -458,7 +458,7 @@ bool load_block_weights(const strata_vit::Gguf& gg, int layer, BlockWeightsHost&
            read_vec_f32(gg, lp + "mlp.fc2.bias", kHiddenDim, blk.fc2_b, err);
 }
 
-#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_CUDA)
+#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_GPU)
 inline size_t align256(size_t n) {
     return (n + 255u) & ~size_t(255u);
 }
@@ -600,7 +600,7 @@ bool pack_dit_arenas(const strata_vit::Gguf& gg,
     push_vec(fin_b, layout.final_b);
     return true;
 }
-#endif  // (__APPLE__ && __OBJC__) || STRATA_OMNI_CUDA
+#endif  // (__APPLE__ && __OBJC__) || STRATA_OMNI_GPU
 
 #if defined(__APPLE__) && defined(__OBJC__)
 
@@ -952,16 +952,16 @@ struct MetalBlock {
 struct T2wDit::Impl {
     bool loaded = false;
     bool use_metal = false;
-    bool use_cuda = false;
+    bool use_gpu = false;
     bool cache_ready = false;
     bool cache_dirty = false;
 
-#if defined(STRATA_OMNI_CUDA)
-    T2wDitCuda* cuda = nullptr;
+#if defined(STRATA_OMNI_GPU)
+    T2wDitGpu* gpu = nullptr;
     ~Impl() {
-        if (cuda) {
-            t2w_dit_cuda_destroy(cuda);
-            cuda = nullptr;
+        if (gpu) {
+            t2w_dit_gpu_destroy(gpu);
+            gpu = nullptr;
         }
     }
 #endif
@@ -991,7 +991,7 @@ struct T2wDit::Impl {
     std::vector<float> cpu_cnn_cache;  // [n_timesteps * 16, 2, 2, 2, 512]
     std::vector<float> cpu_att_cache;  // [n_timesteps * 16, 16, cache_cap, 128]
 
-    bool load_impl(const std::string& flow_matching_gguf, bool req_metal, bool req_cuda, std::string& err);
+    bool load_impl(const std::string& flow_matching_gguf, bool req_metal, bool req_gpu, std::string& err);
 
 #if defined(__APPLE__) && defined(__OBJC__)
     id<MTLDevice> dev = nil;
@@ -1701,9 +1701,9 @@ bool T2wDit::metal_available() {
 #endif
 }
 
-bool T2wDit::cuda_available() {
-#if defined(STRATA_OMNI_CUDA)
-    return t2w_dit_cuda_is_available();
+bool T2wDit::gpu_available() {
+#if defined(STRATA_OMNI_GPU)
+    return t2w_dit_gpu_is_available();
 #else
     return false;
 #endif
@@ -1711,19 +1711,19 @@ bool T2wDit::cuda_available() {
 
 bool T2wDit::is_loaded() const { return impl_->loaded; }
 bool T2wDit::using_metal() const { return impl_->use_metal; }
-bool T2wDit::using_cuda() const { return impl_->use_cuda; }
+bool T2wDit::using_gpu() const { return impl_->use_gpu; }
 size_t T2wDit::gpu_alloc_bytes() const {
 #if defined(__APPLE__) && defined(__OBJC__)
     if (impl_->use_metal) return impl_->metal_alloc_bytes();
 #endif
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_->use_cuda && impl_->cuda) return t2w_dit_cuda_alloc_bytes(impl_->cuda);
+#if defined(STRATA_OMNI_GPU)
+    if (impl_->use_gpu && impl_->gpu) return t2w_dit_gpu_alloc_bytes(impl_->gpu);
 #endif
     return 0u;
 }
-void T2wDit::set_cuda_graph_enabled(bool enabled) {
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_->cuda) t2w_dit_cuda_set_graph_enabled(impl_->cuda, enabled);
+void T2wDit::set_gpu_graph_enabled(bool enabled) {
+#if defined(STRATA_OMNI_GPU)
+    if (impl_->gpu) t2w_dit_gpu_set_graph_enabled(impl_->gpu, enabled);
 #else
     (void)enabled;
 #endif
@@ -1734,11 +1734,11 @@ int T2wDit::current_cache_frames() const { return impl_->est_frames; }
 
 bool T2wDit::Impl::load_impl(const std::string& flow_matching_gguf,
                              bool req_metal,
-                             bool req_cuda,
+                             bool req_gpu,
                              std::string& err) {
-#if !defined(STRATA_OMNI_CUDA)
-    if (req_cuda) {
-        err = "T2wDit: CUDA backend is not built (enable STRATA_OMNI_CUDA)";
+#if !defined(STRATA_OMNI_GPU)
+    if (req_gpu) {
+        err = "T2wDit: GPU backend is not built (enable STRATA_OMNI_CUDA or STRATA_OMNI_HIP)";
         return false;
     }
 #endif
@@ -1784,8 +1784,8 @@ bool T2wDit::Impl::load_impl(const std::string& flow_matching_gguf,
         return false;
     }
 
-#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_CUDA)
-    if (req_metal || req_cuda) {
+#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_GPU)
+    if (req_metal || req_gpu) {
         std::vector<uint8_t> mat_f32_arena, mat_f16_arena, vec_arena;
         PackedDitLayout layout;
         if (!pack_dit_arenas(gg, in_w, in_b, fin_w, fin_b,
@@ -1829,10 +1829,10 @@ bool T2wDit::Impl::load_impl(const std::string& flow_matching_gguf,
             return true;
         }
 #endif
-#if defined(STRATA_OMNI_CUDA)
-        if (req_cuda) {
-            auto to_c = [](const PackedDitMat& m) { return T2wDitCudaMat{m.offset, m.rows, m.cols}; };
-            T2wDitCudaLayout cl;
+#if defined(STRATA_OMNI_GPU)
+        if (req_gpu) {
+            auto to_c = [](const PackedDitMat& m) { return T2wDitGpuMat{m.offset, m.rows, m.cols}; };
+            T2wDitGpuLayout cl;
             cl.in_proj_w = to_c(layout.in_proj_w);
             cl.in_proj_b = layout.in_proj_b;
             cl.final_w = to_c(layout.final_w);
@@ -1860,9 +1860,9 @@ bool T2wDit::Impl::load_impl(const std::string& flow_matching_gguf,
                 dst.fc2_w = to_c(src.fc2_w);
                 dst.fc2_b = src.fc2_b;
             }
-            cuda = t2w_dit_cuda_create(mat_f32_arena, mat_f16_arena, vec_arena, cl, err);
-            if (!cuda) return false;
-            use_cuda = true;
+            gpu = t2w_dit_gpu_create(mat_f32_arena, mat_f16_arena, vec_arena, cl, err);
+            if (!gpu) return false;
+            use_gpu = true;
             loaded = true;
             return true;
         }
@@ -1879,19 +1879,19 @@ bool T2wDit::Impl::load_impl(const std::string& flow_matching_gguf,
         if (!load_block_weights(gg, l, cpu_blocks[static_cast<size_t>(l)], err)) return false;
     }
     use_metal = false;
-    use_cuda = false;
+    use_gpu = false;
     loaded = true;
     return true;
 }
 
 bool T2wDit::load(const std::string& flow_matching_gguf, bool use_metal, std::string& err) {
     impl_.reset(new Impl());
-    return impl_->load_impl(flow_matching_gguf, use_metal, /*req_cuda=*/false, err);
+    return impl_->load_impl(flow_matching_gguf, use_metal, /*req_gpu=*/false, err);
 }
 
-bool T2wDit::load_cuda(const std::string& flow_matching_gguf, std::string& err) {
+bool T2wDit::load_gpu(const std::string& flow_matching_gguf, std::string& err) {
     impl_.reset(new Impl());
-    return impl_->load_impl(flow_matching_gguf, /*req_metal=*/false, /*req_cuda=*/true, err);
+    return impl_->load_impl(flow_matching_gguf, /*req_metal=*/false, /*req_gpu=*/true, err);
 }
 
 bool T2wDit::init_prompt_cache(const float* est_cnn_cache, size_t est_cnn_floats,
@@ -1988,12 +1988,12 @@ bool T2wDit::init_prompt_cache(const float* est_cnn_cache, size_t est_cnn_floats
     }
 #endif
 
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_->use_cuda) {
+#if defined(STRATA_OMNI_GPU)
+    if (impl_->use_gpu) {
         std::vector<float> host_cnn(cnn_floats);
         std::vector<float> host_att(att_floats);
         impl_->pack_prompt_caches(est_cnn_cache, est_att_cache, host_cnn.data(), host_att.data());
-        if (!t2w_dit_cuda_init_prompt_cache(impl_->cuda, impl_->t_span,
+        if (!t2w_dit_gpu_init_prompt_cache(impl_->gpu, impl_->t_span,
                                             impl_->ada_blocks, impl_->ada_finals,
                                             /*upload_ada=*/!reuse_ada,
                                             host_cnn.data(), cnn_floats,
@@ -2034,11 +2034,11 @@ void T2wDit::reset_to_prompt(uint32_t seed) {
         return;
     }
 #endif
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_->use_cuda && impl_->cuda) {
+#if defined(STRATA_OMNI_GPU)
+    if (impl_->use_gpu && impl_->gpu) {
         std::string rerr;
-        if (!t2w_dit_cuda_reset_to_prompt(impl_->cuda, rerr)) {
-            std::fprintf(stderr, "T2wDit: CUDA reset_to_prompt failed: %s\n", rerr.c_str());
+        if (!t2w_dit_gpu_reset_to_prompt(impl_->gpu, rerr)) {
+            std::fprintf(stderr, "T2wDit: GPU reset_to_prompt failed: %s\n", rerr.c_str());
             impl_->cache_dirty = true;
             return;
         }
@@ -2059,7 +2059,7 @@ bool T2wDit::run_chunk(const float* mu_tc, int T, const float* spk_proj,
     if (!impl_->loaded) { err = "T2wDit: model not loaded"; return false; }
     if (!impl_->cache_ready) { err = "T2wDit: prompt cache not initialized"; return false; }
     if (impl_->cache_dirty) {
-        err = "T2wDit: cache is dirty after prior CUDA error; call reset_to_prompt()";
+        err = "T2wDit: cache is dirty after prior GPU error; call reset_to_prompt()";
         return false;
     }
     if (!mu_tc || !spk_proj) { err = "T2wDit: null input pointer"; return false; }
@@ -2091,9 +2091,9 @@ bool T2wDit::run_chunk(const float* mu_tc, int T, const float* spk_proj,
         if (!impl_->run_chunk_metal(x_init_tc.data(), mu_tc, spk_proj, T, x_out_tc, err)) return false;
     } else
 #endif
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_->use_cuda) {
-        if (!t2w_dit_cuda_run_chunk(impl_->cuda, x_init_tc.data(), mu_tc, spk_proj,
+#if defined(STRATA_OMNI_GPU)
+    if (impl_->use_gpu) {
+        if (!t2w_dit_gpu_run_chunk(impl_->gpu, x_init_tc.data(), mu_tc, spk_proj,
                                     T, impl_->est_frames, x_out_tc, err)) {
             impl_->cache_dirty = true;
             return false;

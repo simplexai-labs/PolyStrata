@@ -1,5 +1,5 @@
-// terminal/tools/omni/t2w_hift_cuda.hpp - Pure C++ opaque bridge for Causal HiFT CUDA backend.
-// Reuses HiftDecoderWeightsView & helpers from t2w_hift_metal.hpp; zero CUDA headers.
+// terminal/tools/omni/t2w_hift_gpu.hpp - Pure C++ opaque bridge for the Causal HiFT GPU (CUDA/HIP) backend.
+// Reuses HiftDecoderWeightsView & helpers from t2w_hift_metal.hpp; zero GPU runtime headers.
 #pragma once
 
 #include "t2w_hift_metal.hpp"
@@ -21,14 +21,14 @@ struct HiftF0WeightsView {
     float cls_bias = 0.0f;
 };
 
-class T2wHiftCudaDecoder {
+class T2wHiftGpuDecoder {
 public:
-    T2wHiftCudaDecoder();
-    ~T2wHiftCudaDecoder();
-    T2wHiftCudaDecoder(const T2wHiftCudaDecoder&) = delete;
-    T2wHiftCudaDecoder& operator=(const T2wHiftCudaDecoder&) = delete;
+    T2wHiftGpuDecoder();
+    ~T2wHiftGpuDecoder();
+    T2wHiftGpuDecoder(const T2wHiftGpuDecoder&) = delete;
+    T2wHiftGpuDecoder& operator=(const T2wHiftGpuDecoder&) = delete;
 
-    static bool cuda_available();
+    static bool gpu_available();
 
     bool init(const HiftF0WeightsView& f0_weights,
               const HiftDecoderWeightsView& dec_weights,

@@ -157,7 +157,7 @@ namespace {
 
 bool load_token2wav_impl(const std::string& t2w_dir,
                          bool use_metal,
-                         bool use_cuda,
+                         bool use_gpu,
                          T2wConformer& conformer,
                          T2wDit& dit,
                          T2wHift& hift,
@@ -187,12 +187,12 @@ bool load_token2wav_impl(const std::string& t2w_dir,
     const std::string dit_path   = join_utf8("flow_matching.gguf");
     const std::string hift_path  = join_utf8("causal_hift.gguf");
 
-    const bool conf_ok = use_cuda ? conformer.load_cuda(enc_path, extra_path, cache_path, err)
+    const bool conf_ok = use_gpu ? conformer.load_gpu(enc_path, extra_path, cache_path, err)
                                   : conformer.load(enc_path, extra_path, cache_path, err);
     if (!conf_ok) {
         return false;
     }
-    const bool dit_ok = use_cuda ? dit.load_cuda(dit_path, err)
+    const bool dit_ok = use_gpu ? dit.load_gpu(dit_path, err)
                                  : dit.load(dit_path, use_metal, err);
     if (!dit_ok) {
         return false;
@@ -204,7 +204,7 @@ bool load_token2wav_impl(const std::string& t2w_dir,
         return false;
     }
     conformer.release_estimator_caches();
-    const bool hift_ok = use_cuda ? hift.load_cuda(hift_path, err)
+    const bool hift_ok = use_gpu ? hift.load_gpu(hift_path, err)
                                   : hift.load(hift_path, use_metal, err);
     return hift_ok;
 }
@@ -216,7 +216,7 @@ bool Token2Wav::load(const std::string& t2w_dir, bool use_metal, std::string& er
     loaded_ = false;
     pending_.clear();
     first_chunk_ = true;
-    if (!load_token2wav_impl(t2w_dir, use_metal, /*use_cuda=*/false,
+    if (!load_token2wav_impl(t2w_dir, use_metal, /*use_gpu=*/false,
                              conformer_, dit_, hift_, err)) {
         conformer_.unload();
         dit_.unload();
@@ -227,12 +227,12 @@ bool Token2Wav::load(const std::string& t2w_dir, bool use_metal, std::string& er
     return true;
 }
 
-bool Token2Wav::load_cuda(const std::string& t2w_dir, std::string& err) {
+bool Token2Wav::load_gpu(const std::string& t2w_dir, std::string& err) {
     err.clear();
     loaded_ = false;
     pending_.clear();
     first_chunk_ = true;
-    if (!load_token2wav_impl(t2w_dir, /*use_metal=*/false, /*use_cuda=*/true,
+    if (!load_token2wav_impl(t2w_dir, /*use_metal=*/false, /*use_gpu=*/true,
                              conformer_, dit_, hift_, err)) {
         conformer_.unload();
         dit_.unload();

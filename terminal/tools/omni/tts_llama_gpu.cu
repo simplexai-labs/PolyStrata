@@ -1,6 +1,6 @@
-// terminal/tools/omni/tts_llama_cuda.cu - NVIDIA CUDA/cuBLAS backend for TtsLlama (20L Llama).
-#include "omni_cuda_internal.hpp"
-#include "tts_llama_cuda.hpp"
+// terminal/tools/omni/tts_llama_gpu.cu - GPU (CUDA/cuBLAS or HIP/hipBLAS) backend for TtsLlama (20L Llama).
+#include "omni_gpu_internal.hpp"
+#include "tts_llama_gpu.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,15 +16,15 @@ namespace strata_omni {
 
 namespace {
 
-using cuda_detail::align256;
-using cuda_detail::checked_mul_size;
-using cuda_detail::cublas_check;
-using cuda_detail::cuda_check;
-using cuda_detail::float_to_half_clamped;
-using cuda_detail::gemm_f16_f32;
-using cuda_detail::validate_mat_f16;
-using cuda_detail::validate_vec_f32;
-using cuda_detail::warp_sum_f32;
+using gpu_detail::align256;
+using gpu_detail::checked_mul_size;
+using gpu_detail::blas_check;
+using gpu_detail::gpu_check;
+using gpu_detail::float_to_half_clamped;
+using gpu_detail::gemm_f16_f32;
+using gpu_detail::validate_mat_f16;
+using gpu_detail::validate_vec_f32;
+using gpu_detail::warp_sum_f32;
 
 // 256 threads/block (8 warps); supports row_offset so final-token norm needs no copy.
 __global__ void tts_rmsnorm_f32_kernel(const float* __restrict__ x_f32,
@@ -305,7 +305,7 @@ __global__ void tts_rope_kv_f32_kernel(float* __restrict__ q_f32,
                       t, h, n_head, n_kv_head, HD, n_past, n_ctx);
 }
 
-// Decode (M == 1) RoPE + KV store reading n_past from device memory for CUDA Graph replay.
+// Decode (M == 1) RoPE + KV store reading n_past from device memory for GPU graph replay.
 __global__ void tts_rope_kv_decode_f32_kernel(float* __restrict__ q_f32,
                                               const float* __restrict__ k_f32,
                                               const float* __restrict__ v_f32,
@@ -406,7 +406,7 @@ __global__ void tts_causal_attn_f32_kernel(const float* __restrict__ q_f32,
                           t, h, n_head, n_kv_head, HD, n_past, n_ctx, scale);
 }
 
-// Decode (M == 1) attention for HD != 64 reading n_past from device memory for CUDA Graph replay.
+// Decode (M == 1) attention for HD != 64 reading n_past from device memory for GPU graph replay.
 __global__ void tts_causal_attn_decode_f32_kernel(const float* __restrict__ q_f32,
                                                   const __half* __restrict__ k_cache,
                                                   const __half* __restrict__ v_cache,
@@ -536,15 +536,15 @@ __global__ void tts_swiglu_f32_kernel(float* __restrict__ gate_f32,
 
 }  // namespace
 
-class TtsLlamaCuda {
+class TtsLlamaGpu {
 public:
     TtsLlamaConfig cfg;
-    TtsLlamaCudaLayout layout;
+    TtsLlamaGpuLayout layout;
 
     cudaStream_t stream = nullptr;
     cublasHandle_t blas = nullptr;
-    int cuda_dev = -1;
-    bool owns_shared_cuda = false;
+    int gpu_dev = -1;
+    bool owns_shared_gpu = false;
 
     uint8_t* d_w_f16 = nullptr;
     uint8_t* d_w_f32 = nullptr;
@@ -558,7 +558,7 @@ public:
     float* h_logits_pinned = nullptr;
     uint32_t h_n_past_fallback = 0;
 
-    // CUDA Graph cache for M == 1 single-token decode (invalidated in free_scratch()).
+    // GPU graph cache for M == 1 single-token decode (invalidated in free_scratch()).
     bool graph_enabled = true;
     bool graph_warned = false;
     cudaGraphExec_t decode_graph_no_logits = nullptr;
@@ -578,7 +578,7 @@ public:
 
     size_t alloc_bytes = 0;
 
-    ~TtsLlamaCuda() {
+    ~TtsLlamaGpu() {
         destroy_graphs();
         free_scratch();
         if (h_logits_pinned) { (void)cudaFreeHost(h_logits_pinned); h_logits_pinned = nullptr; }
@@ -588,10 +588,10 @@ public:
         if (d_kv_arena) { (void)cudaFree(d_kv_arena); d_kv_arena = nullptr; }
         if (d_w_f32) { (void)cudaFree(d_w_f32); d_w_f32 = nullptr; }
         if (d_w_f16) { (void)cudaFree(d_w_f16); d_w_f16 = nullptr; }
-        if (owns_shared_cuda) {
-            cuda_detail::release_shared_cuda(cuda_dev);
-            owns_shared_cuda = false;
-            cuda_dev = -1;
+        if (owns_shared_gpu) {
+            gpu_detail::release_shared_gpu(gpu_dev);
+            owns_shared_gpu = false;
+            gpu_dev = -1;
             blas = nullptr;
             stream = nullptr;
         }
@@ -629,7 +629,7 @@ public:
     bool alloc_buf(T*& ptr, size_t bytes, const char* what, std::string& err) {
         const size_t real_bytes = std::max<size_t>(bytes, 256u);
         void* raw = nullptr;
-        if (!cuda_check(cudaMalloc(&raw, real_bytes), what, err)) {
+        if (!gpu_check(cudaMalloc(&raw, real_bytes), what, err)) {
             ptr = nullptr;
             return false;
         }
@@ -680,21 +680,21 @@ public:
             !checked_mul_size(c, static_cast<size_t>(cfg.n_ff) * sizeof(float), b_ff) ||
             !checked_mul_size(c, act_cols * sizeof(__half), b_act) ||
             !checked_mul_size(static_cast<size_t>(cfg.audio_vocab), sizeof(float), b_log)) {
-            err = "TtsLlamaCuda: scratch buffer size overflow";
+            err = "TtsLlamaGpu: scratch buffer size overflow";
             return false;
         }
 
         scratch_cap = cap;
-        if (!alloc_buf(d_x_f32, b_d, "cudaMalloc(tts_x_f32)", err) ||
-            !alloc_buf(d_xn_f32, b_d, "cudaMalloc(tts_xn_f32)", err) ||
-            !alloc_buf(d_q_f32, b_d, "cudaMalloc(tts_q_f32)", err) ||
-            !alloc_buf(d_k_f32, b_kv, "cudaMalloc(tts_k_f32)", err) ||
-            !alloc_buf(d_v_f32, b_kv, "cudaMalloc(tts_v_f32)", err) ||
-            !alloc_buf(d_attn_f32, b_d, "cudaMalloc(tts_attn_f32)", err) ||
-            !alloc_buf(d_gate_f32, b_ff, "cudaMalloc(tts_gate_f32)", err) ||
-            !alloc_buf(d_up_f32, b_ff, "cudaMalloc(tts_up_f32)", err) ||
-            !alloc_buf(d_act_f16, b_act, "cudaMalloc(tts_act_f16)", err) ||
-            !alloc_buf(d_logits_f32, b_log, "cudaMalloc(tts_logits_f32)", err)) {
+        if (!alloc_buf(d_x_f32, b_d, "gpuMalloc(tts_x_f32)", err) ||
+            !alloc_buf(d_xn_f32, b_d, "gpuMalloc(tts_xn_f32)", err) ||
+            !alloc_buf(d_q_f32, b_d, "gpuMalloc(tts_q_f32)", err) ||
+            !alloc_buf(d_k_f32, b_kv, "gpuMalloc(tts_k_f32)", err) ||
+            !alloc_buf(d_v_f32, b_kv, "gpuMalloc(tts_v_f32)", err) ||
+            !alloc_buf(d_attn_f32, b_d, "gpuMalloc(tts_attn_f32)", err) ||
+            !alloc_buf(d_gate_f32, b_ff, "gpuMalloc(tts_gate_f32)", err) ||
+            !alloc_buf(d_up_f32, b_ff, "gpuMalloc(tts_up_f32)", err) ||
+            !alloc_buf(d_act_f16, b_act, "gpuMalloc(tts_act_f16)", err) ||
+            !alloc_buf(d_logits_f32, b_log, "gpuMalloc(tts_logits_f32)", err)) {
             free_scratch();
             return false;
         }
@@ -704,7 +704,7 @@ public:
     bool init(const TtsLlamaConfig& cfg_in,
               const std::vector<uint8_t>& f16_arena,
               const std::vector<uint8_t>& f32_arena,
-              const TtsLlamaCudaLayout& layout_in,
+              const TtsLlamaGpuLayout& layout_in,
               std::string& err) {
         cfg = cfg_in;
         layout = layout_in;
@@ -719,11 +719,11 @@ public:
             cfg.head_dim < 2 || cfg.head_dim > 128 || (cfg.head_dim & 1) != 0 ||
             static_cast<int64_t>(cfg.n_head) * cfg.head_dim != cfg.n_embd ||
             cfg.n_ctx < 1 || cfg.audio_vocab < 2) {
-            err = "TtsLlamaCuda: invalid configuration dimensions";
+            err = "TtsLlamaGpu: invalid configuration dimensions";
             return false;
         }
         if (layout.layers.size() != static_cast<size_t>(cfg.n_layers)) {
-            err = "TtsLlamaCuda: layer layout count mismatch";
+            err = "TtsLlamaGpu: layer layout count mismatch";
             return false;
         }
 
@@ -751,27 +751,27 @@ public:
             }
         }
 
-        if (!cuda_detail::acquire_shared_cuda(stream, blas, cuda_dev, err)) {
+        if (!gpu_detail::acquire_shared_gpu(stream, blas, gpu_dev, err)) {
             return false;
         }
-        owns_shared_cuda = true;
+        owns_shared_gpu = true;
 
         const size_t f16_len = std::max<size_t>(align256(f16_arena.size()), 256u);
         const size_t f32_len = std::max<size_t>(align256(f32_arena.size()), 256u);
-        if (!alloc_buf(d_w_f16, f16_len, "cudaMalloc(tts_w_f16)", err) ||
-            !alloc_buf(d_w_f32, f32_len, "cudaMalloc(tts_w_f32)", err)) {
+        if (!alloc_buf(d_w_f16, f16_len, "gpuMalloc(tts_w_f16)", err) ||
+            !alloc_buf(d_w_f32, f32_len, "gpuMalloc(tts_w_f32)", err)) {
             return false;
         }
         if (!f16_arena.empty() &&
-            !cuda_check(cudaMemcpyAsync(d_w_f16, f16_arena.data(), f16_arena.size(),
+            !gpu_check(cudaMemcpyAsync(d_w_f16, f16_arena.data(), f16_arena.size(),
                                         cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(tts_w_f16)", err)) {
+                        "gpuMemcpyAsync(tts_w_f16)", err)) {
             return false;
         }
         if (!f32_arena.empty() &&
-            !cuda_check(cudaMemcpyAsync(d_w_f32, f32_arena.data(), f32_arena.size(),
+            !gpu_check(cudaMemcpyAsync(d_w_f32, f32_arena.data(), f32_arena.size(),
                                         cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(tts_w_f32)", err)) {
+                        "gpuMemcpyAsync(tts_w_f32)", err)) {
             return false;
         }
 
@@ -781,11 +781,11 @@ public:
             !checked_mul_size(static_cast<size_t>(cfg.n_layers), 2u, kv_total_tensors) ||
             !checked_mul_size(kv_total_tensors, kv_tensor_elems, kv_total_elems) ||
             !checked_mul_size(kv_total_elems, sizeof(__half), kv_bytes)) {
-            err = "TtsLlamaCuda: KV cache size overflow";
+            err = "TtsLlamaGpu: KV cache size overflow";
             return false;
         }
-        if (!alloc_buf(d_kv_arena, kv_bytes, "cudaMalloc(tts_kv_arena)", err) ||
-            !alloc_buf(d_n_past, sizeof(uint32_t), "cudaMalloc(tts_n_past)", err)) {
+        if (!alloc_buf(d_kv_arena, kv_bytes, "gpuMalloc(tts_kv_arena)", err) ||
+            !alloc_buf(d_n_past, sizeof(uint32_t), "gpuMalloc(tts_n_past)", err)) {
             return false;
         }
 
@@ -809,11 +809,11 @@ public:
             return false;
         }
 
-        return cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(tts_init)", err);
+        return gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(tts_init)", err);
     }
 
     bool launch_matvec(const float* in_f32,
-                       const TtsLlamaCudaMat& wm,
+                       const TtsLlamaGpuMat& wm,
                        float* out_f32,
                        int M,
                        bool add_res,
@@ -825,11 +825,11 @@ public:
             in_f32, f16_ptr(wm.offset), out_f32,
             static_cast<uint32_t>(M), static_cast<uint32_t>(wm.rows), static_cast<uint32_t>(wm.cols),
             add_res ? 1u : 0u);
-        return cuda_check(cudaGetLastError(), label, err);
+        return gpu_check(cudaGetLastError(), label, err);
     }
 
     bool launch_qkv_matvec(const float* in_f32,
-                           const TtsLlamaCudaLayerLayout& L,
+                           const TtsLlamaGpuLayerLayout& L,
                            int M,
                            std::string& err) {
         const uint32_t D_u = static_cast<uint32_t>(cfg.n_embd);
@@ -841,11 +841,11 @@ public:
             f16_ptr(L.q_w.offset), f16_ptr(L.k_w.offset), f16_ptr(L.v_w.offset),
             d_q_f32, d_k_f32, d_v_f32,
             static_cast<uint32_t>(M), D_u, KV_u, D_u);
-        return cuda_check(cudaGetLastError(), "tts_matvec(qkv)", err);
+        return gpu_check(cudaGetLastError(), "tts_matvec(qkv)", err);
     }
 
     bool launch_gate_up_swiglu_matvec(const float* in_f32,
-                                      const TtsLlamaCudaLayerLayout& L,
+                                      const TtsLlamaGpuLayerLayout& L,
                                       int M,
                                       std::string& err) {
         const uint32_t FF_u = static_cast<uint32_t>(cfg.n_ff);
@@ -854,14 +854,14 @@ public:
         tts_matvec_gate_up_swiglu_f16_f32_kernel<<<grid, 128, 0, stream>>>(
             in_f32, f16_ptr(L.gate_w.offset), f16_ptr(L.up_w.offset), d_gate_f32,
             static_cast<uint32_t>(M), FF_u, D_u);
-        return cuda_check(cudaGetLastError(), "tts_matvec(gate_up_swiglu)", err);
+        return gpu_check(cudaGetLastError(), "tts_matvec(gate_up_swiglu)", err);
     }
 
     bool launch_cast_f16(const float* in_f32, int M, int cols, std::string& err) {
         const dim3 grid((static_cast<uint32_t>(cols) + 255u) / 256u, static_cast<uint32_t>(M), 1u);
         tts_f32_to_f16_clamped_kernel<<<grid, 256, 0, stream>>>(
             in_f32, d_act_f16, static_cast<uint32_t>(M), static_cast<uint32_t>(cols));
-        return cuda_check(cudaGetLastError(), "tts_f32_to_f16_clamped", err);
+        return gpu_check(cudaGetLastError(), "tts_f32_to_f16_clamped", err);
     }
 
     bool enqueue_decode_m1(bool compute_logits, std::string& err) {
@@ -883,23 +883,23 @@ public:
 
             tts_rmsnorm_f32_kernel<<<1u, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(L.attn_norm_off), d_xn_f32, 1u, D_u, 0u, cfg.rms_eps);
-            if (!cuda_check(cudaGetLastError(), "tts_rmsnorm(attn)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_rmsnorm(attn)", err)) return false;
 
             if (!launch_qkv_matvec(d_xn_f32, L, 1, err)) return false;
 
             tts_rope_kv_decode_f32_kernel<<<grid_rope, rope_blk, 0, stream>>>(
                 d_q_f32, d_k_f32, d_v_f32, f32_ptr(layout.inv_freq_off),
                 kc, vc, H_u, KVH_u, HD_u, d_n_past, n_ctx_u);
-            if (!cuda_check(cudaGetLastError(), "tts_rope_kv_decode_f32", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_rope_kv_decode_f32", err)) return false;
 
             if (cfg.head_dim == 64) {
                 tts_causal_attn_decode_hd64_f32_kernel<<<grid_attn, 128, 0, stream>>>(
                     d_q_f32, kc, vc, d_attn_f32, H_u, KVH_u, d_n_past, n_ctx_u, attn_scale);
-                if (!cuda_check(cudaGetLastError(), "tts_causal_attn_decode_hd64_f32", err)) return false;
+                if (!gpu_check(cudaGetLastError(), "tts_causal_attn_decode_hd64_f32", err)) return false;
             } else {
                 tts_causal_attn_decode_f32_kernel<<<grid_attn, 32, 0, stream>>>(
                     d_q_f32, kc, vc, d_attn_f32, H_u, KVH_u, HD_u, d_n_past, n_ctx_u, attn_scale);
-                if (!cuda_check(cudaGetLastError(), "tts_causal_attn_decode_f32", err)) return false;
+                if (!gpu_check(cudaGetLastError(), "tts_causal_attn_decode_f32", err)) return false;
             }
 
             if (!launch_matvec(d_attn_f32, L.o_w, d_x_f32, 1, true, "tts_matvec(o)", err)) {
@@ -908,7 +908,7 @@ public:
 
             tts_rmsnorm_f32_kernel<<<1u, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(L.ffn_norm_off), d_xn_f32, 1u, D_u, 0u, cfg.rms_eps);
-            if (!cuda_check(cudaGetLastError(), "tts_rmsnorm(ffn)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_rmsnorm(ffn)", err)) return false;
 
             if (!launch_gate_up_swiglu_matvec(d_xn_f32, L, 1, err)) return false;
 
@@ -920,14 +920,14 @@ public:
         if (compute_logits) {
             tts_rmsnorm_f32_kernel<<<1u, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(layout.output_norm_off), d_xn_f32, 1u, D_u, 0u, cfg.rms_eps);
-            if (!cuda_check(cudaGetLastError(), "tts_rmsnorm(output)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_rmsnorm(output)", err)) return false;
 
             if (!launch_matvec(d_xn_f32, layout.head_code_w, d_logits_f32, 1, false, "tts_matvec(head)", err)) {
                 return false;
             }
         }
 
-        return cuda_check(cudaPeekAtLastError(), "tts_decode_m1_launch", err);
+        return gpu_check(cudaPeekAtLastError(), "tts_decode_m1_launch", err);
     }
 
     cudaGraphExec_t try_capture_decode_graph(bool compute_logits) {
@@ -936,7 +936,7 @@ public:
         if (ce != cudaSuccess) {
             (void)cudaGetLastError();
             if (!graph_warned) {
-                std::fprintf(stderr, "TtsLlamaCuda: cudaStreamBeginCapture failed (%s); falling back to eager\n",
+                std::fprintf(stderr, "TtsLlamaGpu: gpuStreamBeginCapture failed (%s); falling back to eager\n",
                              cudaGetErrorString(ce));
                 graph_warned = true;
             }
@@ -953,7 +953,7 @@ public:
             (void)cudaGetLastError();
             if (!graph_warned) {
                 std::fprintf(stderr,
-                             "TtsLlamaCuda: graph capture failed (enq=%d, end=%s, err=%s); falling back to eager\n",
+                             "TtsLlamaGpu: graph capture failed (enq=%d, end=%s, err=%s); falling back to eager\n",
                              enq_ok ? 1 : 0, cudaGetErrorString(end_e), cap_err.c_str());
                 graph_warned = true;
             }
@@ -969,7 +969,7 @@ public:
             if (exec) (void)cudaGraphExecDestroy(exec);
             (void)cudaGetLastError();
             if (!graph_warned) {
-                std::fprintf(stderr, "TtsLlamaCuda: cudaGraphInstantiate failed (%s); falling back to eager\n",
+                std::fprintf(stderr, "TtsLlamaGpu: gpuGraphInstantiate failed (%s); falling back to eager\n",
                              cudaGetErrorString(inst_e));
                 graph_warned = true;
             }
@@ -990,12 +990,12 @@ public:
         if (compute_logits) {
             const size_t logits_bytes = static_cast<size_t>(cfg.audio_vocab) * sizeof(float);
             float* dst_host = h_logits_pinned ? h_logits_pinned : logits_out;
-            if (!cuda_check(cudaMemcpyAsync(dst_host, d_logits_f32, logits_bytes,
+            if (!gpu_check(cudaMemcpyAsync(dst_host, d_logits_f32, logits_bytes,
                                             cudaMemcpyDeviceToHost, stream),
-                            "cudaMemcpyAsync(tts_logits_d2h)", err)) {
+                            "gpuMemcpyAsync(tts_logits_d2h)", err)) {
                 return false;
             }
-            if (!cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(tts_forward)", err)) {
+            if (!gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(tts_forward)", err)) {
                 return false;
             }
             if (h_logits_pinned) {
@@ -1003,7 +1003,7 @@ public:
             }
             return true;
         }
-        return cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(tts_forward)", err);
+        return gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(tts_forward)", err);
     }
 
     bool forward(const float* x_in,
@@ -1013,15 +1013,15 @@ public:
                  float* logits_out,
                  std::string& err) {
         if (!x_in || M < 1 || n_past < 0 || static_cast<int64_t>(n_past) + M > cfg.n_ctx) {
-            err = "TtsLlamaCuda: invalid forward dimensions";
+            err = "TtsLlamaGpu: invalid forward dimensions";
             return false;
         }
         if (compute_logits && !logits_out) {
-            err = "TtsLlamaCuda: null logits_out";
+            err = "TtsLlamaGpu: null logits_out";
             return false;
         }
         if (M > 65535 || cfg.n_head > 65535 || cfg.n_kv_head > 65535) {
-            err = "TtsLlamaCuda: grid Y dimension exceeds CUDA limit";
+            err = "TtsLlamaGpu: grid Y dimension exceeds GPU grid limit";
             return false;
         }
         if (!ensure_scratch(M, err)) return false;
@@ -1056,11 +1056,11 @@ public:
                 h_n_past_fallback = n_past_u;
                 n_past_src = &h_n_past_fallback;
             }
-            if (!cuda_check(cudaMemcpyAsync(d_x_f32, x_src, x_bytes, cudaMemcpyHostToDevice, stream),
-                            "cudaMemcpyAsync(tts_x_h2d)", err) ||
-                !cuda_check(cudaMemcpyAsync(d_n_past, n_past_src, sizeof(uint32_t),
+            if (!gpu_check(cudaMemcpyAsync(d_x_f32, x_src, x_bytes, cudaMemcpyHostToDevice, stream),
+                            "gpuMemcpyAsync(tts_x_h2d)", err) ||
+                !gpu_check(cudaMemcpyAsync(d_n_past, n_past_src, sizeof(uint32_t),
                                             cudaMemcpyHostToDevice, stream),
-                            "cudaMemcpyAsync(tts_n_past_h2d)", err)) {
+                            "gpuMemcpyAsync(tts_n_past_h2d)", err)) {
                 return false;
             }
 
@@ -1071,7 +1071,7 @@ public:
                     exec = try_capture_decode_graph(compute_logits);
                 }
                 if (exec) {
-                    if (!cuda_check(cudaGraphLaunch(exec, stream), "cudaGraphLaunch(tts_decode)", err)) {
+                    if (!gpu_check(cudaGraphLaunch(exec, stream), "gpuGraphLaunch(tts_decode)", err)) {
                         return false;
                     }
                     ran_graph = true;
@@ -1085,8 +1085,8 @@ public:
 
         const bool use_gemm = (M > 16);
         const size_t x_bytes = static_cast<size_t>(M) * D * sizeof(float);
-        if (!cuda_check(cudaMemcpyAsync(d_x_f32, x_in, x_bytes, cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(tts_x_h2d)", err)) {
+        if (!gpu_check(cudaMemcpyAsync(d_x_f32, x_in, x_bytes, cudaMemcpyHostToDevice, stream),
+                        "gpuMemcpyAsync(tts_x_h2d)", err)) {
             return false;
         }
 
@@ -1103,7 +1103,7 @@ public:
 
             tts_rmsnorm_f32_kernel<<<M_u, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(L.attn_norm_off), d_xn_f32, M_u, D_u, 0u, cfg.rms_eps);
-            if (!cuda_check(cudaGetLastError(), "tts_rmsnorm(attn)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_rmsnorm(attn)", err)) return false;
 
             if (!use_gemm) {
                 if (!launch_qkv_matvec(d_xn_f32, L, M, err)) return false;
@@ -1119,11 +1119,11 @@ public:
             tts_rope_kv_f32_kernel<<<grid_rope, rope_blk, 0, stream>>>(
                 d_q_f32, d_k_f32, d_v_f32, f32_ptr(layout.inv_freq_off),
                 kc, vc, M_u, H_u, KVH_u, HD_u, n_past_u, n_ctx_u);
-            if (!cuda_check(cudaGetLastError(), "tts_rope_kv_f32", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_rope_kv_f32", err)) return false;
 
             tts_causal_attn_f32_kernel<<<grid_attn, 32, 0, stream>>>(
                 d_q_f32, kc, vc, d_attn_f32, M_u, H_u, KVH_u, HD_u, n_past_u, n_ctx_u, attn_scale);
-            if (!cuda_check(cudaGetLastError(), "tts_causal_attn_f32", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_causal_attn_f32", err)) return false;
 
             if (!use_gemm) {
                 if (!launch_matvec(d_attn_f32, L.o_w, d_x_f32, M, true, "tts_matvec(o)", err)) {
@@ -1138,7 +1138,7 @@ public:
 
             tts_rmsnorm_f32_kernel<<<M_u, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(L.ffn_norm_off), d_xn_f32, M_u, D_u, 0u, cfg.rms_eps);
-            if (!cuda_check(cudaGetLastError(), "tts_rmsnorm(ffn)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_rmsnorm(ffn)", err)) return false;
 
             if (!use_gemm) {
                 if (!launch_gate_up_swiglu_matvec(d_xn_f32, L, M, err)) return false;
@@ -1150,7 +1150,7 @@ public:
                 }
                 tts_swiglu_f32_kernel<<<grid_swiglu, 256, 0, stream>>>(
                     d_gate_f32, d_up_f32, M_u, FF_u);
-                if (!cuda_check(cudaGetLastError(), "tts_swiglu_f32", err)) return false;
+                if (!gpu_check(cudaGetLastError(), "tts_swiglu_f32", err)) return false;
             }
 
             if (!use_gemm) {
@@ -1169,7 +1169,7 @@ public:
             tts_rmsnorm_f32_kernel<<<1, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(layout.output_norm_off), d_xn_f32,
                 1u, D_u, static_cast<uint32_t>(M - 1), cfg.rms_eps);
-            if (!cuda_check(cudaGetLastError(), "tts_rmsnorm(output)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "tts_rmsnorm(output)", err)) return false;
 
             if (!launch_matvec(d_xn_f32, layout.head_code_w, d_logits_f32, 1, false, "tts_matvec(head)", err)) {
                 return false;
@@ -1180,16 +1180,16 @@ public:
     }
 };
 
-bool tts_llama_cuda_is_available() {
-    return cuda_detail::cuda_available();
+bool tts_llama_gpu_is_available() {
+    return gpu_detail::gpu_available();
 }
 
-TtsLlamaCuda* tts_llama_cuda_create(const TtsLlamaConfig& cfg,
+TtsLlamaGpu* tts_llama_gpu_create(const TtsLlamaConfig& cfg,
                                     const std::vector<uint8_t>& f16_arena,
                                     const std::vector<uint8_t>& f32_arena,
-                                    const TtsLlamaCudaLayout& layout,
+                                    const TtsLlamaGpuLayout& layout,
                                     std::string& err) {
-    auto* state = new TtsLlamaCuda();
+    auto* state = new TtsLlamaGpu();
     if (!state->init(cfg, f16_arena, f32_arena, layout, err)) {
         delete state;
         return nullptr;
@@ -1197,15 +1197,15 @@ TtsLlamaCuda* tts_llama_cuda_create(const TtsLlamaConfig& cfg,
     return state;
 }
 
-void tts_llama_cuda_destroy(TtsLlamaCuda* state) {
+void tts_llama_gpu_destroy(TtsLlamaGpu* state) {
     delete state;
 }
 
-size_t tts_llama_cuda_alloc_bytes(const TtsLlamaCuda* state) {
+size_t tts_llama_gpu_alloc_bytes(const TtsLlamaGpu* state) {
     return state ? state->alloc_bytes : 0u;
 }
 
-bool tts_llama_cuda_forward(TtsLlamaCuda* state,
+bool tts_llama_gpu_forward(TtsLlamaGpu* state,
                             const float* x_in,
                             int M,
                             int n_past,
@@ -1213,7 +1213,7 @@ bool tts_llama_cuda_forward(TtsLlamaCuda* state,
                             float* logits_out,
                             std::string& err) {
     if (!state) {
-        err = "TtsLlamaCuda: null state";
+        err = "TtsLlamaGpu: null state";
         return false;
     }
     return state->forward(x_in, M, n_past, compute_logits, logits_out, err);

@@ -402,6 +402,26 @@ class OmniHelpers(unittest.TestCase):
             self.assertEqual(list(own_dir.rglob("*.done")), [])
 
 
+class OmniReserve(unittest.TestCase):
+    def test_hip_omni_reserve_only_when_engine_records_hip_omni(self):
+        fam = setup.FAMILIES["minicpmo"]
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = Path(tmp)
+            (eng / "BUILD.json").write_text(json.dumps({"omni_backend": "hip"}), encoding="utf-8")
+            self.assertEqual(setup.omni_engine_backend(eng), "hip")
+            self.assertEqual(setup.poly_omni_reserve_mib(fam, True, "none", eng), setup.OMNI_HIP_RESERVE_MIB)
+            self.assertEqual(setup.poly_omni_reserve_mib(fam, True, "gpu", eng),
+                             setup.OMNI_HIP_RESERVE_MIB + setup.VISION_GPU_RESERVE_MIB)
+            self.assertEqual(setup.poly_omni_reserve_mib(fam, True, "cpu", eng), setup.OMNI_HIP_RESERVE_MIB)
+            # CPU-only omni (no omni_backend or "cpu"): no reserve needed
+            (eng / "BUILD.json").write_text(json.dumps({"omni_backend": "cpu"}), encoding="utf-8")
+            self.assertEqual(setup.poly_omni_reserve_mib(fam, True, "none", eng), 0)
+            # No omni attachments / not AMD: none
+            (eng / "BUILD.json").write_text(json.dumps({"omni_backend": "hip"}), encoding="utf-8")
+            self.assertEqual(setup.poly_omni_reserve_mib(setup.FAMILIES["minicpmv"], True, "none", eng), 0)
+            self.assertEqual(setup.poly_omni_reserve_mib(fam, False, "none", eng), 0)
+
+
 class PolySetupEndToEnd(unittest.TestCase):
     setUp, tearDown = glm_tests.Main.setUp, glm_tests.Main.tearDown
 
@@ -660,6 +680,104 @@ class OmniSourceBuildWiring(unittest.TestCase):
             self.assertIn("-DCMAKE_CUDA_ARCHITECTURES=86", defs)
             self.assertTrue(has_omni)
             self.assertEqual(meta["omni_src"], "OMNI1")
+
+    def test_hip_linux_builds_hip_omni_when_cmakelists_declares_strata_omni_hip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eng = root / setup.ENGINE_POLY_DIR
+            eng.mkdir()
+            (eng / setup.POLY_EXE).write_bytes(b"poly")
+            (eng / "BUILD.json").write_text(
+                json.dumps({"source": "local-hip", "backend": "hip", "archs": ["gfx1032", "gfx1100"], "src": "ENG1",
+                            "lib_dirs": ["/rocm/lib"]}),
+                encoding="utf-8",
+            )
+            omni_dir = root / "tools" / "omni"
+            omni_dir.mkdir(parents=True)
+            (omni_dir / "CMakeLists.txt").write_text(
+                "project(strata_omni)\noption(STRATA_OMNI_HIP \"HIP\" OFF)\n", encoding="utf-8")
+            rocm = root / "rocm"
+            built = []
+
+            def fake_cmake(src_dir, bdir, target, defs, vcvars, bat):
+                built.append((target, list(defs), Path(bdir)))
+                bdir.mkdir(parents=True, exist_ok=True)
+                (bdir / setup.OMNI_EXE).write_bytes(b"omni-hip")
+
+            with mock.patch.object(setup, "ROOT", root), mock.patch.object(setup, "WIN", False), \
+                    mock.patch.object(setup.shutil, "which", return_value="/usr/bin/g++"), \
+                    mock.patch.object(setup, "cmake_build", side_effect=fake_cmake), \
+                    mock.patch.object(setup, "hip_build_archs", return_value=["gfx1032"]), \
+                    mock.patch.object(setup, "rocm_root",
+                                      return_value=(rocm, [str(rocm / "lib"), str(rocm / "extra" / "lib")])), \
+                    mock.patch.object(setup, "rocm_clang", return_value=rocm / "llvm" / "bin" / "clang++"), \
+                    mock.patch.object(setup, "source_hash",
+                                      side_effect=lambda p: "OMNI1" if p == setup.OMNI_SOURCES else "ENG1"):
+                _quiet(setup.build_engine_poly_hip, {"arch": "gfx1032"}, None)
+            self.assertEqual([t for t, _, _ in built], ["strata-omni"])
+            _, defs, bdir = built[0]
+            self.assertEqual(bdir, root / "build-omni-poly-hip")
+            self.assertIn("-DSTRATA_OMNI_HIP=ON", defs)
+            self.assertIn("-DSTRATA_OMNI_HIP_ARCHS=gfx1032", defs)
+            self.assertIn(f"-DCMAKE_HIP_COMPILER={rocm / 'llvm' / 'bin' / 'clang++'}", defs)
+            self.assertNotIn("-DSTRATA_OMNI_CUDA=ON", defs)
+            meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["omni_src"], "OMNI1")
+            self.assertEqual(meta["omni_backend"], "hip")
+            self.assertEqual(meta["omni_archs"], ["gfx1032"])
+            self.assertTrue((eng / setup.OMNI_EXE).is_file())
+
+            # Unchanged source and the same card: skipped
+            built.clear()
+            with mock.patch.object(setup, "ROOT", root), mock.patch.object(setup, "WIN", False), \
+                    mock.patch.object(setup.shutil, "which", return_value="/usr/bin/g++"), \
+                    mock.patch.object(setup, "cmake_build", side_effect=fake_cmake), \
+                    mock.patch.object(setup, "hip_build_archs", return_value=["gfx1032"]), \
+                    mock.patch.object(setup, "source_hash",
+                                      side_effect=lambda p: "OMNI1" if p == setup.OMNI_SOURCES else "ENG1"):
+                _quiet(setup.build_engine_poly_hip, {"arch": "gfx1032"}, None)
+            self.assertEqual(built, [])
+
+            # Another architecture rebuilds the omni engine for the new card
+            with mock.patch.object(setup, "ROOT", root), mock.patch.object(setup, "WIN", False), \
+                    mock.patch.object(setup.shutil, "which", return_value="/usr/bin/g++"), \
+                    mock.patch.object(setup, "cmake_build", side_effect=fake_cmake), \
+                    mock.patch.object(setup, "hip_build_archs", return_value=["gfx1100"]), \
+                    mock.patch.object(setup, "rocm_root",
+                                      return_value=(rocm, [str(rocm / "lib"), str(rocm / "extra" / "lib")])), \
+                    mock.patch.object(setup, "rocm_clang", return_value=rocm / "llvm" / "bin" / "clang++"), \
+                    mock.patch.object(setup, "source_hash",
+                                      side_effect=lambda p: "OMNI1" if p == setup.OMNI_SOURCES else "ENG1"):
+                _quiet(setup.build_engine_poly_hip, {"arch": "gfx1100"}, None)
+            self.assertEqual([t for t, _, _ in built], ["strata-omni"])
+            meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["omni_archs"], ["gfx1100"])
+
+    def test_hip_linux_release_without_omni_and_compiler_warns_instead_of_failing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eng = root / setup.ENGINE_POLY_DIR
+            eng.mkdir()
+            (eng / setup.POLY_EXE).write_bytes(b"poly")
+            (eng / "BUILD.json").write_text(
+                json.dumps({"source": "release-hip", "backend": "hip", "family": "rdna2",
+                            "archs": ["gfx1032"], "src": "ENG1"}),
+                encoding="utf-8",
+            )
+            omni_dir = root / "tools" / "omni"
+            omni_dir.mkdir(parents=True)
+            (omni_dir / "CMakeLists.txt").write_text(
+                "project(strata_omni)\noption(STRATA_OMNI_HIP \"HIP\" OFF)\n", encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch.object(setup, "ROOT", root), mock.patch.object(setup, "WIN", False), \
+                    mock.patch.object(setup.shutil, "which", return_value=None), \
+                    mock.patch.object(setup, "hip_build_archs", return_value=["gfx1032"]), \
+                    mock.patch.object(setup, "source_hash",
+                                      side_effect=lambda p: "OMNI1" if p == setup.OMNI_SOURCES else "ENG1"), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                got = setup.build_engine_poly_hip({"arch": "gfx1032"}, None)
+            self.assertEqual(got, eng)
+            self.assertIn("no strata-omni", out.getvalue())
 
     def test_built_omni_exe_finds_bin_release_layout(self):
         with tempfile.TemporaryDirectory() as tmp:

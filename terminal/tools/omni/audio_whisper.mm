@@ -7,8 +7,8 @@
 #include "gguf_lite.h"
 #include "vit_f16.h"
 
-#if defined(STRATA_OMNI_CUDA)
-#include "audio_whisper_cuda.hpp"
+#if defined(STRATA_OMNI_GPU)
+#include "audio_whisper_gpu.hpp"
 #endif
 
 #if defined(__APPLE__)
@@ -636,9 +636,9 @@ struct CpuBlock {
     std::vector<float> k_cache, v_cache;
 };
 
-enum class AudioBackend { Cpu, Metal, Cuda };
+enum class AudioBackend { Cpu, Metal, Gpu };
 
-#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_CUDA)
+#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_GPU)
 struct PackedMat {
     size_t offset = 0;
     int rows = 0;
@@ -817,10 +817,10 @@ void pack_whisper_synthetic_arenas(const AudioWhisperConfig& cfg,
 }
 #endif
 
-#if defined(STRATA_OMNI_CUDA)
-AudioWhisperCudaLayout to_cuda_layout(const PackedLayout& src) {
-    auto cvt_mat = [](const PackedMat& m) { return AudioWhisperCudaMat{m.offset, m.rows, m.cols}; };
-    AudioWhisperCudaLayout dst;
+#if defined(STRATA_OMNI_GPU)
+AudioWhisperGpuLayout to_gpu_layout(const PackedLayout& src) {
+    auto cvt_mat = [](const PackedMat& m) { return AudioWhisperGpuMat{m.offset, m.rows, m.cols}; };
+    AudioWhisperGpuLayout dst;
     dst.conv1_w = cvt_mat(src.conv1_w);
     dst.conv2_w = cvt_mat(src.conv2_w);
     dst.conv1_b = src.conv1_b;
@@ -1075,7 +1075,7 @@ struct AudioWhisper::Impl {
     AudioWhisperConfig cfg;
     bool loaded = false;
     bool use_metal = false;
-    bool use_cuda = false;
+    bool use_gpu = false;
     int kv_len = 0;
 
     // Shared front-end (mel filterbank + conv1 + conv2 run fast in FP32 via cblas_sgemm on Apple/CPU)
@@ -1085,22 +1085,22 @@ struct AudioWhisper::Impl {
     std::vector<float> conv2_w;     // [d_model, 3, d_model]
     std::vector<float> conv2_b;     // [d_model]
 
-    // CPU backend weights & KV cache (allocated only when !use_metal && !use_cuda)
+    // CPU backend weights & KV cache (allocated only when !use_metal && !use_gpu)
     std::vector<float> pos_embd;    // [n_audio_ctx, d_model]
     std::vector<CpuBlock> cpu_blocks;
     std::vector<float> ln_post_w, ln_post_b;
     std::vector<float> proj1_w, proj1_b;
     std::vector<float> proj2_w, proj2_b;
 
-#if defined(STRATA_OMNI_CUDA)
-    AudioWhisperCuda* cuda = nullptr;
+#if defined(STRATA_OMNI_GPU)
+    AudioWhisperGpu* gpu = nullptr;
 #endif
 
     ~Impl() {
-#if defined(STRATA_OMNI_CUDA)
-        if (cuda) {
-            audio_whisper_cuda_destroy(cuda);
-            cuda = nullptr;
+#if defined(STRATA_OMNI_GPU)
+        if (gpu) {
+            audio_whisper_gpu_destroy(gpu);
+            gpu = nullptr;
         }
 #endif
     }
@@ -1735,13 +1735,23 @@ struct AudioWhisper::Impl {
 #endif
 };
 
-bool omni_cuda_mem_info(size_t& free_b, size_t& total_b) {
-#if defined(STRATA_OMNI_CUDA)
-    return audio_whisper_cuda_mem_info(free_b, total_b);
+bool omni_gpu_mem_info(size_t& free_b, size_t& total_b) {
+#if defined(STRATA_OMNI_GPU)
+    return audio_whisper_gpu_mem_info(free_b, total_b);
 #else
     free_b = 0;
     total_b = 0;
     return false;
+#endif
+}
+
+const char* omni_gpu_backend_name() {
+#if defined(STRATA_OMNI_HIP)
+    return "hip";
+#elif defined(STRATA_OMNI_CUDA)
+    return "cuda";
+#else
+    return "";
 #endif
 }
 
@@ -1759,9 +1769,9 @@ bool AudioWhisper::metal_available() {
 #endif
 }
 
-bool AudioWhisper::cuda_available() {
-#if defined(STRATA_OMNI_CUDA)
-    return audio_whisper_cuda_is_available();
+bool AudioWhisper::gpu_available() {
+#if defined(STRATA_OMNI_GPU)
+    return audio_whisper_gpu_is_available();
 #else
     return false;
 #endif
@@ -1769,13 +1779,13 @@ bool AudioWhisper::cuda_available() {
 
 bool AudioWhisper::is_loaded() const { return impl_->loaded; }
 bool AudioWhisper::using_metal() const { return impl_->use_metal; }
-bool AudioWhisper::using_cuda() const { return impl_->use_cuda; }
+bool AudioWhisper::using_gpu() const { return impl_->use_gpu; }
 size_t AudioWhisper::gpu_alloc_bytes() const {
 #if defined(__APPLE__) && defined(__OBJC__)
     if (impl_->use_metal) return impl_->metal_alloc_bytes();
 #endif
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_->use_cuda && impl_->cuda) return audio_whisper_cuda_alloc_bytes(impl_->cuda);
+#if defined(STRATA_OMNI_GPU)
+    if (impl_->use_gpu && impl_->gpu) return audio_whisper_gpu_alloc_bytes(impl_->gpu);
 #endif
     return 0u;
 }
@@ -1788,9 +1798,9 @@ bool AudioWhisper::load(const std::string& gguf_path, bool use_metal, std::strin
     return impl_->load_from_gguf(gguf_path, use_metal ? AudioBackend::Metal : AudioBackend::Cpu, err);
 }
 
-bool AudioWhisper::load_cuda(const std::string& gguf_path, std::string& err) {
+bool AudioWhisper::load_gpu(const std::string& gguf_path, std::string& err) {
     impl_.reset(new Impl());
-    return impl_->load_from_gguf(gguf_path, AudioBackend::Cuda, err);
+    return impl_->load_from_gguf(gguf_path, AudioBackend::Gpu, err);
 }
 
 bool AudioWhisper::Impl::load_from_gguf(const std::string& gguf_path, AudioBackend backend, std::string& err) {
@@ -1800,9 +1810,9 @@ bool AudioWhisper::Impl::load_from_gguf(const std::string& gguf_path, AudioBacke
         return false;
     }
 #endif
-#if !defined(STRATA_OMNI_CUDA)
-    if (backend == AudioBackend::Cuda) {
-        err = "AudioWhisper: CUDA backend is not built (enable STRATA_OMNI_CUDA)";
+#if !defined(STRATA_OMNI_GPU)
+    if (backend == AudioBackend::Gpu) {
+        err = "AudioWhisper: GPU backend is not built (enable STRATA_OMNI_CUDA or STRATA_OMNI_HIP)";
         return false;
     }
 #endif
@@ -1934,12 +1944,12 @@ bool AudioWhisper::Impl::load_from_gguf(const std::string& gguf_path, AudioBacke
         if (!read_tensor_f32_checked(gg, t_conv2_b, cfg.d_model, "encoder.conv2.bias", conv2_b, err)) return false;
     }
 
-#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_CUDA)
-    if (backend == AudioBackend::Metal || backend == AudioBackend::Cuda) {
+#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_GPU)
+    if (backend == AudioBackend::Metal || backend == AudioBackend::Gpu) {
         std::vector<uint8_t> f16_arena;
         std::vector<uint8_t> f32_arena;
         PackedLayout layout;
-        if (backend == AudioBackend::Cuda) {
+        if (backend == AudioBackend::Gpu) {
             push_arena_f16_from_f32(f16_arena, conv1_w, cfg.d_model, 3 * cfg.n_mel, layout.conv1_w);
             push_arena_f32_vec(f32_arena, conv1_b, layout.conv1_b);
             push_arena_f16_from_f32(f16_arena, conv2_w, cfg.d_model, 3 * cfg.d_model, layout.conv2_w);
@@ -1959,15 +1969,15 @@ bool AudioWhisper::Impl::load_from_gguf(const std::string& gguf_path, AudioBacke
             return true;
         }
 #endif
-#if defined(STRATA_OMNI_CUDA)
-        if (backend == AudioBackend::Cuda) {
-            cuda = audio_whisper_cuda_create(cfg, f16_arena, f32_arena, to_cuda_layout(layout), err);
-            if (!cuda) return false;
+#if defined(STRATA_OMNI_GPU)
+        if (backend == AudioBackend::Gpu) {
+            gpu = audio_whisper_gpu_create(cfg, f16_arena, f32_arena, to_gpu_layout(layout), err);
+            if (!gpu) return false;
             std::vector<float>().swap(conv1_w);
             std::vector<float>().swap(conv1_b);
             std::vector<float>().swap(conv2_w);
             std::vector<float>().swap(conv2_b);
-            use_cuda = true;
+            use_gpu = true;
             loaded = true;
             return true;
         }
@@ -2028,7 +2038,7 @@ bool AudioWhisper::Impl::load_from_gguf(const std::string& gguf_path, AudioBacke
     if (!read_tensor_f32_checked(gg, t_p2_b, cfg.out_dim, "audio_projector.linear2.bias", proj2_b, err)) return false;
 
     use_metal = false;
-    use_cuda = false;
+    use_gpu = false;
     loaded = true;
     return true;
 }
@@ -2038,9 +2048,9 @@ bool AudioWhisper::load_synthetic(const AudioWhisperConfig& cfg_in, bool use_met
     return impl_->load_from_synthetic(cfg_in, use_metal ? AudioBackend::Metal : AudioBackend::Cpu, seed, err);
 }
 
-bool AudioWhisper::load_synthetic_cuda(const AudioWhisperConfig& cfg_in, uint64_t seed, std::string& err) {
+bool AudioWhisper::load_synthetic_gpu(const AudioWhisperConfig& cfg_in, uint64_t seed, std::string& err) {
     impl_.reset(new Impl());
-    return impl_->load_from_synthetic(cfg_in, AudioBackend::Cuda, seed, err);
+    return impl_->load_from_synthetic(cfg_in, AudioBackend::Gpu, seed, err);
 }
 
 bool AudioWhisper::Impl::load_from_synthetic(const AudioWhisperConfig& cfg_in,
@@ -2053,9 +2063,9 @@ bool AudioWhisper::Impl::load_from_synthetic(const AudioWhisperConfig& cfg_in,
         return false;
     }
 #endif
-#if !defined(STRATA_OMNI_CUDA)
-    if (backend == AudioBackend::Cuda) {
-        err = "AudioWhisper: CUDA backend is not built (enable STRATA_OMNI_CUDA)";
+#if !defined(STRATA_OMNI_GPU)
+    if (backend == AudioBackend::Gpu) {
+        err = "AudioWhisper: GPU backend is not built (enable STRATA_OMNI_CUDA or STRATA_OMNI_HIP)";
         return false;
     }
 #endif
@@ -2074,7 +2084,7 @@ bool AudioWhisper::Impl::load_from_synthetic(const AudioWhisperConfig& cfg_in,
     auto fill_rand = [&](std::vector<float>& v, size_t n, float scale) {
         v.resize(n);
         for (size_t i = 0; i < n; ++i) {
-            // Quantize through F16 so CPU, Metal, and CUDA see identical weights in parity tests
+            // Quantize through F16 so CPU, Metal, and GPU see identical weights in parity tests
             const uint16_t h = f32_to_f16_ieee(nd(rng) * scale);
             v[i] = strata_vit::gguf_f16_to_f32(h);
         }
@@ -2126,12 +2136,12 @@ bool AudioWhisper::Impl::load_from_synthetic(const AudioWhisperConfig& cfg_in,
     fill_rand(p2_w, static_cast<size_t>(cfg.out_dim) * cfg.proj_hidden, s_ph);
     fill_vec(p2_b, cfg.out_dim, 0.0f, 0.02f);
 
-#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_CUDA)
-    if (backend == AudioBackend::Metal || backend == AudioBackend::Cuda) {
+#if (defined(__APPLE__) && defined(__OBJC__)) || defined(STRATA_OMNI_GPU)
+    if (backend == AudioBackend::Metal || backend == AudioBackend::Gpu) {
         std::vector<uint8_t> f16_arena;
         std::vector<uint8_t> f32_arena;
         PackedLayout layout;
-        if (backend == AudioBackend::Cuda) {
+        if (backend == AudioBackend::Gpu) {
             push_arena_f16_from_f32(f16_arena, conv1_w, cfg.d_model, 3 * cfg.n_mel, layout.conv1_w);
             push_arena_f32_vec(f32_arena, conv1_b, layout.conv1_b);
             push_arena_f16_from_f32(f16_arena, conv2_w, cfg.d_model, 3 * cfg.d_model, layout.conv2_w);
@@ -2149,15 +2159,15 @@ bool AudioWhisper::Impl::load_from_synthetic(const AudioWhisperConfig& cfg_in,
             return true;
         }
 #endif
-#if defined(STRATA_OMNI_CUDA)
-        if (backend == AudioBackend::Cuda) {
-            cuda = audio_whisper_cuda_create(cfg, f16_arena, f32_arena, to_cuda_layout(layout), err);
-            if (!cuda) return false;
+#if defined(STRATA_OMNI_GPU)
+        if (backend == AudioBackend::Gpu) {
+            gpu = audio_whisper_gpu_create(cfg, f16_arena, f32_arena, to_gpu_layout(layout), err);
+            if (!gpu) return false;
             std::vector<float>().swap(conv1_w);
             std::vector<float>().swap(conv1_b);
             std::vector<float>().swap(conv2_w);
             std::vector<float>().swap(conv2_b);
-            use_cuda = true;
+            use_gpu = true;
             loaded = true;
             return true;
         }
@@ -2179,7 +2189,7 @@ bool AudioWhisper::Impl::load_from_synthetic(const AudioWhisperConfig& cfg_in,
     proj2_w = std::move(p2_w);
     proj2_b = std::move(p2_b);
     use_metal = false;
-    use_cuda = false;
+    use_gpu = false;
     loaded = true;
     return true;
 }
@@ -2209,8 +2219,8 @@ bool AudioWhisper::encode(const float* pcm,
         return false;
     }
 
-#if defined(STRATA_OMNI_CUDA)
-    if (impl_->use_cuda) {
+#if defined(STRATA_OMNI_GPU)
+    if (impl_->use_gpu) {
         const int T_tok = (n_frames + 2 - 3) / 2 + 1;
         if (T_tok > cfg.n_audio_ctx) {
             err = "audio chunk exceeds encoder context (" + std::to_string(T_tok) +
@@ -2224,7 +2234,7 @@ bool AudioWhisper::encode(const float* pcm,
             return false;
         }
         const int use_kv_len = (impl_->kv_len + T_tok > cfg.n_audio_ctx) ? 0 : impl_->kv_len;
-        if (!audio_whisper_cuda_encode(impl_->cuda, mel.data(), n_frames, use_kv_len, out_toks, out_embd, err)) {
+        if (!audio_whisper_gpu_encode(impl_->gpu, mel.data(), n_frames, use_kv_len, out_toks, out_embd, err)) {
             return false;
         }
         impl_->kv_len = use_kv_len + T_tok;

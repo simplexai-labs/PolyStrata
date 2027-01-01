@@ -1,6 +1,6 @@
-// terminal/tools/omni/audio_whisper_cuda.cu - NVIDIA CUDA/cuBLAS backend for AudioWhisper.
-#include "audio_whisper_cuda.hpp"
-#include "omni_cuda_internal.hpp"
+// terminal/tools/omni/audio_whisper_gpu.cu - GPU (CUDA/cuBLAS or HIP/hipBLAS) backend for AudioWhisper.
+#include "audio_whisper_gpu.hpp"
+#include "omni_gpu_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,15 +13,15 @@ namespace strata_omni {
 
 namespace {
 
-using cuda_detail::align256;
-using cuda_detail::checked_mul_size;
-using cuda_detail::cublas_check;
-using cuda_detail::cuda_check;
-using cuda_detail::float_to_half_clamped;
-using cuda_detail::gemm_f16_f32;
-using cuda_detail::validate_mat_f16;
-using cuda_detail::validate_vec_f32;
-using cuda_detail::warp_sum_f32;
+using gpu_detail::align256;
+using gpu_detail::checked_mul_size;
+using gpu_detail::blas_check;
+using gpu_detail::gpu_check;
+using gpu_detail::float_to_half_clamped;
+using gpu_detail::gemm_f16_f32;
+using gpu_detail::validate_mat_f16;
+using gpu_detail::validate_vec_f32;
+using gpu_detail::warp_sum_f32;
 
 constexpr float kInvSqrt2 = 0.70710678118654752440f;
 
@@ -293,15 +293,15 @@ __global__ void wh_bias_avgpool_f32_kernel(const float* __restrict__ in_f32,
 
 }  // namespace
 
-class AudioWhisperCuda {
+class AudioWhisperGpu {
 public:
     AudioWhisperConfig cfg;
-    AudioWhisperCudaLayout layout;
+    AudioWhisperGpuLayout layout;
 
     cudaStream_t stream = nullptr;
     cublasHandle_t blas = nullptr;
-    int cuda_dev = -1;
-    bool owns_shared_cuda = false;
+    int gpu_dev = -1;
+    bool owns_shared_gpu = false;
 
     uint8_t* d_w_f16 = nullptr;
     uint8_t* d_w_f32 = nullptr;
@@ -334,16 +334,16 @@ public:
 
     size_t alloc_bytes = 0;
 
-    ~AudioWhisperCuda() {
+    ~AudioWhisperGpu() {
         free_mel_scratch();
         free_tok_scratch();
         if (d_kv_arena) { (void)cudaFree(d_kv_arena); d_kv_arena = nullptr; }
         if (d_w_f32) { (void)cudaFree(d_w_f32); d_w_f32 = nullptr; }
         if (d_w_f16) { (void)cudaFree(d_w_f16); d_w_f16 = nullptr; }
-        if (owns_shared_cuda) {
-            cuda_detail::release_shared_cuda(cuda_dev);
-            owns_shared_cuda = false;
-            cuda_dev = -1;
+        if (owns_shared_gpu) {
+            gpu_detail::release_shared_gpu(gpu_dev);
+            owns_shared_gpu = false;
+            gpu_dev = -1;
             blas = nullptr;
             stream = nullptr;
         }
@@ -370,7 +370,7 @@ public:
     bool alloc_buf(T*& ptr, size_t bytes, const char* what, std::string& err) {
         const size_t real_bytes = std::max<size_t>(bytes, 256u);
         void* raw = nullptr;
-        if (!cuda_check(cudaMalloc(&raw, real_bytes), what, err)) {
+        if (!gpu_check(cudaMalloc(&raw, real_bytes), what, err)) {
             ptr = nullptr;
             return false;
         }
@@ -436,7 +436,7 @@ public:
             !checked_mul_size(3u, static_cast<size_t>(cfg.d_model), k2) ||
             !checked_mul_size(static_cast<size_t>(n_frames), k1, col1) ||
             !checked_mul_size(static_cast<size_t>(T_tok), k2, col2)) {
-            err = "AudioWhisperCuda: im2col scratch size overflow";
+            err = "AudioWhisperGpu: im2col scratch size overflow";
             return false;
         }
         const size_t need_col = std::max(col1, col2);
@@ -450,21 +450,21 @@ public:
             if (!checked_mul_size(mc, static_cast<size_t>(cfg.n_mel) * sizeof(float), b_mel) ||
                 !checked_mul_size(mc, static_cast<size_t>(cfg.d_model) * sizeof(float), b_c1f) ||
                 !checked_mul_size(mc, static_cast<size_t>(cfg.d_model) * sizeof(__half), b_c1h)) {
-                err = "AudioWhisperCuda: mel scratch size overflow";
+                err = "AudioWhisperGpu: mel scratch size overflow";
                 return false;
             }
             const size_t target_col = std::max(need_col, old_col);
             size_t b_col = 0;
             if (!checked_mul_size(target_col, sizeof(__half), b_col)) {
-                err = "AudioWhisperCuda: col scratch byte size overflow";
+                err = "AudioWhisperGpu: col scratch byte size overflow";
                 return false;
             }
             mel_cap = cap;
             col_cap = target_col;
-            if (!alloc_buf(d_mel_f32, b_mel, "cudaMalloc(wh_mel_f32)", err) ||
-                !alloc_buf(d_c1_f32, b_c1f, "cudaMalloc(wh_c1_f32)", err) ||
-                !alloc_buf(d_c1_f16, b_c1h, "cudaMalloc(wh_c1_f16)", err) ||
-                !alloc_buf(d_col_f16, b_col, "cudaMalloc(wh_col_f16)", err)) {
+            if (!alloc_buf(d_mel_f32, b_mel, "gpuMalloc(wh_mel_f32)", err) ||
+                !alloc_buf(d_c1_f32, b_c1f, "gpuMalloc(wh_c1_f32)", err) ||
+                !alloc_buf(d_c1_f16, b_c1h, "gpuMalloc(wh_c1_f16)", err) ||
+                !alloc_buf(d_col_f16, b_col, "gpuMalloc(wh_col_f16)", err)) {
                 // Free any buffers that succeeded before failure without double-subtracting unset ptrs.
                 auto safe_drop = [&](auto*& p, size_t bytes) {
                     if (p) {
@@ -495,10 +495,10 @@ public:
             }
             size_t b_col = 0;
             if (!checked_mul_size(need_col, sizeof(__half), b_col)) {
-                err = "AudioWhisperCuda: col scratch byte size overflow";
+                err = "AudioWhisperGpu: col scratch byte size overflow";
                 return false;
             }
-            if (!alloc_buf(d_col_f16, b_col, "cudaMalloc(wh_col_f16)", err)) {
+            if (!alloc_buf(d_col_f16, b_col, "gpuMalloc(wh_col_f16)", err)) {
                 return false;
             }
             col_cap = need_col;
@@ -522,24 +522,24 @@ public:
             !checked_mul_size(c, static_cast<size_t>(cfg.proj_hidden) * sizeof(__half), b_p1h) ||
             !checked_mul_size(c, static_cast<size_t>(cfg.out_dim) * sizeof(float), b_p2) ||
             !checked_mul_size(out_rows, static_cast<size_t>(cfg.out_dim) * sizeof(float), b_out)) {
-            err = "AudioWhisperCuda: token scratch size overflow";
+            err = "AudioWhisperGpu: token scratch size overflow";
             return false;
         }
 
         tok_cap = cap;
-        if (!alloc_buf(d_x_f32, b_x, "cudaMalloc(wh_x_f32)", err) ||
-            !alloc_buf(d_ln_f16, b_lnh, "cudaMalloc(wh_ln_f16)", err) ||
-            !alloc_buf(d_q_f32, b_x, "cudaMalloc(wh_q_f32)", err) ||
-            !alloc_buf(d_k_f32, b_x, "cudaMalloc(wh_k_f32)", err) ||
-            !alloc_buf(d_v_f32, b_x, "cudaMalloc(wh_v_f32)", err) ||
-            !alloc_buf(d_attn_f16, b_lnh, "cudaMalloc(wh_attn_f16)", err) ||
-            !alloc_buf(d_o_f32, b_x, "cudaMalloc(wh_o_f32)", err) ||
-            !alloc_buf(d_ff1_f32, b_ff, "cudaMalloc(wh_ff1_f32)", err) ||
-            !alloc_buf(d_ff1_act_f16, b_ffh, "cudaMalloc(wh_ff1_act_f16)", err) ||
-            !alloc_buf(d_p1_f32, b_p1, "cudaMalloc(wh_p1_f32)", err) ||
-            !alloc_buf(d_p1_act_f16, b_p1h, "cudaMalloc(wh_p1_act_f16)", err) ||
-            !alloc_buf(d_p2_f32, b_p2, "cudaMalloc(wh_p2_f32)", err) ||
-            !alloc_buf(d_out_f32, b_out, "cudaMalloc(wh_out_f32)", err)) {
+        if (!alloc_buf(d_x_f32, b_x, "gpuMalloc(wh_x_f32)", err) ||
+            !alloc_buf(d_ln_f16, b_lnh, "gpuMalloc(wh_ln_f16)", err) ||
+            !alloc_buf(d_q_f32, b_x, "gpuMalloc(wh_q_f32)", err) ||
+            !alloc_buf(d_k_f32, b_x, "gpuMalloc(wh_k_f32)", err) ||
+            !alloc_buf(d_v_f32, b_x, "gpuMalloc(wh_v_f32)", err) ||
+            !alloc_buf(d_attn_f16, b_lnh, "gpuMalloc(wh_attn_f16)", err) ||
+            !alloc_buf(d_o_f32, b_x, "gpuMalloc(wh_o_f32)", err) ||
+            !alloc_buf(d_ff1_f32, b_ff, "gpuMalloc(wh_ff1_f32)", err) ||
+            !alloc_buf(d_ff1_act_f16, b_ffh, "gpuMalloc(wh_ff1_act_f16)", err) ||
+            !alloc_buf(d_p1_f32, b_p1, "gpuMalloc(wh_p1_f32)", err) ||
+            !alloc_buf(d_p1_act_f16, b_p1h, "gpuMalloc(wh_p1_act_f16)", err) ||
+            !alloc_buf(d_p2_f32, b_p2, "gpuMalloc(wh_p2_f32)", err) ||
+            !alloc_buf(d_out_f32, b_out, "gpuMalloc(wh_out_f32)", err)) {
             free_tok_scratch();
             return false;
         }
@@ -549,7 +549,7 @@ public:
     bool init(const AudioWhisperConfig& cfg_in,
               const std::vector<uint8_t>& f16_arena,
               const std::vector<uint8_t>& f32_arena,
-              const AudioWhisperCudaLayout& layout_in,
+              const AudioWhisperGpuLayout& layout_in,
               std::string& err) {
         cfg = cfg_in;
         layout = layout_in;
@@ -560,11 +560,11 @@ public:
             cfg.proj_hidden < 1 || cfg.out_dim < 1 ||
             cfg.n_mel > std::numeric_limits<int>::max() / 3 ||
             cfg.d_model > std::numeric_limits<int>::max() / 3) {
-            err = "AudioWhisperCuda: invalid configuration dimensions";
+            err = "AudioWhisperGpu: invalid configuration dimensions";
             return false;
         }
         if (layout.blocks.size() != static_cast<size_t>(cfg.n_layers)) {
-            err = "AudioWhisperCuda: block layout count mismatch";
+            err = "AudioWhisperGpu: block layout count mismatch";
             return false;
         }
 
@@ -611,27 +611,27 @@ public:
             }
         }
 
-        if (!cuda_detail::acquire_shared_cuda(stream, blas, cuda_dev, err)) {
+        if (!gpu_detail::acquire_shared_gpu(stream, blas, gpu_dev, err)) {
             return false;
         }
-        owns_shared_cuda = true;
+        owns_shared_gpu = true;
 
         const size_t f16_len = std::max<size_t>(align256(f16_arena.size()), 256u);
         const size_t f32_len = std::max<size_t>(align256(f32_arena.size()), 256u);
-        if (!alloc_buf(d_w_f16, f16_len, "cudaMalloc(wh_w_f16)", err) ||
-            !alloc_buf(d_w_f32, f32_len, "cudaMalloc(wh_w_f32)", err)) {
+        if (!alloc_buf(d_w_f16, f16_len, "gpuMalloc(wh_w_f16)", err) ||
+            !alloc_buf(d_w_f32, f32_len, "gpuMalloc(wh_w_f32)", err)) {
             return false;
         }
         if (!f16_arena.empty() &&
-            !cuda_check(cudaMemcpyAsync(d_w_f16, f16_arena.data(), f16_arena.size(),
+            !gpu_check(cudaMemcpyAsync(d_w_f16, f16_arena.data(), f16_arena.size(),
                                         cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(wh_w_f16)", err)) {
+                        "gpuMemcpyAsync(wh_w_f16)", err)) {
             return false;
         }
         if (!f32_arena.empty() &&
-            !cuda_check(cudaMemcpyAsync(d_w_f32, f32_arena.data(), f32_arena.size(),
+            !gpu_check(cudaMemcpyAsync(d_w_f32, f32_arena.data(), f32_arena.size(),
                                         cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(wh_w_f32)", err)) {
+                        "gpuMemcpyAsync(wh_w_f32)", err)) {
             return false;
         }
 
@@ -641,10 +641,10 @@ public:
             !checked_mul_size(static_cast<size_t>(cfg.n_layers), 2u, kv_total_tensors) ||
             !checked_mul_size(kv_total_tensors, kv_tensor_elems, kv_hc) ||
             !checked_mul_size(kv_hc, sizeof(__half), kv_bytes)) {
-            err = "AudioWhisperCuda: KV cache size overflow";
+            err = "AudioWhisperGpu: KV cache size overflow";
             return false;
         }
-        if (!alloc_buf(d_kv_arena, kv_bytes, "cudaMalloc(wh_kv_arena)", err)) {
+        if (!alloc_buf(d_kv_arena, kv_bytes, "gpuMalloc(wh_kv_arena)", err)) {
             return false;
         }
 
@@ -654,7 +654,7 @@ public:
             return false;
         }
 
-        return cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(wh_init)", err);
+        return gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(wh_init)", err);
     }
 
     bool encode(const float* mel_f32,
@@ -665,27 +665,27 @@ public:
                 std::string& err) {
         out_embd.clear();
         if (!mel_f32 || n_frames < 1) {
-            err = "AudioWhisperCuda: invalid mel input";
+            err = "AudioWhisperGpu: invalid mel input";
             return false;
         }
         const int64_t T1_64 = n_frames;
         const int64_t T_tok_64 = (T1_64 + 2 - 3) / 2 + 1;
         if (T_tok_64 < 1 || T_tok_64 > cfg.n_audio_ctx) {
-            err = "AudioWhisperCuda: T_tok out of range (" + std::to_string(T_tok_64) + ")";
+            err = "AudioWhisperGpu: T_tok out of range (" + std::to_string(T_tok_64) + ")";
             return false;
         }
         if (kv_len < 0 || static_cast<int64_t>(kv_len) + T_tok_64 > cfg.n_audio_ctx) {
-            err = "AudioWhisperCuda: kv_len + T_tok exceeds n_audio_ctx";
+            err = "AudioWhisperGpu: kv_len + T_tok exceeds n_audio_ctx";
             return false;
         }
         if (out_toks <= 0 || static_cast<int64_t>(out_toks) * cfg.pool_step > T_tok_64) {
-            err = "AudioWhisperCuda: invalid out_toks (" + std::to_string(out_toks) + ")";
+            err = "AudioWhisperGpu: invalid out_toks (" + std::to_string(out_toks) + ")";
             return false;
         }
         const int T1 = static_cast<int>(T1_64);
         const int T_tok = static_cast<int>(T_tok_64);
         if (T1 > 65535 || T_tok > 65535 || out_toks > 65535 || cfg.n_heads > 65535) {
-            err = "AudioWhisperCuda: grid Y dimension exceeds CUDA limit";
+            err = "AudioWhisperGpu: grid Y dimension exceeds GPU grid limit";
             return false;
         }
         if (!ensure_mel_scratch(n_frames, T_tok, err) || !ensure_tok_scratch(T_tok, err)) {
@@ -707,8 +707,8 @@ public:
         const float attn_scale = 1.0f / std::sqrt(static_cast<float>(cfg.head_dim));
 
         const size_t mel_bytes = static_cast<size_t>(n_frames) * cfg.n_mel * sizeof(float);
-        if (!cuda_check(cudaMemcpyAsync(d_mel_f32, mel_f32, mel_bytes, cudaMemcpyHostToDevice, stream),
-                        "cudaMemcpyAsync(wh_mel_h2d)", err)) {
+        if (!gpu_check(cudaMemcpyAsync(d_mel_f32, mel_f32, mel_bytes, cudaMemcpyHostToDevice, stream),
+                        "gpuMemcpyAsync(wh_mel_h2d)", err)) {
             return false;
         }
 
@@ -717,7 +717,7 @@ public:
             const dim3 grid_i1((NM + 255u) / 256u, T1_u, 3u);
             wh_im2col_f32_to_f16_kernel<<<grid_i1, 256, 0, stream>>>(
                 d_mel_f32, d_col_f16, T1_u, NM, T1_u, 1u);
-            if (!cuda_check(cudaGetLastError(), "wh_im2col_f32_to_f16", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_im2col_f32_to_f16", err)) return false;
 
             if (!gemm_f16_f32(blas, T1, cfg.d_model, 3 * cfg.n_mel,
                               d_col_f16, f16_ptr(layout.conv1_w.offset), d_c1_f32, 0.0f, err)) {
@@ -727,7 +727,7 @@ public:
             const dim3 grid_g1((D + 255u) / 256u, T1_u, 1u);
             wh_bias_gelu_erf_f32_to_f16_kernel<<<grid_g1, 256, 0, stream>>>(
                 d_c1_f32, f32_ptr(layout.conv1_b), d_c1_f16, T1_u, D);
-            if (!cuda_check(cudaGetLastError(), "wh_bias_gelu_erf_f32_to_f16(conv1)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_bias_gelu_erf_f32_to_f16(conv1)", err)) return false;
         }
 
         // 2. Conv2 (k=3, pad=1, stride=2) -> bias + GELU(erf) -> FP32 [T_tok, d_model] + pos_embd
@@ -735,7 +735,7 @@ public:
             const dim3 grid_i2((D + 255u) / 256u, T_u, 3u);
             wh_im2col_f16_to_f16_kernel<<<grid_i2, 256, 0, stream>>>(
                 d_c1_f16, d_col_f16, T1_u, D, T_u, 2u);
-            if (!cuda_check(cudaGetLastError(), "wh_im2col_f16_to_f16", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_im2col_f16_to_f16", err)) return false;
 
             if (!gemm_f16_f32(blas, T_tok, cfg.d_model, 3 * cfg.d_model,
                               d_col_f16, f16_ptr(layout.conv2_w.offset), d_x_f32, 0.0f, err)) {
@@ -745,11 +745,11 @@ public:
             const dim3 grid_g2((D + 255u) / 256u, T_u, 1u);
             wh_bias_gelu_erf_f32_kernel<<<grid_g2, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(layout.conv2_b), d_x_f32, T_u, D);
-            if (!cuda_check(cudaGetLastError(), "wh_bias_gelu_erf_f32(conv2)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_bias_gelu_erf_f32(conv2)", err)) return false;
 
             wh_add_pos_f32_kernel<<<T_u, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(layout.pos_embd), T_u, D, kv_u);
-            if (!cuda_check(cudaGetLastError(), "wh_add_pos_f32", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_add_pos_f32", err)) return false;
         }
 
         const dim3 grid_td((D + 255u) / 256u, T_u, 1u);
@@ -765,7 +765,7 @@ public:
 
             wh_layernorm_f32_to_f16_kernel<<<T_u, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(blk.attn_ln_w), f32_ptr(blk.attn_ln_b), d_ln_f16, T_u, D, cfg.ln_eps);
-            if (!cuda_check(cudaGetLastError(), "wh_layernorm(attn)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_layernorm(attn)", err)) return false;
 
             if (!gemm_f16_f32(blas, T_tok, cfg.d_model, cfg.d_model,
                               d_ln_f16, f16_ptr(blk.q_w.offset), d_q_f32, 0.0f, err) ||
@@ -780,11 +780,11 @@ public:
                 d_q_f32, d_k_f32, d_v_f32,
                 f32_ptr(blk.q_b), blk.has_k_bias ? f32_ptr(blk.k_b) : nullptr, f32_ptr(blk.v_b),
                 kc, vc, T_u, D, H, HD, kv_u, n_ctx_u, blk.has_k_bias ? 1u : 0u);
-            if (!cuda_check(cudaGetLastError(), "wh_qkv_to_kvcache", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_qkv_to_kvcache", err)) return false;
 
             wh_bidir_attn_f32_to_f16_kernel<<<grid_th, 32, 0, stream>>>(
                 d_q_f32, kc, vc, d_attn_f16, T_u, D, H, HD, total_len_u, n_ctx_u, attn_scale);
-            if (!cuda_check(cudaGetLastError(), "wh_bidir_attn_f32_to_f16", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_bidir_attn_f32_to_f16", err)) return false;
 
             if (!gemm_f16_f32(blas, T_tok, cfg.d_model, cfg.d_model,
                               d_attn_f16, f16_ptr(blk.out_w.offset), d_o_f32, 0.0f, err)) {
@@ -793,11 +793,11 @@ public:
 
             wh_add_res_bias_f32_kernel<<<grid_td, 256, 0, stream>>>(
                 d_x_f32, d_o_f32, f32_ptr(blk.out_b), T_u, D);
-            if (!cuda_check(cudaGetLastError(), "wh_add_res_bias(attn)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_add_res_bias(attn)", err)) return false;
 
             wh_layernorm_f32_to_f16_kernel<<<T_u, 256, 0, stream>>>(
                 d_x_f32, f32_ptr(blk.mlp_ln_w), f32_ptr(blk.mlp_ln_b), d_ln_f16, T_u, D, cfg.ln_eps);
-            if (!cuda_check(cudaGetLastError(), "wh_layernorm(mlp)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_layernorm(mlp)", err)) return false;
 
             if (!gemm_f16_f32(blas, T_tok, cfg.ffn_dim, cfg.d_model,
                               d_ln_f16, f16_ptr(blk.mlp0_w.offset), d_ff1_f32, 0.0f, err)) {
@@ -806,7 +806,7 @@ public:
 
             wh_bias_gelu_erf_f32_to_f16_kernel<<<grid_tf, 256, 0, stream>>>(
                 d_ff1_f32, f32_ptr(blk.mlp0_b), d_ff1_act_f16, T_u, FF);
-            if (!cuda_check(cudaGetLastError(), "wh_bias_gelu_erf_f32_to_f16(mlp)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_bias_gelu_erf_f32_to_f16(mlp)", err)) return false;
 
             if (!gemm_f16_f32(blas, T_tok, cfg.d_model, cfg.ffn_dim,
                               d_ff1_act_f16, f16_ptr(blk.mlp2_w.offset), d_o_f32, 0.0f, err)) {
@@ -815,13 +815,13 @@ public:
 
             wh_add_res_bias_f32_kernel<<<grid_td, 256, 0, stream>>>(
                 d_x_f32, d_o_f32, f32_ptr(blk.mlp2_b), T_u, D);
-            if (!cuda_check(cudaGetLastError(), "wh_add_res_bias(mlp)", err)) return false;
+            if (!gpu_check(cudaGetLastError(), "wh_add_res_bias(mlp)", err)) return false;
         }
 
         // 4. ln_post -> proj1 + ReLU -> proj2 -> bias + avg_pool_1d
         wh_layernorm_f32_to_f16_kernel<<<T_u, 256, 0, stream>>>(
             d_x_f32, f32_ptr(layout.ln_post_w), f32_ptr(layout.ln_post_b), d_ln_f16, T_u, D, cfg.ln_eps);
-        if (!cuda_check(cudaGetLastError(), "wh_layernorm(post)", err)) return false;
+        if (!gpu_check(cudaGetLastError(), "wh_layernorm(post)", err)) return false;
 
         if (!gemm_f16_f32(blas, T_tok, cfg.proj_hidden, cfg.d_model,
                           d_ln_f16, f16_ptr(layout.proj1_w.offset), d_p1_f32, 0.0f, err)) {
@@ -831,7 +831,7 @@ public:
         const dim3 grid_tp((PH + 255u) / 256u, T_u, 1u);
         wh_bias_relu_f32_to_f16_kernel<<<grid_tp, 256, 0, stream>>>(
             d_p1_f32, f32_ptr(layout.proj1_b), d_p1_act_f16, T_u, PH);
-        if (!cuda_check(cudaGetLastError(), "wh_bias_relu_f32_to_f16", err)) return false;
+        if (!gpu_check(cudaGetLastError(), "wh_bias_relu_f32_to_f16", err)) return false;
 
         if (!gemm_f16_f32(blas, T_tok, cfg.out_dim, cfg.proj_hidden,
                           d_p1_act_f16, f16_ptr(layout.proj2_w.offset), d_p2_f32, 0.0f, err)) {
@@ -842,15 +842,15 @@ public:
         wh_bias_avgpool_f32_kernel<<<grid_pool, 256, 0, stream>>>(
             d_p2_f32, f32_ptr(layout.proj2_b), d_out_f32,
             static_cast<uint32_t>(out_toks), OD, static_cast<uint32_t>(cfg.pool_step));
-        if (!cuda_check(cudaGetLastError(), "wh_bias_avgpool_f32", err)) return false;
+        if (!gpu_check(cudaGetLastError(), "wh_bias_avgpool_f32", err)) return false;
 
         // 5. Async D2H + synchronize
         const size_t out_elems = static_cast<size_t>(out_toks) * cfg.out_dim;
         out_embd.resize(out_elems);
-        if (!cuda_check(cudaMemcpyAsync(out_embd.data(), d_out_f32, out_elems * sizeof(float),
+        if (!gpu_check(cudaMemcpyAsync(out_embd.data(), d_out_f32, out_elems * sizeof(float),
                                         cudaMemcpyDeviceToHost, stream),
-                        "cudaMemcpyAsync(wh_out_d2h)", err) ||
-            !cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(wh_encode)", err)) {
+                        "gpuMemcpyAsync(wh_out_d2h)", err) ||
+            !gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(wh_encode)", err)) {
             out_embd.clear();
             return false;
         }
@@ -858,20 +858,20 @@ public:
     }
 };
 
-bool audio_whisper_cuda_is_available() {
-    return cuda_detail::cuda_available();
+bool audio_whisper_gpu_is_available() {
+    return gpu_detail::gpu_available();
 }
 
-bool audio_whisper_cuda_mem_info(size_t& free_b, size_t& total_b) {
-    return cuda_detail::query_vram_bytes(free_b, total_b);
+bool audio_whisper_gpu_mem_info(size_t& free_b, size_t& total_b) {
+    return gpu_detail::query_vram_bytes(free_b, total_b);
 }
 
-AudioWhisperCuda* audio_whisper_cuda_create(const AudioWhisperConfig& cfg,
+AudioWhisperGpu* audio_whisper_gpu_create(const AudioWhisperConfig& cfg,
                                             const std::vector<uint8_t>& f16_arena,
                                             const std::vector<uint8_t>& f32_arena,
-                                            const AudioWhisperCudaLayout& layout,
+                                            const AudioWhisperGpuLayout& layout,
                                             std::string& err) {
-    auto* state = new AudioWhisperCuda();
+    auto* state = new AudioWhisperGpu();
     if (!state->init(cfg, f16_arena, f32_arena, layout, err)) {
         delete state;
         return nullptr;
@@ -879,15 +879,15 @@ AudioWhisperCuda* audio_whisper_cuda_create(const AudioWhisperConfig& cfg,
     return state;
 }
 
-void audio_whisper_cuda_destroy(AudioWhisperCuda* state) {
+void audio_whisper_gpu_destroy(AudioWhisperGpu* state) {
     delete state;
 }
 
-size_t audio_whisper_cuda_alloc_bytes(const AudioWhisperCuda* state) {
+size_t audio_whisper_gpu_alloc_bytes(const AudioWhisperGpu* state) {
     return state ? state->alloc_bytes : 0u;
 }
 
-bool audio_whisper_cuda_encode(AudioWhisperCuda* state,
+bool audio_whisper_gpu_encode(AudioWhisperGpu* state,
                                const float* mel_f32,
                                int n_frames,
                                int kv_len,
@@ -895,7 +895,7 @@ bool audio_whisper_cuda_encode(AudioWhisperCuda* state,
                                std::vector<float>& out_embd,
                                std::string& err) {
     if (!state) {
-        err = "AudioWhisperCuda: null state";
+        err = "AudioWhisperGpu: null state";
         return false;
     }
     return state->encode(mel_f32, n_frames, kv_len, out_toks, out_embd, err);

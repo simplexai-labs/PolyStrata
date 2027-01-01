@@ -1,6 +1,6 @@
-// terminal/tools/omni/t2w_dit_cuda.cu - NVIDIA CUDA/cuBLAS backend for T2wDit (FP16-block/FP32-io + CUDA Graph).
-#include "t2w_dit_cuda.hpp"
-#include "omni_cuda_internal.hpp"
+// terminal/tools/omni/t2w_dit_gpu.cu - GPU (CUDA/cuBLAS or HIP/hipBLAS) backend for T2wDit (FP16-block/FP32-io + GPU Graph).
+#include "t2w_dit_gpu.hpp"
+#include "omni_gpu_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,17 +17,17 @@ namespace strata_omni {
 
 namespace {
 
-using cuda_detail::align256;
-using cuda_detail::checked_mul_size;
-using cuda_detail::cublas_check;
-using cuda_detail::cuda_check;
-using cuda_detail::float_to_half_clamped;
-using cuda_detail::gemm_f16_f32;
-using cuda_detail::gemm_f32_nt;
-using cuda_detail::validate_mat_f16;
-using cuda_detail::validate_mat_f32;
-using cuda_detail::validate_vec_f32;
-using cuda_detail::warp_sum_f32;
+using gpu_detail::align256;
+using gpu_detail::checked_mul_size;
+using gpu_detail::blas_check;
+using gpu_detail::gpu_check;
+using gpu_detail::float_to_half_clamped;
+using gpu_detail::gemm_f16_f32;
+using gpu_detail::gemm_f32_nt;
+using gpu_detail::validate_mat_f16;
+using gpu_detail::validate_mat_f32;
+using gpu_detail::validate_vec_f32;
+using gpu_detail::warp_sum_f32;
 
 constexpr int kMelDim = 80;
 constexpr int kInProjDim = 320;
@@ -514,12 +514,12 @@ using GraphKey = std::tuple<int, int, int>;  // (T, T_cache, hist_len)
 
 }  // namespace
 
-class T2wDitCuda {
+class T2wDitGpu {
 public:
     cublasHandle_t blas = nullptr;
     cudaStream_t stream = nullptr;
-    int cuda_dev = -1;
-    bool owns_shared_cuda = false;
+    int gpu_dev = -1;
+    bool owns_shared_gpu = false;
     size_t alloc_bytes = 0;
 
     // Weight arenas
@@ -573,12 +573,12 @@ public:
     int cache_cap = 0;
     bool cache_ready = false;
 
-    // CUDA Graph cache keyed by (T, T_cache, hist_len)
+    // GPU graph cache keyed by (T, T_cache, hist_len)
     bool graph_enabled = true;
     std::map<GraphKey, cudaGraphExec_t> graph_cache;
     std::deque<GraphKey> graph_order;
 
-    ~T2wDitCuda() {
+    ~T2wDitGpu() {
         destroy_graphs();
         free_prompt_buffers();
         auto drop = [](auto*& p) {
@@ -607,10 +607,10 @@ public:
         drop(d_mat_f32_buf);
         drop(d_mat_f16_buf);
         drop(d_vec_buf);
-        if (owns_shared_cuda) {
-            cuda_detail::release_shared_cuda(cuda_dev);
-            owns_shared_cuda = false;
-            cuda_dev = -1;
+        if (owns_shared_gpu) {
+            gpu_detail::release_shared_gpu(gpu_dev);
+            owns_shared_gpu = false;
+            gpu_dev = -1;
             blas = nullptr;
             stream = nullptr;
         }
@@ -620,7 +620,7 @@ public:
     bool alloc_buf(T*& ptr, size_t nbytes, const char* what, std::string& err) {
         const size_t rb = std::max<size_t>(nbytes, 256u);
         void* raw = nullptr;
-        if (!cuda_check(cudaMalloc(&raw, rb), what, err)) {
+        if (!gpu_check(cudaMalloc(&raw, rb), what, err)) {
             ptr = nullptr;
             return false;
         }
@@ -679,39 +679,39 @@ public:
     bool alloc_scratch(std::string& err) {
         const size_t max_t = static_cast<size_t>(kMaxChunkT);
         const size_t max_m = static_cast<size_t>(kBatch * kMaxChunkT);
-        return alloc_buf(s_x, max_t * kMelDim * sizeof(float), "cudaMalloc(dit_x)", err) &&
-               alloc_buf(s_mu, max_t * kMelDim * sizeof(float), "cudaMalloc(dit_mu)", err) &&
-               alloc_buf(s_spk, kMelDim * sizeof(float), "cudaMalloc(dit_spk)", err) &&
-               alloc_buf(s_xcat, max_m * kInProjDim * sizeof(float), "cudaMalloc(dit_xcat)", err) &&
-               alloc_buf(s_h, max_m * kHiddenDim * sizeof(float), "cudaMalloc(dit_h)", err) &&
-               alloc_buf(s_hnorm, max_m * kHiddenDim * sizeof(float), "cudaMalloc(dit_hnorm)", err) &&
-               alloc_buf(s_qkv, max_m * kQkvDim * sizeof(float), "cudaMalloc(dit_qkv)", err) &&
-               alloc_buf(s_q, max_m * kHiddenDim * sizeof(float), "cudaMalloc(dit_q)", err) &&
-               alloc_buf(s_k, max_m * kHiddenDim * sizeof(float), "cudaMalloc(dit_k)", err) &&
-               alloc_buf(s_v, max_m * kHiddenDim * sizeof(float), "cudaMalloc(dit_v)", err) &&
-               alloc_buf(s_proj, max_m * kHiddenDim * sizeof(float), "cudaMalloc(dit_proj)", err) &&
-               alloc_buf(s_mlp, max_m * kMlpDim * sizeof(float), "cudaMalloc(dit_mlp)", err) &&
-               alloc_buf(s_dphi, max_m * kMelDim * sizeof(float), "cudaMalloc(dit_dphi)", err) &&
-               alloc_buf(s_hnorm_h, max_m * kHiddenDim * sizeof(__half), "cudaMalloc(dit_hnorm_h)", err) &&
-               alloc_buf(s_attn_h, max_m * kHiddenDim * sizeof(__half), "cudaMalloc(dit_attn_h)", err) &&
-               alloc_buf(s_col_h, max_m * kConvInDim * sizeof(__half), "cudaMalloc(dit_col_h)", err) &&
-               alloc_buf(s_mlp_h, max_m * kMlpDim * sizeof(__half), "cudaMalloc(dit_mlp_h)", err);
+        return alloc_buf(s_x, max_t * kMelDim * sizeof(float), "gpuMalloc(dit_x)", err) &&
+               alloc_buf(s_mu, max_t * kMelDim * sizeof(float), "gpuMalloc(dit_mu)", err) &&
+               alloc_buf(s_spk, kMelDim * sizeof(float), "gpuMalloc(dit_spk)", err) &&
+               alloc_buf(s_xcat, max_m * kInProjDim * sizeof(float), "gpuMalloc(dit_xcat)", err) &&
+               alloc_buf(s_h, max_m * kHiddenDim * sizeof(float), "gpuMalloc(dit_h)", err) &&
+               alloc_buf(s_hnorm, max_m * kHiddenDim * sizeof(float), "gpuMalloc(dit_hnorm)", err) &&
+               alloc_buf(s_qkv, max_m * kQkvDim * sizeof(float), "gpuMalloc(dit_qkv)", err) &&
+               alloc_buf(s_q, max_m * kHiddenDim * sizeof(float), "gpuMalloc(dit_q)", err) &&
+               alloc_buf(s_k, max_m * kHiddenDim * sizeof(float), "gpuMalloc(dit_k)", err) &&
+               alloc_buf(s_v, max_m * kHiddenDim * sizeof(float), "gpuMalloc(dit_v)", err) &&
+               alloc_buf(s_proj, max_m * kHiddenDim * sizeof(float), "gpuMalloc(dit_proj)", err) &&
+               alloc_buf(s_mlp, max_m * kMlpDim * sizeof(float), "gpuMalloc(dit_mlp)", err) &&
+               alloc_buf(s_dphi, max_m * kMelDim * sizeof(float), "gpuMalloc(dit_dphi)", err) &&
+               alloc_buf(s_hnorm_h, max_m * kHiddenDim * sizeof(__half), "gpuMalloc(dit_hnorm_h)", err) &&
+               alloc_buf(s_attn_h, max_m * kHiddenDim * sizeof(__half), "gpuMalloc(dit_attn_h)", err) &&
+               alloc_buf(s_col_h, max_m * kConvInDim * sizeof(__half), "gpuMalloc(dit_col_h)", err) &&
+               alloc_buf(s_mlp_h, max_m * kMlpDim * sizeof(__half), "gpuMalloc(dit_mlp_h)", err);
     }
 
     bool warmup_gemms(int M, std::string& err) {
         const size_t max_m = static_cast<size_t>(kBatch * kMaxChunkT);
-        if (!cuda_check(cudaMemsetAsync(s_xcat, 0, max_m * kInProjDim * sizeof(float), stream),
-                        "cudaMemsetAsync(dit_xcat)", err) ||
-            !cuda_check(cudaMemsetAsync(s_hnorm, 0, max_m * kHiddenDim * sizeof(float), stream),
-                        "cudaMemsetAsync(dit_hnorm)", err) ||
-            !cuda_check(cudaMemsetAsync(s_hnorm_h, 0, max_m * kHiddenDim * sizeof(__half), stream),
-                        "cudaMemsetAsync(dit_hnorm_h)", err) ||
-            !cuda_check(cudaMemsetAsync(s_attn_h, 0, max_m * kHiddenDim * sizeof(__half), stream),
-                        "cudaMemsetAsync(dit_attn_h)", err) ||
-            !cuda_check(cudaMemsetAsync(s_col_h, 0, max_m * kConvInDim * sizeof(__half), stream),
-                        "cudaMemsetAsync(dit_col_h)", err) ||
-            !cuda_check(cudaMemsetAsync(s_mlp_h, 0, max_m * kMlpDim * sizeof(__half), stream),
-                        "cudaMemsetAsync(dit_mlp_h)", err)) {
+        if (!gpu_check(cudaMemsetAsync(s_xcat, 0, max_m * kInProjDim * sizeof(float), stream),
+                        "gpuMemsetAsync(dit_xcat)", err) ||
+            !gpu_check(cudaMemsetAsync(s_hnorm, 0, max_m * kHiddenDim * sizeof(float), stream),
+                        "gpuMemsetAsync(dit_hnorm)", err) ||
+            !gpu_check(cudaMemsetAsync(s_hnorm_h, 0, max_m * kHiddenDim * sizeof(__half), stream),
+                        "gpuMemsetAsync(dit_hnorm_h)", err) ||
+            !gpu_check(cudaMemsetAsync(s_attn_h, 0, max_m * kHiddenDim * sizeof(__half), stream),
+                        "gpuMemsetAsync(dit_attn_h)", err) ||
+            !gpu_check(cudaMemsetAsync(s_col_h, 0, max_m * kConvInDim * sizeof(__half), stream),
+                        "gpuMemsetAsync(dit_col_h)", err) ||
+            !gpu_check(cudaMemsetAsync(s_mlp_h, 0, max_m * kMlpDim * sizeof(__half), stream),
+                        "gpuMemsetAsync(dit_mlp_h)", err)) {
             return false;
         }
         const DeviceBlock& blk0 = blocks[0];
@@ -722,7 +722,7 @@ public:
                gemm_f16_f32(blas, M, kMlpDim, kHiddenDim, s_hnorm_h, blk0.fc1_w, s_mlp, 0.0f, err) &&
                gemm_f16_f32(blas, M, kHiddenDim, kMlpDim, s_mlp_h, blk0.fc2_w, s_proj, 0.0f, err) &&
                gemm_f32_nt(blas, M, kMelDim, kHiddenDim, s_hnorm, final_w, s_dphi, 0.0f, err) &&
-               cuda_check(cudaStreamSynchronize(stream), "cudaStreamSynchronize(dit_warmup)", err);
+               gpu_check(cudaStreamSynchronize(stream), "gpuStreamSynchronize(dit_warmup)", err);
     }
 
     bool enqueue_dit_compute(int T, int T_cache, int hist_len, std::string& err) {
@@ -838,20 +838,20 @@ public:
             dit_cfg_euler_f32_kernel<<<tg_eul, 256, 0, stream>>>(
                 s_x, s_dphi, final_b, t_u, kMelDim, dt, kCfgRate);
         }
-        return cuda_check(cudaPeekAtLastError(), "T2wDitCuda kernel launch", err);
+        return gpu_check(cudaPeekAtLastError(), "T2wDitGpu kernel launch", err);
     }
 
     cudaGraphExec_t try_capture_graph(const GraphKey& key, int T, int T_cache, int hist_len) {
         std::string cap_err;
         if (!warmup_gemms(kBatch * T, cap_err)) {
-            std::fprintf(stderr, "T2wDitCuda: warmup before graph capture failed (%s); falling back to eager\n",
+            std::fprintf(stderr, "T2wDitGpu: warmup before graph capture failed (%s); falling back to eager\n",
                          cap_err.c_str());
             return nullptr;
         }
         cudaError_t ce = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
         if (ce != cudaSuccess) {
             (void)cudaGetLastError();
-            std::fprintf(stderr, "T2wDitCuda: cudaStreamBeginCapture failed (%s); falling back to eager\n",
+            std::fprintf(stderr, "T2wDitGpu: gpuStreamBeginCapture failed (%s); falling back to eager\n",
                          cudaGetErrorString(ce));
             return nullptr;
         }
@@ -861,7 +861,7 @@ public:
         if (!enq_ok || end_e != cudaSuccess || !graph) {
             if (graph) (void)cudaGraphDestroy(graph);
             (void)cudaGetLastError();
-            std::fprintf(stderr, "T2wDitCuda: graph capture failed (enq=%d, end=%s, err=%s); falling back to eager\n",
+            std::fprintf(stderr, "T2wDitGpu: graph capture failed (enq=%d, end=%s, err=%s); falling back to eager\n",
                          enq_ok ? 1 : 0, cudaGetErrorString(end_e), cap_err.c_str());
             return nullptr;
         }
@@ -871,7 +871,7 @@ public:
         if (inst_e != cudaSuccess || !exec) {
             if (exec) (void)cudaGraphExecDestroy(exec);
             (void)cudaGetLastError();
-            std::fprintf(stderr, "T2wDitCuda: cudaGraphInstantiate failed (%s); falling back to eager\n",
+            std::fprintf(stderr, "T2wDitGpu: gpuGraphInstantiate failed (%s); falling back to eager\n",
                          cudaGetErrorString(inst_e));
             return nullptr;
         }
@@ -890,21 +890,21 @@ public:
     }
 };
 
-bool t2w_dit_cuda_is_available() {
-    return cuda_detail::cuda_available();
+bool t2w_dit_gpu_is_available() {
+    return gpu_detail::gpu_available();
 }
 
-T2wDitCuda* t2w_dit_cuda_create(const std::vector<uint8_t>& mat_f32_arena,
+T2wDitGpu* t2w_dit_gpu_create(const std::vector<uint8_t>& mat_f32_arena,
                                 const std::vector<uint8_t>& mat_f16_arena,
                                 const std::vector<uint8_t>& vec_arena,
-                                const T2wDitCudaLayout& layout,
+                                const T2wDitGpuLayout& layout,
                                 std::string& err) {
-    if (!t2w_dit_cuda_is_available()) {
-        err = "T2wDitCuda: no CUDA device available";
+    if (!t2w_dit_gpu_is_available()) {
+        err = "T2wDitGpu: no GPU device available";
         return nullptr;
     }
     if (layout.blocks.size() != static_cast<size_t>(kNumLayers)) {
-        err = "T2wDitCuda: invalid block count (expected 16)";
+        err = "T2wDitGpu: invalid block count (expected 16)";
         return nullptr;
     }
 
@@ -943,30 +943,30 @@ T2wDitCuda* t2w_dit_cuda_create(const std::vector<uint8_t>& mat_f32_arena,
         }
     }
 
-    auto* st = new T2wDitCuda();
-    if (!cuda_detail::acquire_shared_cuda(st->stream, st->blas, st->cuda_dev, err)) {
+    auto* st = new T2wDitGpu();
+    if (!gpu_detail::acquire_shared_gpu(st->stream, st->blas, st->gpu_dev, err)) {
         delete st;
         return nullptr;
     }
-    st->owns_shared_cuda = true;
+    st->owns_shared_gpu = true;
 
     st->mat_f32_bytes = std::max<size_t>(f32_sz, 256u);
     st->mat_f16_bytes = std::max<size_t>(f16_sz, 256u);
     st->vec_bytes = std::max<size_t>(vec_sz, 256u);
-    if (!st->alloc_buf(st->d_mat_f32_buf, st->mat_f32_bytes, "cudaMalloc(dit_mat_f32)", err) ||
-        !st->alloc_buf(st->d_mat_f16_buf, st->mat_f16_bytes, "cudaMalloc(dit_mat_f16)", err) ||
-        !st->alloc_buf(st->d_vec_buf, st->vec_bytes, "cudaMalloc(dit_vec)", err) ||
-        (f32_sz > 0 && !cuda_check(cudaMemcpyAsync(st->d_mat_f32_buf, mat_f32_arena.data(), f32_sz,
+    if (!st->alloc_buf(st->d_mat_f32_buf, st->mat_f32_bytes, "gpuMalloc(dit_mat_f32)", err) ||
+        !st->alloc_buf(st->d_mat_f16_buf, st->mat_f16_bytes, "gpuMalloc(dit_mat_f16)", err) ||
+        !st->alloc_buf(st->d_vec_buf, st->vec_bytes, "gpuMalloc(dit_vec)", err) ||
+        (f32_sz > 0 && !gpu_check(cudaMemcpyAsync(st->d_mat_f32_buf, mat_f32_arena.data(), f32_sz,
                                                    cudaMemcpyHostToDevice, st->stream),
-                                   "cudaMemcpyAsync(dit_mat_f32)", err)) ||
-        (f16_sz > 0 && !cuda_check(cudaMemcpyAsync(st->d_mat_f16_buf, mat_f16_arena.data(), f16_sz,
+                                   "gpuMemcpyAsync(dit_mat_f32)", err)) ||
+        (f16_sz > 0 && !gpu_check(cudaMemcpyAsync(st->d_mat_f16_buf, mat_f16_arena.data(), f16_sz,
                                                    cudaMemcpyHostToDevice, st->stream),
-                                   "cudaMemcpyAsync(dit_mat_f16)", err)) ||
-        (vec_sz > 0 && !cuda_check(cudaMemcpyAsync(st->d_vec_buf, vec_arena.data(), vec_sz,
+                                   "gpuMemcpyAsync(dit_mat_f16)", err)) ||
+        (vec_sz > 0 && !gpu_check(cudaMemcpyAsync(st->d_vec_buf, vec_arena.data(), vec_sz,
                                                    cudaMemcpyHostToDevice, st->stream),
-                                   "cudaMemcpyAsync(dit_vec)", err)) ||
+                                   "gpuMemcpyAsync(dit_vec)", err)) ||
         !st->alloc_scratch(err) ||
-        !cuda_check(cudaStreamSynchronize(st->stream), "cudaStreamSynchronize(dit_init)", err)) {
+        !gpu_check(cudaStreamSynchronize(st->stream), "gpuStreamSynchronize(dit_init)", err)) {
         delete st;
         return nullptr;
     }
@@ -1005,19 +1005,19 @@ T2wDitCuda* t2w_dit_cuda_create(const std::vector<uint8_t>& mat_f32_arena,
     return st;
 }
 
-void t2w_dit_cuda_destroy(T2wDitCuda* state) {
+void t2w_dit_gpu_destroy(T2wDitGpu* state) {
     delete state;
 }
 
-size_t t2w_dit_cuda_alloc_bytes(const T2wDitCuda* state) {
+size_t t2w_dit_gpu_alloc_bytes(const T2wDitGpu* state) {
     return state ? state->alloc_bytes : 0u;
 }
 
-void t2w_dit_cuda_set_graph_enabled(T2wDitCuda* state, bool enabled) {
+void t2w_dit_gpu_set_graph_enabled(T2wDitGpu* state, bool enabled) {
     if (state) state->graph_enabled = enabled;
 }
 
-bool t2w_dit_cuda_init_prompt_cache(T2wDitCuda* state,
+bool t2w_dit_gpu_init_prompt_cache(T2wDitGpu* state,
                                     const std::vector<float>& t_span,
                                     const std::vector<float>& ada_blocks,
                                     const std::vector<float>& ada_finals,
@@ -1030,12 +1030,12 @@ bool t2w_dit_cuda_init_prompt_cache(T2wDitCuda* state,
                                     int n_timesteps,
                                     std::string& err) {
     if (!state || !packed_cnn_cache || !packed_att_cache) {
-        err = "T2wDitCuda: null state or prompt cache pointer";
+        err = "T2wDitGpu: null state or prompt cache pointer";
         return false;
     }
     if (prompt_frames < 1 || prompt_frames > kMaxPromptFrames ||
         n_timesteps < 1 || n_timesteps > kMaxTimesteps) {
-        err = "T2wDitCuda: prompt_frames or n_timesteps out of range";
+        err = "T2wDitGpu: prompt_frames or n_timesteps out of range";
         return false;
     }
 
@@ -1049,20 +1049,20 @@ bool t2w_dit_cuda_init_prompt_cache(T2wDitCuda* state,
         !checked_mul_size(att_planes, att_cap_dim, exp_att_floats) ||
         !checked_mul_size(num_slots, kAdaBlockDim, exp_ada_blk) ||
         !checked_mul_size(static_cast<size_t>(n_timesteps), kAdaFinalDim, exp_ada_fin)) {
-        err = "T2wDitCuda: prompt cache size overflow";
+        err = "T2wDitGpu: prompt cache size overflow";
         return false;
     }
     if (cnn_floats != exp_cnn_floats || att_floats != exp_att_floats ||
         t_span.size() != static_cast<size_t>(n_timesteps) + 1u ||
         ada_blocks.size() != exp_ada_blk || ada_finals.size() != exp_ada_fin) {
-        err = "T2wDitCuda: prompt cache or adaLN buffer size mismatch";
+        err = "T2wDitGpu: prompt cache or adaLN buffer size mismatch";
         return false;
     }
 
     size_t cnn_bytes = 0, att_bytes = 0;
     if (!checked_mul_size(cnn_floats, sizeof(float), cnn_bytes) ||
         !checked_mul_size(att_floats, sizeof(__half), att_bytes)) {
-        err = "T2wDitCuda: prompt cache byte size overflow";
+        err = "T2wDitGpu: prompt cache byte size overflow";
         return false;
     }
 
@@ -1073,23 +1073,23 @@ bool t2w_dit_cuda_init_prompt_cache(T2wDitCuda* state,
         size_t ada_blk_bytes = 0, ada_fin_bytes = 0;
         if (!checked_mul_size(ada_blocks.size(), sizeof(float), ada_blk_bytes) ||
             !checked_mul_size(ada_finals.size(), sizeof(float), ada_fin_bytes)) {
-            err = "T2wDitCuda: adaLN byte size overflow";
+            err = "T2wDitGpu: adaLN byte size overflow";
             return false;
         }
         const size_t fin_off = align256(ada_blk_bytes);
         if (fin_off > std::numeric_limits<size_t>::max() - ada_fin_bytes) {
-            err = "T2wDitCuda: adaLN arena size overflow";
+            err = "T2wDitGpu: adaLN arena size overflow";
             return false;
         }
         const size_t ada_total = std::max<size_t>(align256(fin_off + ada_fin_bytes), 256u);
-        if (!state->alloc_buf(state->d_ada_buf, ada_total, "cudaMalloc(dit_ada)", err) ||
-            !cuda_check(cudaMemcpyAsync(state->d_ada_buf, ada_blocks.data(), ada_blk_bytes,
+        if (!state->alloc_buf(state->d_ada_buf, ada_total, "gpuMalloc(dit_ada)", err) ||
+            !gpu_check(cudaMemcpyAsync(state->d_ada_buf, ada_blocks.data(), ada_blk_bytes,
                                         cudaMemcpyHostToDevice, state->stream),
-                        "cudaMemcpyAsync(dit_ada_blocks)", err) ||
-            !cuda_check(cudaMemcpyAsync(reinterpret_cast<uint8_t*>(state->d_ada_buf) + fin_off,
+                        "gpuMemcpyAsync(dit_ada_blocks)", err) ||
+            !gpu_check(cudaMemcpyAsync(reinterpret_cast<uint8_t*>(state->d_ada_buf) + fin_off,
                                         ada_finals.data(), ada_fin_bytes,
                                         cudaMemcpyHostToDevice, state->stream),
-                        "cudaMemcpyAsync(dit_ada_finals)", err)) {
+                        "gpuMemcpyAsync(dit_ada_finals)", err)) {
             state->ada_buf_bytes = state->d_ada_buf ? ada_total : 0u;
             state->free_prompt_buffers(/*keep_ada=*/false);
             return false;
@@ -1101,11 +1101,11 @@ bool t2w_dit_cuda_init_prompt_cache(T2wDitCuda* state,
 
     const size_t cnn_alloc = std::max<size_t>(align256(cnn_bytes), 256u);
     const size_t att_alloc = std::max<size_t>(align256(att_bytes), 256u);
-    if (!state->alloc_buf(state->d_cnn_cache, cnn_alloc, "cudaMalloc(dit_cnn_cache)", err)) {
+    if (!state->alloc_buf(state->d_cnn_cache, cnn_alloc, "gpuMalloc(dit_cnn_cache)", err)) {
         state->free_prompt_buffers(/*keep_ada=*/false);
         return false;
     }
-    if (!state->alloc_buf(state->d_base_cnn_cache, cnn_alloc, "cudaMalloc(dit_base_cnn_cache)", err)) {
+    if (!state->alloc_buf(state->d_base_cnn_cache, cnn_alloc, "gpuMalloc(dit_base_cnn_cache)", err)) {
         (void)cudaFree(state->d_cnn_cache);
         state->d_cnn_cache = nullptr;
         if (state->alloc_bytes >= cnn_alloc) state->alloc_bytes -= cnn_alloc;
@@ -1114,18 +1114,18 @@ bool t2w_dit_cuda_init_prompt_cache(T2wDitCuda* state,
     }
     state->cnn_cache_bytes = cnn_alloc;
 
-    if (!state->alloc_buf(state->d_att_cache, att_alloc, "cudaMalloc(dit_att_cache)", err)) {
+    if (!state->alloc_buf(state->d_att_cache, att_alloc, "gpuMalloc(dit_att_cache)", err)) {
         state->free_prompt_buffers(/*keep_ada=*/false);
         return false;
     }
     state->att_cache_bytes = att_alloc;
 
-    if (!cuda_check(cudaMemcpyAsync(state->d_cnn_cache, packed_cnn_cache, cnn_bytes,
+    if (!gpu_check(cudaMemcpyAsync(state->d_cnn_cache, packed_cnn_cache, cnn_bytes,
                                     cudaMemcpyHostToDevice, state->stream),
-                    "cudaMemcpyAsync(dit_cnn_cache)", err) ||
-        !cuda_check(cudaMemcpyAsync(state->d_base_cnn_cache, state->d_cnn_cache, cnn_bytes,
+                    "gpuMemcpyAsync(dit_cnn_cache)", err) ||
+        !gpu_check(cudaMemcpyAsync(state->d_base_cnn_cache, state->d_cnn_cache, cnn_bytes,
                                     cudaMemcpyDeviceToDevice, state->stream),
-                    "cudaMemcpyAsync(dit_base_cnn_cache)", err)) {
+                    "gpuMemcpyAsync(dit_base_cnn_cache)", err)) {
         state->free_prompt_buffers(/*keep_ada=*/false);
         return false;
     }
@@ -1137,20 +1137,20 @@ bool t2w_dit_cuda_init_prompt_cache(T2wDitCuda* state,
         const size_t n = std::min(kAttUploadChunkElems, att_floats - off);
         att_chunk.resize(n);
         for (size_t i = 0; i < n; ++i) {
-            att_chunk[i] = cuda_detail::float_to_half_clamped(packed_att_cache[off + i]);
+            att_chunk[i] = gpu_detail::float_to_half_clamped(packed_att_cache[off + i]);
         }
-        if (!cuda_check(cudaMemcpyAsync(state->d_att_cache + off, att_chunk.data(),
+        if (!gpu_check(cudaMemcpyAsync(state->d_att_cache + off, att_chunk.data(),
                                         n * sizeof(__half),
                                         cudaMemcpyHostToDevice, state->stream),
-                        "cudaMemcpyAsync(dit_att_cache)", err) ||
-            !cuda_check(cudaStreamSynchronize(state->stream),
-                        "cudaStreamSynchronize(dit_att_cache_chunk)", err)) {
+                        "gpuMemcpyAsync(dit_att_cache)", err) ||
+            !gpu_check(cudaStreamSynchronize(state->stream),
+                        "gpuStreamSynchronize(dit_att_cache_chunk)", err)) {
             state->free_prompt_buffers(/*keep_ada=*/false);
             return false;
         }
     }
 
-    if (!cuda_check(cudaStreamSynchronize(state->stream), "cudaStreamSynchronize(dit_prompt_init)", err)) {
+    if (!gpu_check(cudaStreamSynchronize(state->stream), "gpuStreamSynchronize(dit_prompt_init)", err)) {
         state->free_prompt_buffers(/*keep_ada=*/false);
         return false;
     }
@@ -1163,20 +1163,20 @@ bool t2w_dit_cuda_init_prompt_cache(T2wDitCuda* state,
     return true;
 }
 
-bool t2w_dit_cuda_reset_to_prompt(T2wDitCuda* state, std::string& err) {
+bool t2w_dit_gpu_reset_to_prompt(T2wDitGpu* state, std::string& err) {
     if (!state || !state->cache_ready) return true;
     const size_t cnn_bytes = static_cast<size_t>(state->n_timesteps) * kNumLayers *
                              2u * kBatch * kConvPad * kHiddenDim * sizeof(float);
-    if (!cuda_check(cudaMemcpyAsync(state->d_cnn_cache, state->d_base_cnn_cache, cnn_bytes,
+    if (!gpu_check(cudaMemcpyAsync(state->d_cnn_cache, state->d_base_cnn_cache, cnn_bytes,
                                     cudaMemcpyDeviceToDevice, state->stream),
-                    "cudaMemcpyAsync(dit_reset_cnn)", err) ||
-        !cuda_check(cudaStreamSynchronize(state->stream), "cudaStreamSynchronize(dit_reset_cnn)", err)) {
+                    "gpuMemcpyAsync(dit_reset_cnn)", err) ||
+        !gpu_check(cudaStreamSynchronize(state->stream), "gpuStreamSynchronize(dit_reset_cnn)", err)) {
         return false;
     }
     return true;
 }
 
-bool t2w_dit_cuda_run_chunk(T2wDitCuda* state,
+bool t2w_dit_gpu_run_chunk(T2wDitGpu* state,
                             const float* x_init_tc,
                             const float* mu_tc,
                             const float* spk_proj,
@@ -1185,35 +1185,35 @@ bool t2w_dit_cuda_run_chunk(T2wDitCuda* state,
                             std::vector<float>& x_out_tc,
                             std::string& err) {
     if (!state || !state->cache_ready) {
-        err = "T2wDitCuda: prompt cache not initialized";
+        err = "T2wDitGpu: prompt cache not initialized";
         return false;
     }
     if (!x_init_tc || !mu_tc || !spk_proj) {
-        err = "T2wDitCuda: null input pointer";
+        err = "T2wDitGpu: null input pointer";
         return false;
     }
     if (T < 1 || T > kMaxChunkT) {
-        err = "T2wDitCuda: invalid chunk length T=" + std::to_string(T);
+        err = "T2wDitGpu: invalid chunk length T=" + std::to_string(T);
         return false;
     }
     const int T_cache = est_frames;
     const int hist_len = est_frames - state->prompt_frames;
     if (T_cache < state->prompt_frames || T_cache > state->cache_cap ||
         hist_len < 0 || hist_len > kHistoryFrames) {
-        err = "T2wDitCuda: invalid est_frames=" + std::to_string(est_frames);
+        err = "T2wDitGpu: invalid est_frames=" + std::to_string(est_frames);
         return false;
     }
 
     const size_t mel_bytes = static_cast<size_t>(T) * kMelDim * sizeof(float);
-    if (!cuda_check(cudaMemcpyAsync(state->s_x, x_init_tc, mel_bytes,
+    if (!gpu_check(cudaMemcpyAsync(state->s_x, x_init_tc, mel_bytes,
                                     cudaMemcpyHostToDevice, state->stream),
-                    "cudaMemcpyAsync(dit_x_in)", err) ||
-        !cuda_check(cudaMemcpyAsync(state->s_mu, mu_tc, mel_bytes,
+                    "gpuMemcpyAsync(dit_x_in)", err) ||
+        !gpu_check(cudaMemcpyAsync(state->s_mu, mu_tc, mel_bytes,
                                     cudaMemcpyHostToDevice, state->stream),
-                    "cudaMemcpyAsync(dit_mu_in)", err) ||
-        !cuda_check(cudaMemcpyAsync(state->s_spk, spk_proj, kMelDim * sizeof(float),
+                    "gpuMemcpyAsync(dit_mu_in)", err) ||
+        !gpu_check(cudaMemcpyAsync(state->s_spk, spk_proj, kMelDim * sizeof(float),
                                     cudaMemcpyHostToDevice, state->stream),
-                    "cudaMemcpyAsync(dit_spk_in)", err)) {
+                    "gpuMemcpyAsync(dit_spk_in)", err)) {
         return false;
     }
 
@@ -1228,7 +1228,7 @@ bool t2w_dit_cuda_run_chunk(T2wDitCuda* state,
             exec = state->try_capture_graph(key, T, T_cache, hist_len);
         }
         if (exec) {
-            if (!cuda_check(cudaGraphLaunch(exec, state->stream), "cudaGraphLaunch(dit)", err)) {
+            if (!gpu_check(cudaGraphLaunch(exec, state->stream), "gpuGraphLaunch(dit)", err)) {
                 return false;
             }
             ran_graph = true;
@@ -1241,10 +1241,10 @@ bool t2w_dit_cuda_run_chunk(T2wDitCuda* state,
     }
 
     x_out_tc.resize(static_cast<size_t>(T) * kMelDim);
-    if (!cuda_check(cudaMemcpyAsync(x_out_tc.data(), state->s_x, mel_bytes,
+    if (!gpu_check(cudaMemcpyAsync(x_out_tc.data(), state->s_x, mel_bytes,
                                     cudaMemcpyDeviceToHost, state->stream),
-                    "cudaMemcpyAsync(dit_x_out)", err) ||
-        !cuda_check(cudaStreamSynchronize(state->stream), "cudaStreamSynchronize(dit_run)", err)) {
+                    "gpuMemcpyAsync(dit_x_out)", err) ||
+        !gpu_check(cudaStreamSynchronize(state->stream), "gpuStreamSynchronize(dit_run)", err)) {
         return false;
     }
     return true;
