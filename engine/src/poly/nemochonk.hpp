@@ -228,9 +228,17 @@ private:
     bool decode_wrote_hc3_ = false;
     bool decode_shared_done_ = false;
     // Per-layer CUDA Graph decode cache (32 GDP layers, n == 1, bound_ == 0): cuts ~324 WDDM launches/token.
+    static bool can_use_decode_graph(bool dec_graphs_on, bool opt_graphs, bool opt_dump, bool split, int n,
+                                     bool in_halves, unsigned snap_bits, bool ro_verify, int bound, bool prof,
+                                     bool basinkv_on, bool is_gdp, bool dec_g_failed) noexcept {
+        return dec_graphs_on && opt_graphs && !opt_dump && !split && n == 1 && !in_halves && !snap_bits &&
+               !ro_verify && bound == 0 && !prof && !basinkv_on && is_gdp && !dec_g_failed;
+    }
     std::vector<void*> dec_g_;
     const void* dec_g_scratch_ = nullptr;
     const void* dec_g_state_ = nullptr;
+    const void* dec_g_r_ = nullptr;
+    bool dec_graphs_on_ = false;
     bool dec_g_failed_ = false;
     // Decode's batched cached experts and CPU output staging (n == 1).
     float *dec_hid_ = nullptr, *dec_out_ = nullptr, *lat_cpu_dev_ = nullptr;

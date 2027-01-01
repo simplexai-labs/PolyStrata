@@ -461,6 +461,7 @@ void Nemochonk::on_loaded() {
 #else
     // The whole layer has already run inside layer_head(); the base MoE dispatcher must not run a second time.
     for (Layer& L : layers_) L.moe = false;
+    dec_graphs_on_ = env::env_flag_default("STRATA_NEMO_DEC_GRAPHS", false, env::BoolParse::OneFirst);
     init_host_cache();
 #endif
 }
@@ -1108,6 +1109,7 @@ void Nemochonk::destroy_decode_graphs() {
     }
     dec_g_scratch_ = nullptr;
     dec_g_state_ = nullptr;
+    dec_g_r_ = nullptr;
     dec_g_failed_ = false;
 #endif
 }
@@ -1686,13 +1688,11 @@ void Nemochonk::layer_head(Layer& L, int il, int n) {
     };
     Block& B = blocks_[(size_t) il];
     decode_shared_done_ = false;
-    static const bool dec_graphs_on =
-        env::env_flag_default("STRATA_NEMO_DEC_GRAPHS", false, env::BoolParse::OneFirst);
     const bool use_dec_graph =
-        dec_graphs_on && opt_.graphs && !opt_.dump && !split_ && n == 1 && !snap_bits_ && !ro_verify_ &&
-        bound_ == 0 && !prof && !basinkv_on() && B.mixer == Mixer::kGdp && !dec_g_failed_;
+        can_use_decode_graph(dec_graphs_on_, opt_.graphs, opt_.dump, split_, n, in_halves_, snap_bits_, ro_verify_,
+                             bound_, prof, basinkv_on(), B.mixer == Mixer::kGdp, dec_g_failed_);
     if (use_dec_graph) {
-        if (dec_g_scratch_ != scratch_ || dec_g_state_ != state_) destroy_decode_graphs();
+        if (dec_g_scratch_ != scratch_ || dec_g_state_ != state_ || dec_g_r_ != r_) destroy_decode_graphs();
         if (dec_g_.size() < blocks_.size()) dec_g_.assign(blocks_.size(), nullptr);
     }
     auto run_or_capture = [&](void*& slot, auto&& fn) {
@@ -1741,6 +1741,7 @@ void Nemochonk::layer_head(Layer& L, int il, int n) {
         slot = (void*) exec;
         dec_g_scratch_ = scratch_;
         dec_g_state_ = state_;
+        dec_g_r_ = r_;
         ck(cudaGraphLaunch(exec, cs(st_)), "nemochonk dec graph first launch");
     };
 
