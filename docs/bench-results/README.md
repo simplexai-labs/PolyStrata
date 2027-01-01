@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the PolyStrata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 256 folders and 3 loose files, 5193 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 257 folders and 3 loose files, 5197 files in all.
 
 
 ## 2026-09
@@ -282,6 +282,7 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-26-rtx3060-poly18-qwen4](2026-12-26-rtx3060-poly18-qwen4/) | Community benchmark on NVIDIA RTX 3060 12 GB | 4 |
 | [2026-12-27-community-rx-7900-xtx-qwen4-build-vs-release](2026-12-27-community-rx-7900-xtx-qwen4-build-vs-release/) | Community benchmark on AMD Radeon RX 7900 XTX: source build against release package (Qwen4) | 30 |
 | [2026-12-29-rtx2060-windows-vs-linux](2026-12-29-rtx2060-windows-vs-linux/) | Compare Windows 11 and CachyOS Linux on dual RTX 2060 (PolyStrata poly.17) | 8 |
+| [2026-12-30-rtx3060-poly19-qwen4](2026-12-30-rtx3060-poly19-qwen4/) | Community benchmark on NVIDIA RTX 3060 12 GB | 4 |
 
 ## Loose files
 
