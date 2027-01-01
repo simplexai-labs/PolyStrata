@@ -1367,7 +1367,7 @@ void Nemochonk::assign_scratch() {
                 strata::poly::attend_split_floats(basin_chunk_, n_head_attn_, std::max<int>((int) n, 64), head_dim_),
                 (size_t) n * (size_t) n_head_attn_ * (size_t) res_max);
             basin_score_ = fb(basin_score_floats_);
-            awork_ = fb(n * hd);
+            awork_ = fb(n * hd + n * hd / 2 + 1 + 3 * n * (size_t) n_head_attn_);   // a prompt batch's attention
             part_out_ = fb(n * hd);
             part_ml_ = fb(4 * n * (size_t) n_head_attn_);
         } else {
