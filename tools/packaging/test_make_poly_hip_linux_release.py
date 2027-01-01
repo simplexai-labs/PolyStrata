@@ -382,6 +382,75 @@ class MakePolyHipLinuxReleaseTests(unittest.TestCase):
             self.assertTrue(Path(bundle["sha256_file"]).is_file())
             self.assertEqual(bundle["platform"], "linux-x86_64-hip-rdna3")
 
+    def test_vision_cpu_optional_bundling_and_validation(self) -> None:
+        # #1176: --vision-cpu is opt-in (default vision='none'), stages ELF strata-vision, and rejects invalid files.
+        with tempfile.TemporaryDirectory(prefix="ps-hip-vis-") as td:
+            root = Path(td)
+            rocm = root / "rocm"
+            (rocm / ".info").mkdir(parents=True)
+            (rocm / ".info" / "version").write_text("7.14.1\n", encoding="utf-8")
+            bdir = root / "build-rdna2"
+            bdir.mkdir()
+            stub_elf = _make_elf64_x86_64_stub()
+            (bdir / "strata-poly").write_bytes(stub_elf)
+            vis = root / "strata-vision-cpu"
+            vis.write_bytes(stub_elf)
+            out_dir = root / "out"
+
+            with mock.patch.object(hip_rel.binary_deps, "archive_uncovered", return_value=[]):
+                res = hip_rel.package_family(
+                    "rdna2",
+                    rocm_root=rocm,
+                    out_dir=out_dir,
+                    build_dir=bdir,
+                    commit="d" * 40,
+                    jobs=1,
+                    stage_only=True,
+                    vision_cpu=vis,
+                    collect_libs_fn=lambda *a, **kw: None,
+                    stage_tuning_fn=lambda *a, **kw: None,
+                    patch_rpaths_fn=lambda *a, **kw: None,
+                )
+            self.assertEqual(res["build_json"]["vision"], "cpu")
+            self.assertEqual(res["build_json"]["vision_cpu"], "strata-vision")
+            with tarfile.open(Path(res["archive"]), "r:gz") as tf:
+                names = tf.getnames()
+                self.assertIn("strata-vision", names)
+                self.assertNotIn("strata-vision-cpu", names)
+                self.assertIn("strata-poly", names)
+
+            with self.assertRaisesRegex(ValueError, "must not point to the strata-poly"):
+                hip_rel.package_family(
+                    "rdna2",
+                    rocm_root=rocm,
+                    out_dir=root / "out-same-vis",
+                    build_dir=bdir,
+                    commit="d" * 40,
+                    jobs=1,
+                    stage_only=True,
+                    vision_cpu=bdir / "strata-poly",
+                    collect_libs_fn=lambda *a, **kw: None,
+                    stage_tuning_fn=lambda *a, **kw: None,
+                    patch_rpaths_fn=lambda *a, **kw: None,
+                )
+
+            bad_vis = root / "bad-vision"
+            bad_vis.write_bytes(b"not-an-elf")
+            with self.assertRaisesRegex(ValueError, "not an ELF"):
+                hip_rel.package_family(
+                    "rdna2",
+                    rocm_root=rocm,
+                    out_dir=root / "out-bad-vis",
+                    build_dir=bdir,
+                    commit="d" * 40,
+                    jobs=1,
+                    stage_only=True,
+                    vision_cpu=bad_vis,
+                    collect_libs_fn=lambda *a, **kw: None,
+                    stage_tuning_fn=lambda *a, **kw: None,
+                    patch_rpaths_fn=lambda *a, **kw: None,
+                )
+
     def test_hip_runtime_check_denylist_archive_probe_and_packager_gate(self) -> None:
         import hashlib
         import subprocess

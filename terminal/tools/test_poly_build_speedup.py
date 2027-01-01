@@ -1253,6 +1253,71 @@ class ReleaseScriptsAndSetupTests(unittest.TestCase):
                 hip_fp = json.loads((out / "build-poly-hip-rdna3" / pbc.FINGERPRINT_FILE).read_text(encoding="utf-8"))
                 self.assertIn(str(Path("/vs_other/vcvars64.bat")), hip_fp["compiler_id"])
 
+    def test_make_poly_hip_release_vision_cpu_optional_bundling(self):
+        # #1176: --vision-cpu is opt-in (default vision='none'), stages strata-vision.exe and rejects missing/non-PE.
+        a_def = make_poly_hip_release.parse_args(["out"])
+        self.assertIsNone(a_def.vision_cpu)
+        a_vis = make_poly_hip_release.parse_args(["out", "--vision-cpu", "strata-vision.exe"])
+        self.assertEqual(a_vis.vision_cpu, Path("strata-vision.exe"))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rocm = root / "rocm"
+            (rocm / "bin" / "rocblas" / "library").mkdir(parents=True)
+            (rocm / ".kpack").mkdir(parents=True)
+            (rocm / ".kpack" / "blas_lib_gfx1032.kpack").write_bytes(b"kp")
+            (rocm / "share" / "doc").mkdir(parents=True)
+            crt = root / "crt"
+            crt.mkdir()
+            exe = root / "strata-poly.exe"
+            exe.write_bytes(PE_BYTES)
+            vis = root / "strata-vision-cpu.exe"
+            vis.write_bytes(PE_BYTES + b"VIS")
+            out = root / "out"
+            out.mkdir()
+
+            with mock.patch.object(make_poly_hip_release.hip_pkg, "imports", return_value=[]), \
+                    mock.patch.object(make_poly_hip_release, "dll_closure", return_value=[]), \
+                    mock.patch.object(setup, "hipblaslt_version", return_value=None), \
+                    mock.patch.object(setup, "POLY_EXE", "strata-poly.exe"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                z_none = make_poly_hip_release.package_family(
+                    "rdna2", ["gfx1032"], exe, rocm, "10.2.0", crt, "SRC1", out,
+                )
+                with zipfile.ZipFile(z_none, "r") as zf:
+                    meta_none = json.loads(zf.read("BUILD.json").decode("utf-8"))
+                    self.assertEqual(meta_none["vision"], "none")
+                    self.assertNotIn("vision_cpu", meta_none)
+                    self.assertNotIn("strata-vision.exe", zf.namelist())
+
+                z_vis = make_poly_hip_release.package_family(
+                    "rdna2", ["gfx1032"], exe, rocm, "10.2.0", crt, "SRC2", out, vision_cpu=vis,
+                )
+                with zipfile.ZipFile(z_vis, "r") as zf:
+                    meta_vis = json.loads(zf.read("BUILD.json").decode("utf-8"))
+                    self.assertEqual(meta_vis["vision"], "cpu")
+                    self.assertEqual(meta_vis["vision_cpu"], "strata-vision.exe")
+                    self.assertIn("strata-vision.exe", zf.namelist())
+                    self.assertNotIn("strata-vision-cpu.exe", zf.namelist())
+
+                with self.assertRaises(SystemExit):
+                    make_poly_hip_release.package_family(
+                        "rdna2", ["gfx1032"], exe, rocm, "10.2.0", crt, "SRC3", out,
+                        vision_cpu=root / "missing-vision.exe",
+                    )
+                with self.assertRaises(SystemExit):
+                    make_poly_hip_release.package_family(
+                        "rdna2", ["gfx1032"], exe, rocm, "10.2.0", crt, "SRC3B", out,
+                        vision_cpu=exe,
+                    )
+                bad_vis = root / "bad-vision.exe"
+                bad_vis.write_bytes(b"NOTPE")
+                with self.assertRaises(SystemExit):
+                    make_poly_hip_release.package_family(
+                        "rdna2", ["gfx1032"], exe, rocm, "10.2.0", crt, "SRC4", out,
+                        vision_cpu=bad_vis,
+                    )
+
 
 class StaticCmakeInvariantsTests(unittest.TestCase):
     def setUp(self):

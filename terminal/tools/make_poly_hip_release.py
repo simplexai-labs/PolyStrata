@@ -162,6 +162,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="fail instead of falling back to compiling when --reuse-engine-from does not match")
     ap.add_argument("--zip-level", type=int, default=1,
                     help="DEFLATE compression level 1..9 for output family zips (default: 1)")
+    ap.add_argument("--vision-cpu", type=Path, default=None,
+                    help="optional CPU strata-vision.exe to bundle alongside strata-poly.exe (sets BUILD.json vision='cpu')")
     ap.add_argument("--delta-from", type=Path, help="directory of prior full Windows HIP family ZIPs")
     ap.add_argument("--delta-only", action="store_true",
                     help="produce deltas for the full ZIPs already in OUT_DIR, without building")
@@ -316,8 +318,18 @@ def package_family(
     out: Path,
     *,
     zip_level: int = 1,
+    vision_cpu: Path | None = None,
 ) -> Path:
     zip_level = validate_zip_level(zip_level)
+    vision_exe_name = "strata-vision.exe"
+    if vision_cpu is not None:
+        vision_cpu = Path(vision_cpu)
+        if not vision_cpu.is_file():
+            sys.exit(f"missing --vision-cpu binary: {vision_cpu}")
+        if vision_cpu.resolve() == Path(exe).resolve():
+            sys.exit(f"--vision-cpu must not point to the strata-poly engine binary: {vision_cpu}")
+        if vision_cpu.stat().st_size < 2 or vision_cpu.read_bytes()[:2] != b"MZ":
+            sys.exit(f"--vision-cpu binary is not a Windows PE executable: {vision_cpu}")
     rbin = rocm_root / "bin"
     objdump = rocm_root / "lib" / "llvm" / "bin" / "llvm-objdump.exe"
     stage = out / f"stage-poly-hip-{fam}"
@@ -325,11 +337,15 @@ def package_family(
     (stage / "rocm" / "bin").mkdir(parents=True)
 
     shutil.copy2(exe, stage / setup.POLY_EXE)
+    if vision_cpu is not None:
+        shutil.copy2(vision_cpu, stage / vision_exe_name)
 
     # ROCm DLL closure imported by strata-poly.exe (direct + delay-imported) + amd_comgr.dll
     rocm_dlls = {p.name.lower(): p for p in rbin.glob("*.dll")}
     need: list[str] = []
     todo: list[Path] = [stage / setup.POLY_EXE] + [rbin / d for d in hip_pkg.DYNAMIC if (rbin / d).is_file()]
+    if vision_cpu is not None:
+        todo.append(stage / vision_exe_name)
     crt: set[str] = set()
     while todo:
         f = todo.pop()
@@ -415,11 +431,13 @@ def package_family(
         "archs": list(archs),
         "rocm": rocm_ver,
         "hipblaslt_version": hlv,
-        "vision": "none",
+        "vision": "cpu" if vision_cpu is not None else "none",
         "lib_dirs": ["rocm/bin"],
         "src": src,
         "portable": True,
     }
+    if vision_cpu is not None:
+        meta["vision_cpu"] = vision_exe_name
     (stage / "BUILD.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
 
     tables = ht.stage_tables(stage, archs, hlv, ROOT / "tools" / "hip") if hlv else []
@@ -551,7 +569,10 @@ def main(argv: list[str] | None = None) -> int:
                 launcher=launcher,
                 launcher_defs=launcher_defs,
             )
-        built.append(package_family(fam, archs, exe, rocm_root, rocm_ver, cdir, src, out, zip_level=zip_level))
+        pkg_kwargs: dict[str, object] = {"zip_level": zip_level}
+        if a.vision_cpu is not None:
+            pkg_kwargs["vision_cpu"] = a.vision_cpu.resolve()
+        built.append(package_family(fam, archs, exe, rocm_root, rocm_ver, cdir, src, out, **pkg_kwargs))
 
     print(f"\nPackaged {len(built)} Windows HIP family zip(s) in {out}")
     if a.delta_from:

@@ -418,7 +418,7 @@ def _copy_kpack_files(rocm_root: Path, stage_dir: Path, archs: Sequence[str]) ->
     return copied
 
 
-def _patch_rpaths(stage_dir: Path, staged_bin: Path) -> None:
+def _patch_rpaths(stage_dir: Path, staged_bin: Path, extra_bins: Sequence[Path] = ()) -> None:
     patchelf = shutil.which("patchelf")
     if not patchelf:
         raise RuntimeError("patchelf is required to set relocatable RUNPATH on Linux HIP packages")
@@ -430,7 +430,8 @@ def _patch_rpaths(stage_dir: Path, staged_bin: Path) -> None:
             name = entry.name
             if name.endswith(".so") or ".so." in name:
                 subprocess.run([patchelf, "--set-rpath", "$ORIGIN", str(entry)], check=True)
-    subprocess.run([patchelf, "--set-rpath", "$ORIGIN:$ORIGIN/rocm/lib", str(staged_bin)], check=True)
+    for b in (staged_bin, *extra_bins):
+        subprocess.run([patchelf, "--set-rpath", "$ORIGIN:$ORIGIN/rocm/lib", str(b)], check=True)
 
 
 def _stage_tuning_tables(rocm_root: Path, stage_dir: Path, archs: Sequence[str], *, require_tuning: bool) -> None:
@@ -570,6 +571,7 @@ def build_metadata(
     src_hash: str,
     commit: str,
     tag: str = "",
+    vision_cpu: str | None = None,
 ) -> dict[str, object]:
     """Construct the `BUILD.json` payload matching `setup._poly_hip_matches()`."""
     meta: dict[str, object] = {
@@ -581,12 +583,14 @@ def build_metadata(
         "archs": list(archs),
         "rocm": rocm_version,
         "hipblaslt_version": None,
-        "vision": "none",
+        "vision": "cpu" if vision_cpu else "none",
         "lib_dirs": ["rocm/lib"],
         "src": src_hash,
         "commit": commit,
         "portable": True,
     }
+    if vision_cpu:
+        meta["vision_cpu"] = vision_cpu
     if tag:
         meta["polystrata"] = tag
     return meta
@@ -619,6 +623,7 @@ def package_family(
     bundle_skip_deps: bool = False,
     hip_probe: bool = False,
     require_gpu: bool = False,
+    vision_cpu: Path | None = None,
     collect_libs_fn: Callable[[Path, Path, Path, Sequence[str]], None] | None = None,
     stage_tuning_fn: Callable[..., None] | None = None,
     patch_rpaths_fn: Callable[[Path, Path], None] | None = None,
@@ -663,6 +668,16 @@ def package_family(
     shutil.copy2(built_bin, staged_bin)
     validate_elf_binary(staged_bin)
 
+    staged_vision: Path | None = None
+    if vision_cpu is not None:
+        vsrc = Path(vision_cpu)
+        validate_elf_binary(vsrc)
+        if vsrc.resolve() == built_bin.resolve():
+            raise ValueError(f"--vision-cpu must not point to the strata-poly engine binary: {vsrc}")
+        staged_vision = stage_dir / "strata-vision"
+        shutil.copy2(vsrc, staged_vision)
+        os.chmod(staged_vision, 0o755)
+
     strip_bin = shutil.which("strip")
     if strip_bin and not stage_only:
         subprocess.run([strip_bin, "--strip-unneeded", str(staged_bin)], check=True)
@@ -673,8 +688,10 @@ def package_family(
 
     copied_kpack = _copy_kpack_files(eff_rocm, stage_dir, archs)
 
-    rpath_patcher = _patch_rpaths if patch_rpaths_fn is None else patch_rpaths_fn
-    rpath_patcher(stage_dir, staged_bin)
+    if patch_rpaths_fn is None:
+        _patch_rpaths(stage_dir, staged_bin, extra_bins=(staged_vision,) if staged_vision else ())
+    else:
+        patch_rpaths_fn(stage_dir, staged_bin)
 
     bad_hsa = hip_runtime_check.check_folder(stage_dir)
     if bad_hsa:
@@ -702,6 +719,7 @@ def package_family(
         src_hash=eff_src,
         commit=eff_commit,
         tag=tag.strip(),
+        vision_cpu=staged_vision.name if staged_vision is not None else None,
     )
     build_json_path = stage_dir / "BUILD.json"
     build_json_path.write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8", newline="\n")
@@ -823,6 +841,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--wheelhouse", type=Path, default=None, help="Offline wheelhouse for locked deps in --bundle")
     ap.add_argument("--skip-python", action="store_true", help="With --bundle: omit bundled CPython runtime")
     ap.add_argument("--skip-deps", action="store_true", help="With --bundle: skip locked wheel install")
+    ap.add_argument("--vision-cpu", type=Path, default=None,
+                    help="Optional CPU strata-vision ELF binary to bundle alongside strata-poly (sets BUILD.json vision='cpu')")
     ap.add_argument("--dry-run", action="store_true", help="Print resolved build plan without compiling or packing")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     return ap.parse_args(argv)
@@ -889,6 +909,7 @@ def main(argv: list[str] | None = None) -> int:
                     src_hash=eff_src,
                     commit=eff_commit,
                     tag=args.tag.strip(),
+                    vision_cpu="strata-vision" if args.vision_cpu else None,
                 ),
             }
             if args.bundle:
@@ -936,6 +957,7 @@ def main(argv: list[str] | None = None) -> int:
             bundle_skip_deps=args.skip_deps,
             hip_probe=args.hip_probe,
             require_gpu=args.require_gpu,
+            vision_cpu=args.vision_cpu,
         )
         results.append(res)
 
