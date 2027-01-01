@@ -8888,6 +8888,26 @@ def source_hash(parts) -> str:
     return h.hexdigest()[:16]
 
 
+def git_identity() -> dict | None:
+    """{"commit", "dirty"} of the source tree at build time, written into BUILD.json beside `src`: `src` fingerprints
+    the CONTENT of the engine's files, so it changes with every edit - committed or not - and names no revision on its
+    own.  `commit` is the revision HEAD was at, and `dirty` says whether the files that were compiled had uncommitted
+    changes (then the stamp does not describe a state git can reproduce).  None when there is no git or no repository
+    (a zip install): the stamp simply carries no commit fields, as before."""
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+        commit = done.stdout.strip() if done.returncode == 0 else ""
+        if not commit:
+            return None
+        paths = [str(engine_src() / part) for part in ENGINE_SOURCES]
+        paths += [str(ROOT / "tools" / "vision"), str(engine_src() / "third_party" / "stb")]   # the vision inputs count too: a vision-only edit dirties
+        status = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--", *paths],
+                                capture_output=True, text=True, timeout=30)
+        return {"commit": commit[:12], "dirty": bool(status.stdout.strip()) if status.returncode == 0 else True}
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def isa_floor_defs(floor: str, bdir: Path, meta: dict) -> list:
     """The experimental older-CPU build's CMake definition (STRATA_ISA_FLOOR, CMakeLists.txt), none for the normal
     build.  A build folder configured for another floor is configured afresh: ggml's CPU options are cached there."""
@@ -9028,11 +9048,13 @@ def build_engine(gpu, vision, yes, llama, toolkit=None, portable=False) -> Path:
         shutil.copy2(vdir / "bin" / VEXE, eng / VEXE)
     bindir = Path(nvcc).parent                            # the toolkit's own libraries (bin, bin/x64, lib64)
     dirs = [str(d) for d in (bindir, bindir / "x64", bindir.parent / "lib64") if d.is_dir()]
+    ident = git_identity()
     stamp.write_text(json.dumps({"source": "local", "version": source_version(), "archs": archs,
                                  "vision": vision, **({"toolkit": 12} if t12 else {}),
                                  "cuda_dirs": dirs, "src": src, "vision_src": vsrc if want_vision else None,
                                  **({"isa_floor": floor} if floor else {}),
-                                 **({"portable": True} if portable else {})}, indent=1))
+                                 **({"portable": True} if portable else {}),
+                                 **({"commit": ident["commit"], "dirty": ident["dirty"]} if ident else {})}, indent=1))
     ok(f"engine compiled: {eng / EXE}")
     return eng
 
@@ -12694,6 +12716,10 @@ def build_engine_poly(gpu, yes, llama, vision="none", toolkit=13, portable=False
                     "toolkit": toolkit, "src": src, "vision": was, "vision_src": meta.get("vision_src"),
                     **({"omni_src": meta["omni_src"]} if meta.get("omni_src") else {}),
                     **({"portable": True} if portable else {})}
+    ident = git_identity()
+    if ident:
+        out_meta["commit"] = ident["commit"]
+        out_meta["dirty"] = ident["dirty"]
     stamp.write_text(json.dumps(out_meta, indent=1))
     ok(f"strata-poly compiled: {eng / POLY_EXE}"
        + (f", image encoder: {eng / VEXE}" if vision != "none" else "")
@@ -12790,6 +12816,10 @@ def build_engine_poly_hip(gpu, llama, portable=False, force_build=False) -> Path
         out_meta["omni_src"] = osrc
     elif has_omni and meta.get("omni_src"):
         out_meta["omni_src"] = meta["omni_src"]
+    ident = git_identity()
+    if ident:
+        out_meta["commit"] = ident["commit"]
+        out_meta["dirty"] = ident["dirty"]
     stamp.write_text(json.dumps(out_meta, indent=1))
     ok(f"strata-poly compiled: {eng / POLY_EXE}" + (f", omni engine: {eng / OMNI_EXE}" if has_omni else ""))
     return eng
@@ -12869,6 +12899,10 @@ def build_engine_poly_hip_win(gpu, llama, portable=False, force_build=False) -> 
         out_meta["omni_src"] = osrc
     elif has_omni and meta.get("omni_src"):
         out_meta["omni_src"] = meta["omni_src"]
+    ident = git_identity()
+    if ident:
+        out_meta["commit"] = ident["commit"]
+        out_meta["dirty"] = ident["dirty"]
     stamp.write_text(json.dumps(out_meta, indent=1))
     if not engine_ok:
         hip_runtime_beside_exe(eng)                        # #468 #461: before System32's amdhip64_7.dll
