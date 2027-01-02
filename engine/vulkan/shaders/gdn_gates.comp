@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer BA { float ba[]; };
+layout(set = 0, binding = 1) buffer DT { float dt[]; };
+layout(set = 0, binding = 2) buffer A { float aa[]; };
+layout(set = 0, binding = 3) buffer AL { float alpha[]; };
+layout(set = 0, binding = 4) buffer BE { float beta[]; };
+layout(push_constant) uniform PC {
+    uint bba, bdt, ba, bal, bbe;
+    int v_heads, rows, packed;
+} pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    uint total = uint(pc.rows * pc.v_heads);
+    if (i >= total) return;
+    int t = int(i) / pc.v_heads;
+    int h = int(i) - t * pc.v_heads;
+    float a_in, b_in;
+    if (pc.packed != 0) {
+        a_in = ba[(pc.bba >> 2) + uint(t * 2 * pc.v_heads + pc.v_heads + h)];
+        b_in = ba[(pc.bba >> 2) + uint(t * 2 * pc.v_heads + h)];
+    } else {
+        a_in = alpha[(pc.bal >> 2) + i];
+        b_in = beta[(pc.bbe >> 2) + i];
+    }
+    float g = a_in + dt[(pc.bdt >> 2) + uint(h)];
+    float sp = g > 20.0 ? g : log(1.0 + exp(g));
+    alpha[(pc.bal >> 2) + i] = exp(sp * aa[(pc.ba >> 2) + uint(h)]);
+    beta[(pc.bbe >> 2) + i] = sigmoid(b_in);
+}

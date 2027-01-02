@@ -112,7 +112,7 @@ inline void cuda_batch_df2_wide_override(int slots) noexcept {
 /// Priority: unit-test override -> explicit STRATA_POLY_CUDA_BATCH_DF2_WIDE env (=0 disables) ->
 /// active CUDA hardware-capability tier default (0 on solo / partial-VRAM / unverified tiers).
 inline int cuda_batch_df2_wide_slots() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int ov = detail::cuda_batch_df2_wide_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov;

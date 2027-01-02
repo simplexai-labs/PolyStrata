@@ -1,0 +1,103 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer Q { float q[]; };
+layout(set = 0, binding = 1) buffer K { uint k[]; };
+layout(set = 0, binding = 2) buffer V { uint v[]; };
+layout(set = 0, binding = 3) buffer IDS { int sel_ids[]; };
+layout(set = 0, binding = 4) buffer CNT { int sel_count[]; };
+layout(set = 0, binding = 5) buffer PART { float part_out[]; };
+layout(set = 0, binding = 6) buffer KC { uint kc[]; };
+layout(set = 0, binding = 7) buffer KS { uint ks[]; };
+layout(set = 0, binding = 8) buffer VC { uint vc[]; };
+layout(set = 0, binding = 9) buffer VS { uint vs[]; };
+layout(push_constant) uniform PC {
+    uint bq, bk, bv, bi, bc, bp, bkc, bks, bvc, bvs;
+    int sel_cap, dim, n_head, n_kv, rows, ring, has_kq8, has_vq8;
+    float scale;
+    int k_rs, k_ss, v_rs, v_ss;
+    int span, n_runs;
+} pc;
+float load_k(int row, int kvh, int d) {
+    if (pc.has_kq8 != 0) {
+        int cs = pc.k_rs > 0 ? pc.k_rs : pc.n_kv * pc.dim;
+        int ss = pc.k_ss > 0 ? pc.k_ss : (cs >> 5);
+        return float(i8_at(kc, pc.bkc, uint(row * cs + kvh * pc.dim + d))) *
+               f16_at(ks, pc.bks, uint(row * ss + kvh * (pc.dim >> 5) + (d >> 5)));
+    }
+    return f16_at(k, pc.bk, uint(row * pc.n_kv * pc.dim + kvh * pc.dim + d));
+}
+float load_v(int row, int kvh, int d) {
+    if (pc.has_vq8 != 0) {
+        int cs = pc.v_rs > 0 ? pc.v_rs : pc.n_kv * pc.dim;
+        int ss = pc.v_ss > 0 ? pc.v_ss : (cs >> 5);
+        return float(i8_at(vc, pc.bvc, uint(row * cs + kvh * pc.dim + d))) *
+               f16_at(vs, pc.bvs, uint(row * ss + kvh * (pc.dim >> 5) + (d >> 5)));
+    }
+    return f16_at(v, pc.bv, uint(row * pc.n_kv * pc.dim + kvh * pc.dim + d));
+}
+void main() {
+    uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint total = uint(pc.rows * pc.n_head * pc.n_runs);
+    if (gid >= total) return;
+    uint lane = gl_LocalInvocationID.x;
+    int run = int(gid % uint(pc.n_runs));
+    int bh = int(gid / uint(pc.n_runs));
+    int t = bh / pc.n_head;
+    int h = bh - t * pc.n_head;
+    int G = pc.n_head / pc.n_kv;
+    int kvh = h / G;
+    int nk = sel_count[(pc.bc >> 2) + uint(t)];
+    int k0 = run * pc.span;
+    int k1 = min(nk, k0 + pc.span);
+    uint base = (pc.bp >> 2) + uint(((t * pc.n_head + h) * pc.n_runs + run) * (pc.dim + 2));
+    if (k1 <= k0) {
+        for (int i = 0; i < 8; ++i) {
+            int d = int(lane) + i * 32;
+            if (d < pc.dim) part_out[base + uint(d)] = 0.0;
+        }
+        if (lane == 0u) {
+            part_out[base + uint(pc.dim)] = -3.402823e38;
+            part_out[base + uint(pc.dim) + 1u] = 0.0;
+        }
+        return;
+    }
+    uint qh = (pc.bq >> 2) + uint((t * pc.n_head + h) * pc.dim);
+    float qv[8];
+    float acc[8];
+    for (int i = 0; i < 8; ++i) {
+        int d = int(lane) + i * 32;
+        qv[i] = d < pc.dim ? q[qh + uint(d)] : 0.0;
+        acc[i] = 0.0;
+    }
+    float mx = -3.402823e38;
+    float sum = 0.0;
+    for (int k = k0; k < k1; ++k) {
+        int cell = sel_ids[(pc.bi >> 2) + uint(t * pc.sel_cap + k)];
+        if (pc.ring > 0) cell = cell % pc.ring;
+        float ps = 0.0;
+        for (int i = 0; i < 8; ++i) {
+            int d = int(lane) + i * 32;
+            if (d < pc.dim) ps += qv[i] * load_k(cell, kvh, d);
+        }
+        float s = subgroup_sum(ps) * pc.scale;
+        float mx2 = max(mx, s);
+        float alpha = exp(mx - mx2);
+        float p = exp(s - mx2);
+        sum = sum * alpha + p;
+        for (int i = 0; i < 8; ++i) {
+            int d = int(lane) + i * 32;
+            if (d < pc.dim) acc[i] = acc[i] * alpha + p * load_v(cell, kvh, d);
+        }
+        mx = mx2;
+    }
+    for (int i = 0; i < 8; ++i) {
+        int d = int(lane) + i * 32;
+        if (d < pc.dim) part_out[base + uint(d)] = acc[i];
+    }
+    if (lane == 0u) {
+        part_out[base + uint(pc.dim)] = mx;
+        part_out[base + uint(pc.dim) + 1u] = sum;
+    }
+}

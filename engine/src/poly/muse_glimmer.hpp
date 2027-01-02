@@ -30,7 +30,7 @@
 #include <memory>
 #include <vector>
 
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if defined(STRATA_GPU_METAL) || ((!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__))
 #define STRATA_POLY_MUSE_BATCH_DF2_BACKEND 1
 #define STRATA_POLY_MUSE_CO_DF2 1
@@ -91,7 +91,7 @@ public:
     }
     bool has_df2_gpu_ring() const noexcept { return d_df2_ring_ != nullptr; }
     int df2_ring_cap() const noexcept { return df2_ring_cap_; }
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     bool can_burst_window() const override { return false; }
 #else
     bool can_burst_window() const override { return !df2_ && Engine::can_burst_window(); }

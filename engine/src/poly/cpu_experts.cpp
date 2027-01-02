@@ -380,7 +380,7 @@ bool cpu_nvfp4_avx512_enabled() noexcept {
         return parse_cpu_nvfp4_avx512_env(v) ? 1 : 0;
     }();
     if (env_v >= 0) return env_v != 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::active_cuda_tier_defaults().cpu_nvfp4_avx512;
 #else
@@ -427,7 +427,7 @@ bool cpu_iq3_fast_vbmi_enabled() noexcept {
         return parse_cpu_iq3_fast_vbmi_env(v) ? 1 : 0;
     }();
     if (env_v >= 0) return env_v != 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::active_cuda_tier_defaults().cpu_iq3_fast_vbmi;
 #else

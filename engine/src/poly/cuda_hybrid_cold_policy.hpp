@@ -207,7 +207,7 @@ inline void cuda_hybrid_cold_override(int mode) noexcept {
 /// Unconditionally false on Metal, SYCL, and HIP; on CUDA obeys test override, then
 /// STRATA_CUDA_AUTOTUNE (atomic rollback), then active_cuda_tier_defaults().cuda_hybrid_cold.
 inline bool cuda_hybrid_cold_enabled() noexcept {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     return false;
 #else

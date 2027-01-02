@@ -90,7 +90,7 @@ class ScopedPullRequestClassification(unittest.TestCase):
         self.assertEqual(res["py_tests"], "true")
         self.assertEqual(res["py_serve"], "true")
         self.assertEqual(res["py_tools"], "true")
-        for b in ("backend_cuda", "backend_hip", "backend_sycl", "backend_metal_strata", "backend_metal_poly"):
+        for b in ("backend_cuda", "backend_hip", "backend_sycl", "backend_vulkan", "backend_metal_strata", "backend_metal_poly"):
             self.assertEqual(res[b], "false", b)
 
     def test_pure_tui_pr_skips_cmake_cpu_and_backends(self):
@@ -125,6 +125,7 @@ class ScopedPullRequestClassification(unittest.TestCase):
         self.assertEqual(res["backend_cuda"], "true")
         self.assertEqual(res["backend_hip"], "true")
         self.assertEqual(res["backend_sycl"], "true")
+        self.assertEqual(res["backend_vulkan"], "true")
         self.assertEqual(res["backend_metal_poly"], "true")
         self.assertEqual(res["backend_metal_strata"], "false")
 
@@ -146,6 +147,7 @@ class ScopedPullRequestClassification(unittest.TestCase):
             self.assertEqual(res["backend_cuda"], "true", path)
             self.assertEqual(res["backend_hip"], "true", path)
             self.assertEqual(res["backend_sycl"], "true", path)
+            self.assertEqual(res["backend_vulkan"], "true", path)
             self.assertEqual(res["backend_metal_poly"], "true", path)
             self.assertEqual(res["backend_metal_strata"], "false", path)
 
@@ -159,6 +161,7 @@ class ScopedPullRequestClassification(unittest.TestCase):
             self.assertEqual(res["backend_cuda"], "true", path)
             self.assertEqual(res["backend_hip"], "true", path)
             self.assertEqual(res["backend_sycl"], "true", path)
+            self.assertEqual(res["backend_vulkan"], "true", path)
             self.assertEqual(res["backend_metal_poly"], "true", path)
             self.assertEqual(res["backend_metal_strata"], "false", path)
 
@@ -174,6 +177,7 @@ class ScopedPullRequestClassification(unittest.TestCase):
         self.assertEqual(res["backend_cuda"], "true")
         self.assertEqual(res["backend_hip"], "true")
         self.assertEqual(res["backend_sycl"], "false")
+        self.assertEqual(res["backend_vulkan"], "false")
         self.assertEqual(res["backend_metal_strata"], "false")
         self.assertEqual(res["backend_metal_poly"], "false")
 
@@ -195,6 +199,7 @@ class ScopedPullRequestClassification(unittest.TestCase):
         self.assertEqual(res["backend_cuda"], "false")
         self.assertEqual(res["backend_hip"], "false")
         self.assertEqual(res["backend_sycl"], "false")
+        self.assertEqual(res["backend_vulkan"], "false")
 
     def test_metal_poly_cpp_enables_cmake_cpu_and_metal_poly(self):
         res = MOD.classify_paths(
@@ -218,6 +223,19 @@ class ScopedPullRequestClassification(unittest.TestCase):
         self.assertEqual(res["backend_sycl"], "true")
         self.assertEqual(res["backend_cuda"], "false")
         self.assertEqual(res["backend_hip"], "false")
+        self.assertEqual(res["backend_metal_poly"], "false")
+        self.assertEqual(res["backend_vulkan"], "false")
+
+    def test_vulkan_poly_only_enables_vulkan_cmake_cpu_and_py_tools(self):
+        res = MOD.classify_paths("pull_request", ["engine/vulkan/src/poly/caps.cpp"])
+        self.assertEqual(res["cmake_cpu"], "true")
+        self.assertEqual(res["py_tools"], "true")
+        self.assertEqual(res["py_tests"], "false")
+        self.assertEqual(res["py_serve"], "false")
+        self.assertEqual(res["backend_vulkan"], "true")
+        self.assertEqual(res["backend_cuda"], "false")
+        self.assertEqual(res["backend_hip"], "false")
+        self.assertEqual(res["backend_sycl"], "false")
         self.assertEqual(res["backend_metal_poly"], "false")
 
     def test_mixed_engine_and_serve_pr_unions_all_affected_gates(self):

@@ -1,0 +1,81 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) buffer W { uint w[]; };
+layout(set = 0, binding = 1) buffer X { uint x[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
+layout(set = 0, binding = 3) buffer BND { int bounds[]; };
+layout(set = 0, binding = 4) buffer IDS { int ids[]; };
+layout(set = 0, binding = 5) buffer AT { uint atv[]; };
+layout(set = 0, binding = 6) buffer FR { int fromv[]; };
+#include "vk_weights.glsl"
+layout(push_constant) uniform PC {
+    uint bw, bx, by, bb, bi, ba, bf;
+    int type, w_rows, w_cols, n, total_rows, max_rows, ld_dst;
+    int has_bounds, has_ids, has_at, has_from;
+    int stride_lo, stride_hi;
+} pc;
+shared float tile_w[8][8];
+shared float tile_x[8][8];
+uint halves_at(int rows, int cols) {
+    uint c = uint((cols + 31) / 32 * 32);
+    uint q8 = uint(rows) * (c / 32u) * 36u;
+    return (q8 + 255u) / 256u * 256u;
+}
+float half_value(int row, int i) {
+    uint hat = halves_at(pc.total_rows, pc.w_cols);
+    return f16_at(x, pc.bx + hat, uint(row) * uint(pc.w_cols) + uint(i));
+}
+uint expert_base(int e) {
+    if (pc.has_at != 0) {
+        uint lo = atv[(pc.ba >> 2) + uint(e) * 2u];
+        return pc.bw + lo;
+    }
+    uint stride = uint(pc.stride_lo);
+    return pc.bw + uint(e) * stride;
+}
+void main() {
+    int e = int(gl_WorkGroupID.z);
+    if (e >= pc.n) return;
+    int r0 = pc.has_bounds != 0 ? bounds[(pc.bb >> 2) + uint(e)] : 0;
+    int r1 = pc.has_bounds != 0 ? bounds[(pc.bb >> 2) + uint(e) + 1u] : pc.total_rows;
+    int rows_e = max(r1 - r0, 0);
+    int o = int(gl_WorkGroupID.x) * 8 + int(gl_LocalInvocationID.x);
+    int lr = int(gl_WorkGroupID.y) * 8 + int(gl_LocalInvocationID.y);
+    int lx = int(gl_LocalInvocationID.x);
+    int ly = int(gl_LocalInvocationID.y);
+    uint rb = row_bytes(pc.type, pc.w_cols);
+    uint wbase = expert_base(e);
+    int src = r0 + lr;
+    float acc = 0.0;
+    for (int k0 = 0; k0 < pc.w_cols; k0 += 8) {
+        int ko = k0 + ly;
+        int oo = int(gl_WorkGroupID.x) * 8 + lx;
+        int xr = int(gl_WorkGroupID.y) * 8 + lx;
+        int xk = k0 + ly;
+        if (oo < pc.w_rows && ko < pc.w_cols)
+            tile_w[ly][lx] = f16_round(dequant_at(wbase + uint(oo) * rb, pc.type, pc.w_cols, ko));
+        else
+            tile_w[ly][lx] = 0.0;
+        if (xr < rows_e && xk < pc.w_cols) {
+            int row = r0 + xr;
+            int qrow = pc.has_from != 0 ? fromv[(pc.bf >> 2) + uint(row)] : row;
+            tile_x[ly][lx] = half_value(qrow, xk);
+        } else {
+            tile_x[ly][lx] = 0.0;
+        }
+        barrier();
+        if (o < pc.w_rows && lr < rows_e) {
+            for (int k = 0; k < 8; ++k) {
+                int kk = k0 + k;
+                if (kk < pc.w_cols) acc += tile_w[k][lx] * tile_x[k][ly];
+            }
+        }
+        barrier();
+    }
+    if (o < pc.w_rows && lr < rows_e) {
+        int dst = pc.has_ids != 0 ? ids[(pc.bi >> 2) + uint(src)] : src;
+        y[(pc.by >> 2) + uint(dst * pc.ld_dst + o)] = acc;
+    }
+}

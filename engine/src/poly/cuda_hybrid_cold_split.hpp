@@ -11,7 +11,7 @@ namespace strata::poly {
 
 struct ExpertBell;
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 
 /// Plan cold misses across GPU-PCIe (`d_tab`/`d_fetch`/`d_nfetch`) and CPU doorbell (`bell`),

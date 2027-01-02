@@ -10,7 +10,7 @@
 #include <cstddef>
 #include <cstring>
 
-#if !defined(STRATA_GPU_METAL) && defined(STRATA_GPU_SYCL) && defined(__has_include)
+#if !defined(STRATA_GPU_METAL) && (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) && defined(__has_include)
 #if __has_include(<cuda_runtime.h>)
 #include <cuda_runtime.h>
 #endif
@@ -197,7 +197,7 @@ inline double run_h2d_probe_with_ops(Ops&& ops, NowSecFn&& now_sec,
     return run_h2d_probe_policy(cfg, copy_timed_sec, wake_kick, elapsed_ms);
 }
 
-#if !defined(STRATA_GPU_METAL) && (defined(CUDART_VERSION) || defined(cudaStream_t) || defined(STRATA_GPU_SYCL))
+#if !defined(STRATA_GPU_METAL) && (defined(CUDART_VERSION) || defined(cudaStream_t) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)))
 
 /// CUDA/HIP/SYCL stream wrapper with RAII cleanup for pinned host and device scratch buffers.
 /// `now_sec()` must return monotonic time in seconds (supplied by caller to avoid `<chrono>` here).

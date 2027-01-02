@@ -1,0 +1,22 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256) in;
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer U4 { uvec4 v[]; };
+layout(set = 0, binding = 0) buffer FETCHBDA { uint64_t fetch_bda[]; };
+layout(set = 0, binding = 1) buffer CNT { int count[]; };
+layout(push_constant) uniform PC {
+    uint bfetch, bcount;
+    uint n16;
+} pc;
+void main() {
+    int nf = count[pc.bcount >> 2];
+    if (int(gl_WorkGroupID.y) >= nf) return;
+    uint64_t src = fetch_bda[(pc.bfetch >> 3) + uint(gl_WorkGroupID.y) * 2u];
+    uint64_t dst = fetch_bda[(pc.bfetch >> 3) + uint(gl_WorkGroupID.y) * 2u + 1u];
+    if (src == 0ul || dst == 0ul) return;
+    U4 s = U4(src);
+    U4 d = U4(dst);
+    for (uint k = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x; k < pc.n16; k += 16u * 256u)
+        d.v[k] = s.v[k];
+}

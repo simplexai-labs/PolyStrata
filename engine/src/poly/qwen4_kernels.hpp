@@ -14,7 +14,7 @@
 #endif
 
 #if !defined(STRATA_POLY_HAS_KV_COW)
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if defined(STRATA_GPU_METAL) || ((!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
                                   !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && \
                                   !defined(__HIPCC__) && !defined(STRATA_NO_GPU))
 #define STRATA_POLY_HAS_KV_COW 1
@@ -30,12 +30,12 @@ namespace strata::poly {
 /// When i8m_xq != nullptr (and xq == nullptr, n_embd == 2048), also writes i8m_quantize4-format activations into i8m_xq.
 void q4_gr_norm_quant(const float* r, const float* w_norm, float* xn, void* xq,
                       int n_embd, int hc, int rows, float eps, void* stream
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                       , void* i8m_xq = nullptr, void* xn_f16 = nullptr, int gr_xn_stride = 0
 #endif
 );
 
-#if defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_METAL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_GPU_METAL)
 /// The byte offset of the halves Mmq::quantize() writes in its buffer for rows x cols.
 size_t mmq_halves_at(int64_t rows, int64_t cols);
 /// q4_gr_norm_quant() without Q8_1, xn also written as Mmq::quantize(xn, ...) of rows x (hc * n_embd) writes it into mq
@@ -57,7 +57,7 @@ void q4_gr_gate_mean_r(const float* r, const float* inv, const float* w_norm, co
 void q4_gr_write(float* r, const float* block_out, const float* inject,
                  int n_embd, int hc, int rows, void* stream);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Doorbell immediate + deferred merge for Qwen4 Hyper-Connections: adds immediate misses into fo_ (same layer)
 /// and scatters deferred previous-layer misses directly into r_ using prev_inj (that layer's saved hc_ffn weights),
 /// bypassing current-layer shared gating (sg_) and current-layer gr_inj_ffn_.
@@ -71,7 +71,7 @@ void bell_add_q4_defer(const ExpertBell* bell, uint32_t* seq, const float* hy_im
 void q4_gr_write_norm_quant(float* r, const float* block_out, const float* prev_inject,
                             const float* w_norm, float* xn, void* xq,
                             int n_embd, int hc, int rows, float eps, void* stream
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                             , void* i8m_xq = nullptr, void* xn_f16 = nullptr, int gr_xn_stride = 0
 #endif
 );
@@ -145,7 +145,7 @@ void q4_gr_gate_mean_quant(const float* xn, const float* gate, float* mixed, voi
 /// for q4_gr_up_mean_tc; xn may be nullptr (not written).  xq optional; the same bits.
 void q4_gr_norm_rs_quant(float* r, const float* block_out, const float* prev_inject, const float* w_norm,
                          float* rs, float* xn, void* xq, int n_embd, int hc, int rows, float eps, void* stream);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 /// CUDA opt-in fused per-stream RMSNorm + direct prefill_q8 activation plane quantization
 /// (STRATA_POLY_GR_NORM_Q8_FUSED=1): 2-float4 register path (n_embd == 2048), writes rs[rows * hc],
 /// skips writing xn when xn == nullptr, and populates q8_act matching prefill_q8::quantize_f32 bit-for-bit.
@@ -206,7 +206,7 @@ bool q4_gr_up_mean_tc_q8p(const uint16_t* lo, const uint16_t* wup, const float* 
                           const float* w_norm, float* mixed, void* q8p_out,
                           int n, int n_embd, int hc, int k, void* stream);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 /// True when STRATA_POLY_CUDA_GR_PREFILL_OPT=1 is set (default OFF).
 /// Enables opt-in CUDA GR prefill fast paths: skipping unused Q8_1 quantization during batched prefill
 /// and using the 2-float4 register path for n_embd == 2048 in q4_gr_norm_kernel.
@@ -330,7 +330,7 @@ void q4_ple_conv_res_ro_seqs_tree(const float* conv_in, const float* gated, cons
                                   int channels, int conv_k, int dil, int total_rows, void* stream);
 #endif
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Per-layer KV pointers for single-launch tree KV compaction in keep().
 struct Q4KvCompactLayer {
     void* k_primary;  ///< keys (FP16) / k_codes (Q8_0/Q4_0) / k_nvfp4 (NVFP4)
@@ -528,7 +528,7 @@ void q4_qsa_score(const float* idx_q, const float* idx_pool, float* score, int s
 void q4_qsa_topk(const float* score, int score_stride, int32_t* sel_ids, int sel_cap, int32_t* sel_count,
                  int top_blocks, int idx_block, int64_t pos, int rows, void* stream,
                  const long long* at = nullptr
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                  , uint32_t* sel_mask = nullptr, int mask_words = 0
 #endif
 );
@@ -550,11 +550,11 @@ void q4_qsa_attend(const float* q, const uint16_t* keys, const uint16_t* vals, K
 #if defined(STRATA_GPU_METAL)
                    , const int32_t* merge_keys = nullptr
 #endif
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
                    , bool sel_sorted = true
 #endif
                    );
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Split-K sparse GQA decode attention with fused sigmoid output gate (`qg`) and Q8_1 quantization (`q8_out`).
 /// Supports FP16 or Q8_0 KV caches when `rows <= 16` and `part_buf` fits; returns false (nothing launched) otherwise.
 bool q4_qsa_attend_gated_try(const float* q, const uint16_t* keys, const uint16_t* vals, Kvq8 kq8, Kvq8 vq8,
@@ -623,7 +623,7 @@ void q4_qsa_gather_slots(const int32_t* sel_ids, int sel_cap, const int32_t* sel
 void q4_qsa_attend_g8(bool on);
 void q4_qsa_score_tiled(bool on);   // the tiled prompt kernel (default) or the warp-per-block one, for tests
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Native FP16 idx_pool variants (clamps pooled keys to [-65504, 65504] before FP16 store; halves
 /// idx_pool VRAM & scoring bandwidth on Metal and opt-in CUDA/HIP STRATA_POLY_IDX_POOL_FP16=1).
 /// With `pfx_blocks > 0`, `idx_pool_f16 == nullptr` is allowed strictly for pure-prefix CoW segments where no
@@ -696,7 +696,7 @@ void q4_gdn_decode_fused(const float* qkv_gate, const float* beta_alpha, const f
                          , bool state_bf16 = false
 #elif defined(STRATA_USE_HIP) || defined(__HIPCC__)
                          , unsigned* pair_cnt = nullptr
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                          , bool state_bf16 = false
 #endif
 );
@@ -708,7 +708,7 @@ void q4_gdn_decode_fused_ro(const float* qkv_gate, const float* beta_alpha, cons
                             const float* dt, const float* a, const float* state, const float* o_norm,
                             float* out, void* out_xq, int s_dim, int v_heads, int k_heads, int rows,
                             float eps, void* stream
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                             , bool state_bf16 = false
 #endif
 );
@@ -718,12 +718,12 @@ void q4_gdn_decode_fused_ro(const float* qkv_gate, const float* beta_alpha, cons
 void q4_gdn_commit_all_layers(const Q4GdnRoLayer* d_layers, int n_layers,
                               int s_dim, int v_heads, int k_heads, int n_keep,
                               const Q4CommitPath* path, void* stream
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                               , bool state_bf16 = false
 #endif
 );
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Tree-aware read-only fused GDN verify (B<=8 pre-order DFS tree in `d_tree`, 6 KiB static SMEM branch checkpoints).
 void q4_gdn_decode_fused_ro_tree(const float* qkv_gate, const float* beta_alpha, const float* conv_w,
                                  const float* past, float* ro_raw_qkv, float* ro_qkv, float* ro_alpha, float* ro_beta,
@@ -773,12 +773,12 @@ void q4_gdn_decode_fused_seqs(const float* qkv_gate, const float* beta_alpha, co
                               const float* dt, const float* a, const SeqStates& seqs_gdn, const float* o_norm,
                               float* out, void* out_xq, int s_dim, int v_heads, int k_heads, int rows,
                               float eps, void* stream
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                               , bool state_bf16 = false
 #endif
 );
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Vectorized BF16 <-> FP32 conversion for opt-in CUDA BF16 GDN recurrent state (S.s).
 void q4_bf16_to_f32(const void* src_bf16, float* dst_f32, size_t n, void* stream);
 void q4_f32_to_bf16(const float* src_f32, void* dst_bf16, size_t n, void* stream);
@@ -812,7 +812,7 @@ bool q4_gr_up_gate_mean_quant(const void* w_up, int w_type, const void* lo_q8, c
 /// Fused SwiGLU clamp + Q8_1 quantization directly into q8 (separate gate [rows, n] and up [rows, n]; n % 32 == 0).
 /// Bitwise identical to swiglu_clamp(gate, up, h, rows * n, limit) followed by native_quantize_q8_1(h, q8, rows * n, 1).
 void q4_swiglu_clamp_q8_1(const float* gate, const float* up, void* q8, int n, int rows, float limit, void* stream);
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 /// Fused SwiGLU clamp + prefill_q8 activation plane quantization (separate gate [rows, cols] and up [rows, cols];
 /// cols % 32 == 0). Bitwise identical to swiglu_clamp() followed by prefill_q8::quantize_f32(), including zeroed
 /// padded tail scale rows [rows, act_scale_ld(rows)).
@@ -1280,7 +1280,7 @@ void q4_moe_combine_gr_write(float* r, const float* fo, const float* sg, const f
                              const float* inject, float* tap_out, int64_t tap_stride,
                              int n_embd, int n_used, int hc, int rows, void* stream);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Fused MoE combine + GR tail write + next-layer per-stream RMSNorm + optional Q8_1 quantization:
 /// eliminates the separate q4_moe_combine_gr_write launch and full r_ DRAM round-trip at every inter-layer boundary
 /// during decode (rows <= 16), keeping 0-ULP parity with q4_moe_combine_gr_write + q4_gr_norm_quant.
@@ -1347,7 +1347,7 @@ void q4_qsa_attend_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* 
 #if defined(STRATA_GPU_METAL)
                          , const int32_t* merge_keys = nullptr
 #endif
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
                          , bool sel_sorted = true
 #endif
                          );
@@ -1472,7 +1472,7 @@ void q4_mega_accept_df2(const Likeliest* w_pick, Q4MegaTokens cand, int t, int64
                         int32_t* df2_d_meta, void* stream);
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 // ---- 9. Opt-in CUDA SM80+ QSA v3 Warp-Specialized TC Attention & TC verify_attn (STRATA_QSA_V3=1; qwen4_qsa_tc.cu) ----
 
 /// Returns true when STRATA_QSA_V3 is enabled (default OFF).
@@ -1689,7 +1689,7 @@ bool q4_gdn_prompt_fused_f16(const float* qkv_in, int qkv_stride, const float* z
                              bool sigmoid_gate, void* stream, const uint16_t* z_npu_tiled = nullptr,
                              int z_npu_row_off = 0);
 #endif
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
 inline bool q4_qsa_pair_q8_f16pv_enabled() noexcept { return false; }
 inline void q4_qsa_pair_q8_f16pv_override(int) noexcept {}
 #endif
@@ -1832,7 +1832,7 @@ void q4_qsa_score_seg(const float* idx_q, const QsaSegSlot* d_slots, QsaSegRowMa
                       int top_blocks, int idx_heads, int idx_dim, int idx_block, int rows, void* stream,
                       const QsaSegRowMap* d_row_map = nullptr, int row_off = 0, bool pool_f16 = false);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Opt-in single-launch grouped shared-prefix QSA indexer scoring over `QsaSegSlot` (`rows` in [2, kQsaSegMaxRows]).
 /// Groups rows sharing `(pfx_idx_pool, pfx_blocks)` (prefix blocks) or `idx_pool` (suffix/non-CoW blocks) on-device
 /// in shared memory so each unique pooled key block is read ONCE per warp and reused across all rows in the group
@@ -1850,7 +1850,7 @@ bool q4_qsa_score_seg_shared_pfx(const float* idx_q, const QsaSegSlot* d_slots, 
 void q4_qsa_topk_seg(const float* score, int score_stride, int32_t* sel_ids, int sel_cap, int32_t* sel_count,
                      int top_blocks, int idx_block, const long long* at, int rows, void* stream);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 /// Strict ASCII case-insensitive boolean env parser for STRATA_POLY_QSA_TOPK_V2 ("1", "true", "on", "yes").
 bool parse_qsa_topk_v2_env(const char* raw) noexcept;
 
@@ -1883,7 +1883,7 @@ bool q4_seg_attend(const float* q, const QsaSegSlot* d_slots, QsaSegRowMap row_m
                    const QsaSegRowMap* d_row_map = nullptr, bool any_cow = false,
                    bool sel_sorted = true);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 /// CUDA SM80+ Tensor Core / split-K fast path for multi-segment attention (`qwen4_qsa_tc.cu`).
 /// Returns true if launched, false to fall back to `q4_seg_attend_generic`.
 bool q4_seg_attend_tc(const float* q, const QsaSegSlot* d_slots, QsaSegRowMap row_map,
@@ -1962,7 +1962,7 @@ void q4_ple_hist_commit_segs(const float* ro_in, size_t ple_hist_off, const Q4Ba
 void q4_gather_batch_df2_taps(const float* step_taps, float* dst_taps, const Q4TapGatherMap& map,
                               int tap_floats, void* stream);
 
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 /// Device-indirect fused multi-sequence GDN decode (reads segment layout, state bases, and snap bases from `d_meta`).
 /// Launches with static `grid.y = total_rows` (CUDA Graph capturable for up to Q4StepIndirectMeta::kMaxSegs segments).
 void q4_gdn_decode_fused_seqs_indirect(const float* qkv_gate, const float* beta_alpha, const float* conv_w,
@@ -2024,7 +2024,7 @@ void q4_shift_hn_ptrs(Q4ShiftHnTable tbl, size_t dh, int n_seqs, void* stream);
 /// Tiny 1-CTA device-to-device extract of `in[i].token -> out_tok[i]` (i = 0..n-1) for 1-graph chained draft hops.
 void q4_extract_likeliest_tokens(const Likeliest* in, int32_t* out_tok, int n, void* stream);
 #endif
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// True when `tok_type` and `n_embd` are supported by CUDA/HIP `q4_embed_gather`.
 bool q4_embed_gather_supported(uint32_t tok_type, int n_embd) noexcept;
 
@@ -2271,7 +2271,7 @@ void q4_store_q4_to_q8(const float* x, int8_t* codes, uint16_t* scales, int n, i
 void q4_store_q4_to_q8_at(const float* x, int8_t* codes, uint16_t* scales, int n, const long long* at, int rows,
                           int ring, void* stream);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Losslessly repacks flat Q8_0 layout (`codes` in [-8..7], `scales` fp16 bits) produced by `q4_store_q4_to_q8*`
 /// back into packed 18-byte `block_q4_0` rows [rows, n/32] (bit-exact inverse of `dequant_q4_to_q8`).
 void q4_repack_q8_to_q4(const int8_t* codes, const uint16_t* scales, block_q4_0* out, int n, int rows, void* stream);
@@ -2368,7 +2368,7 @@ void q4_hk_k8v4_store_chunked(const float* k, const float* v, const long long* a
 /// Updates one sequence's device-side epoch word in stream order (zero host lifetime hazard, graph-safe).
 void q4_hk_set_epoch(uint32_t* d_epoch, uint32_t val, void* stream);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// One plane of a batched multi-sequence shared host-KV layer (`STRATA_POLY_BATCH_HK_SEG=1`, CUDA/HIP).
 /// `dev` holds `[seq0_ring | ... | seqK_ring | shared_cache | bypass]` contiguously in VRAM, while
 /// `seq_host_chunks` is a fixed-address device array `[n_seq]` of per-sequence chunk tables `[max_chunks]`.

@@ -31,6 +31,7 @@ ALL_FLAGS: Tuple[str, ...] = (
     "backend_cuda",
     "backend_hip",
     "backend_sycl",
+    "backend_vulkan",
     "backend_metal_strata",
     "backend_metal_poly",
 )
@@ -139,6 +140,7 @@ def _classify_single_file(p: str) -> Optional[set]:
                 "backend_cuda",
                 "backend_hip",
                 "backend_sycl",
+                "backend_vulkan",
                 "backend_metal_poly",
             }
         if p.endswith((".cu", ".cuh")):
@@ -154,6 +156,7 @@ def _classify_single_file(p: str) -> Optional[set]:
             "backend_cuda",
             "backend_hip",
             "backend_sycl",
+            "backend_vulkan",
             "backend_metal_poly",
         }
 
@@ -179,6 +182,12 @@ def _classify_single_file(p: str) -> Optional[set]:
             return {"cmake_cpu", "py_tools", "backend_sycl"}
         return {"cmake_cpu", "py_tests", "py_tools", "backend_sycl"}
 
+    # --- Engine: Vulkan ---
+    if p.startswith("engine/vulkan/"):
+        if p.startswith("engine/vulkan/src/poly/") or p.startswith("engine/vulkan/poly_tests/"):
+            return {"cmake_cpu", "py_tools", "backend_vulkan"}
+        return {"cmake_cpu", "py_tests", "py_tools", "backend_vulkan"}
+
     # --- Engine: micro-benchmarks / Spark build script ---
     if p.startswith("engine/bench/"):
         return {"cmake_cpu", "py_tools"}
@@ -199,6 +208,7 @@ def _classify_single_file(p: str) -> Optional[set]:
             "backend_cuda",
             "backend_hip",
             "backend_sycl",
+            "backend_vulkan",
         }
 
     if p.startswith("terminal/tools/vision/"):
@@ -226,6 +236,7 @@ def _classify_single_file(p: str) -> Optional[set]:
             "backend_cuda",
             "backend_hip",
             "backend_sycl",
+            "backend_vulkan",
             "backend_metal_strata",
             "backend_metal_poly",
         }

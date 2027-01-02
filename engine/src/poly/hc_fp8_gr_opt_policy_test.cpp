@@ -27,7 +27,7 @@ void set_env_var(const char* name, const char* val) {
 }
 
 constexpr bool kPlatformAllowsEnv =
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIP_PLATFORM_AMD__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIP_PLATFORM_AMD__)
     true;
 #else
     false;

@@ -71,7 +71,7 @@ inline void leviathan_dcut_reset_env_cache_for_test() noexcept {
     detail::leviathan_dcut_env_cache().store(-2, std::memory_order_relaxed);
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
 namespace detail {
 
@@ -92,7 +92,7 @@ inline int cached_leviathan_dcut_env_tri() noexcept {
 ///   explicit 0/1 env overrides; forced OFF atomically when STRATA_CUDA_AUTOTUNE=0.
 /// - On non-CUDA backends: opt-in (default OFF).
 inline bool leviathan_dcut_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     if (!cuda_detail::cuda_autotune_enabled()) return false;
     const int cached = detail::cached_leviathan_dcut_env_tri();
@@ -108,7 +108,7 @@ inline bool leviathan_dcut_enabled() noexcept {
 /// (e.g. `Engine::default_solo_leviathan_dcut()`), while still honoring explicit `STRATA_POLY_LEVIATHAN_DCUT=0/1`
 /// and `STRATA_CUDA_AUTOTUNE=0` atomic rollback.
 inline bool leviathan_dcut_enabled(bool model_default) noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     if (!cuda_detail::cuda_autotune_enabled()) return false;
     const int cached = detail::cached_leviathan_dcut_env_tri();
@@ -125,7 +125,7 @@ inline bool leviathan_dcut_enabled(bool model_default) noexcept {
 /// STRATA_CUDA_AUTOTUNE is not disabled). Keeps C >= 2 batch Leviathan causal-budgeting isolated from the
 /// C=1 solo `solo_leviathan_dcut` hardware-tier default.
 inline bool leviathan_dcut_explicit_env_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     if (!cuda_detail::cuda_autotune_enabled()) return false;
     return detail::cached_leviathan_dcut_env_tri() == 1;

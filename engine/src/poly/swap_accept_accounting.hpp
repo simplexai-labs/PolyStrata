@@ -200,7 +200,7 @@ inline int compute_draft_pred_written(int draft_step_i, int opt_window, int last
     return guess < 1 ? 1 : (guess < cap ? guess : cap);
 }
 
-/// GPU window-pick deferral kernels (defined in kernels.cu; SYCL stubs in sycl/src/poly/unported.cpp).
+/// GPU window-pick deferral kernels (defined in kernels.cu; SYCL/Vulkan stubs in unported.cpp).
 void record_window_picks(const int32_t* ids, int rr, int32_t* win_layer_ids, void* stream);
 void count_window_picks_accepted(int32_t* d_win_ids, int n_layers, int max_rows, int n_used, int n_expert,
                                  WinKeepRows keep, int32_t* d_use, void* stream);

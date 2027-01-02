@@ -57,7 +57,7 @@ inline size_t required_scratch_bytes(int n_cached, int rc) noexcept {
     return (static_cast<size_t>(n_cached) + static_cast<size_t>(rc / 64)) * sizeof(GroupDesc);
 }
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(GGML_USE_HIP) || defined(__HIPCC__) || defined(__HIP_PLATFORM_AMD__)
 inline bool enabled() noexcept { return false; }
 inline bool ext_enabled() noexcept { return false; }

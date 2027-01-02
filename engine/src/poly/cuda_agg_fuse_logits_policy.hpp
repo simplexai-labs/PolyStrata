@@ -11,7 +11,7 @@ namespace strata::poly {
 
 /// Compile-time backend gate: strictly CUDA only. Metal, HIP, and SYCL stay 100% byte-identical.
 inline constexpr bool kCudaAggFuseLastLogitsBackend =
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     true;
 #else

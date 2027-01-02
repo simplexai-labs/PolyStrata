@@ -113,7 +113,7 @@ inline void q4_cuda_qsa_decoupled_override(int mode) noexcept {
 /// True when decoupled L2-resident QSA prefill is active (verified tier default or test override;
 /// STRATA_CUDA_AUTOTUNE=0 rolls back atomically; always false on Metal/SYCL/HIP).
 inline bool q4_cuda_qsa_decoupled_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int ov = qsa_prefill_detail::cuda_qsa_decoupled_ov().load(std::memory_order_acquire);
     if (ov >= 0) return ov != 0;
@@ -129,7 +129,7 @@ inline bool q4_cuda_qsa_decoupled_enabled() noexcept {
 /// otherwise falls back to dynamic 50% device L2 via `cuda_qsa_l2_cap_floats(device_l2_bytes)`
 /// (or `kCudaQsaScoreL2CapFloats` when `device_l2_bytes == 0` or on non-CUDA builds).
 inline size_t q4_cuda_qsa_score_l2_cap_floats(size_t device_l2_bytes = 0) noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int cap_mib = cuda_detail::active_cuda_tier_defaults().cuda_qsa_score_l2_cap_mib;
     if (cap_mib > 0) return cuda_qsa_score_l2_cap_floats(cap_mib);

@@ -239,7 +239,7 @@ void Inkling2::load_geometry() {
 #if defined(STRATA_GPU_METAL)
     inkling_bell_multi_ = env::env_flag_default("STRATA_POLY_INKLING_BELL_MULTI", false, env::BoolParse::ExactOne);
     if (!env::env_flag_default("STRATA_POLY_BELL_MULTI", true)) inkling_bell_multi_ = false;
-#elif !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#elif !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     inkling_bell_multi_ = env::env_flag_default("STRATA_POLY_INKLING_BELL_MULTI", false, env::BoolParse::ExactOne);
 #endif
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
@@ -766,11 +766,15 @@ void Inkling2::ds_open() {
     ds_new_dspark_ = !ds2_ && ds_file_->find("markov_w2.weight") != nullptr;
     need(arch && arch->s == "dflash" && (ds2_ || ds_file_->find("markov_w1.weight")),
          "general.architecture dflash, markov_w1 or selector_hidden");
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     // DSpark's kernels (ds_markov_*, ds_pick, ds_head_pick, ds_mix, ds_block_in) are not on SYCL yet: say so here,
     // not with the first block's guess, where unported.cpp would end a running server
     if (!ds2_)
+#if defined(STRATA_GPU_VULKAN)
+        throw std::runtime_error(opt_.draft_model + ": a DSpark drafter; on Vulkan only the DFlash2 drafter runs yet");
+#else
         throw std::runtime_error(opt_.draft_model + ": a DSpark drafter; on SYCL only the DFlash2 drafter runs yet");
+#endif
 #endif
     const auto key = [&](const char* k) {
         const MetaValue* v = ds_file_->get(std::string("dflash.") + k);
@@ -2705,7 +2709,7 @@ bool Inkling2::project(const Block& B, const float* const* x, int n, bool quanti
         return true;
     }
 #endif
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     // On SYCL a token's go the window's way where no one launch takes them: lin() alone quantizes its own input
     // (mmvq.cpp, at icpx's default floating-point model), and a window's rows take what the norms' launch quantized
     // (inkling.cpp, at -fp-model=precise), whose xi / d rounded a value at a half the other way now and then.  A token
@@ -3842,7 +3846,7 @@ void Inkling2::apply_deferred(int prev_il, int prev_pass, int cur_il, const floa
 void Inkling2::bell_apply_deferred(int prev_il, int prev_pass, int cur_il, int n) {
     float* const dst = prev_il >= 0 ? defer_target(cur_il, pass_of(cur_il)) : nullptr;
     const float* const prev_w = (prev_il >= 0 && !defer_inject_fo_) ? fp(blocks_[(size_t) prev_il].f_conv) : nullptr;
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (rows_of_) {
         InkStateRows st{};
         if (prev_il >= 0 && !defer_inject_fo_) {
@@ -3989,7 +3993,7 @@ void Inkling2::slots_moved() {
 void Inkling2::route_by(const float* logits, const float* bias, int* ids, float* w, float* probs) const {
     float* pick = probs + n_expert_;
     for (int e = 0; e < n_expert_; ++e) {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         const float ex = std::exp(-logits[e]);
 #else
         // Host and device expf can each differ by an ulp. Round the double
@@ -4048,7 +4052,7 @@ bool Inkling2::route_card(int il, int n, int32_t* ids, float* w) {
     // Use the same sigmoid for opt-in solo and step(), including card picks
     // handed to the host. Metal's gate 5 follows route_by's normalization.
     if (inkling_bell_multi_ && !all_cached() && (n == 1 || in_step_)) gate = 5;
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     // Solo decode and picks_like_alone() must agree even without the multi-row opt-in.
     if (!all_cached() && (n == 1 || in_step_ || windowed_)) gate = 5;
 #endif

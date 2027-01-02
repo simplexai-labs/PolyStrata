@@ -10,7 +10,7 @@
 #include <cstdlib>
 #if defined(STRATA_GPU_METAL)
 #include "../../metal/src/poly/hw_topo.hpp"
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && \
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
 #include "cuda_hw_topo.hpp"
 #endif
@@ -75,7 +75,7 @@ inline void set_qsa_shared_pfx_for_test(int v) noexcept {
 inline bool qsa_shared_pfx_enabled() noexcept {
     const int ov = detail::qsa_shared_pfx_override().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const char* raw = strata::poly::env::env_nonempty_str("STRATA_POLY_QSA_SHARED_PFX");
 #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     return cuda_detail::resolve_cuda_qsa_shared_pfx_enabled(

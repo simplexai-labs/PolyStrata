@@ -76,7 +76,7 @@ void Qwen4::init_state_layout() {
         std::fprintf(stderr,
                      "strata-poly: qwen4: STRATA_METAL_GDN_STATE_BF16=1 skipped (ineligible layout/mode); using FP32 S.s\n");
     }
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
     if (!cuda_gdn_state_bf16_enabled()) return;
     int dev = device_;
     if (dev < 0 && cudaGetDevice(&dev) != cudaSuccess) {
@@ -1110,7 +1110,7 @@ void Qwen4::bco_pack_gdn_call(const Block& B, CacheSlot& S, const Call& call, si
         float* gated_dst = gated_ + off * (size_t) d_inner_;
 
         bool call_done = false;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
         if (seg_m >= 16 && B.beta_alpha.p && q4_gdn_prompt_enabled()) {
             const size_t work_bytes = qkv_work_bytes_ > 0 ? qkv_work_bytes_
                                                           : (size_t) buf_rows_ * (size_t) conv_dim_ * sizeof(float);
@@ -1172,7 +1172,7 @@ void Qwen4::bco_pack_gdn_call(const Block& B, CacheSlot& S, const Call& call, si
                                 , gdn_state_bf16_
 #elif defined(STRATA_USE_HIP)
                                 , nullptr
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                                 , gdn_state_bf16_
 #endif
                                 );
@@ -1208,7 +1208,7 @@ void Qwen4::bco_pack_gdn_call(const Block& B, CacheSlot& S, const Call& call, si
 #ifdef STRATA_POLY_GDN_MMA
             bool mma_done = false;
             if (gdn_mma_.enabled()) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
                 if (gdn_state_bf16_) {
                     if (strata::kernels::gdn_mma_shape(s_dim_, v_heads_, k_heads_, seg_m, false)) {
                         if (float* f32_s = ensure_gdn_mma_f32_s()) {
@@ -1236,7 +1236,7 @@ void Qwen4::bco_pack_gdn_call(const Block& B, CacheSlot& S, const Call& call, si
                                             gated_dst, s_dim_, v_heads_, k_heads_, seg_m, rms_eps_, st_, nullptr, 0, 0,
                                             (int) snap_dtype_, d_snap_ovf_);
             } else
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
             if (gdn_state_bf16_) {
                 cuda_gdn_step_sigmoid_bf16(c_qkv, c_alpha, c_beta, fp(B.dt), fp(B.a), S.s, c_z, fp(B.o_norm),
                                            gated_dst, s_dim_, v_heads_, k_heads_, seg_m, rms_eps_, st_, nullptr, 0, 0,
@@ -1661,7 +1661,7 @@ void Qwen4::load_extra(const uint8_t* src, int64_t pos) {
     }
 }
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 namespace {
 uint64_t df2_state_fingerprint(const uint8_t* state, size_t bytes, int64_t pos) {
     uint64_t h = 14695981039346656037ULL;
@@ -1699,7 +1699,7 @@ void Qwen4::on_state_saved(const uint8_t* state, size_t bytes, int64_t pos) {
 #if defined(STRATA_GPU_METAL)
     if (!metal_detail::metal_df2_ring_cache_enabled()) return;
 #endif
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!df2_ || !state || bytes == 0 || pos < 32) return;
 #if defined(STRATA_GPU_METAL)
     const size_t rbytes = df2_->slot_ring_bytes();
@@ -1883,7 +1883,7 @@ void Qwen4::on_state_loaded(const uint8_t* state, size_t bytes, int64_t pos) {
 #if defined(STRATA_GPU_METAL)
     if (!metal_detail::metal_df2_ring_cache_enabled()) return;
 #endif
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!df2_ || !state || bytes == 0 || pos < 32 || df2_ring_cache_.empty()) return;
     const size_t rbytes = df2_->slot_ring_bytes();
     if (rbytes == 0) return;
@@ -1987,7 +1987,7 @@ void Qwen4::sync_hot_ring(int64_t pos) {
         std::atomic_thread_fence(std::memory_order_release);
         return;
     }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (batch_hostkv_on()) {
         for (const CacheSlot& B : slots_) {
             if (B.hk_mirror_slot < 0) continue;
@@ -2150,7 +2150,7 @@ uint16_t f32_to_idx_f16(float x) noexcept {
 
 bool Qwen4::compact_idx_save_enabled() noexcept {
     const char* v = strata::poly::env::env_str("STRATA_POLY_COMPACT_IDX_SAVE");
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::resolve_cuda_compact_idx_save_enabled(
         v, cuda_detail::active_cuda_tier_defaults().cuda_compact_idx_save);
@@ -2230,7 +2230,7 @@ size_t Qwen4::card_row_bytes() const {
 }
 
 bool Qwen4::cuda_cow_pinned_ring_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::resolve_cuda_cow_pinned_ring_enabled(
         strata::poly::env::env_str("STRATA_POLY_CUDA_COW_PINNED_RING"),
@@ -2252,7 +2252,7 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
 
     const int ring = kv_ring();
     bool kv_done = false;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const bool cow_active =
 #if defined(STRATA_POLY_HAS_KV_COW)
@@ -2702,7 +2702,7 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                     }
                     continue;
                 }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 if (batch_hostkv_on()) {
                     if (B.hk_mirror_slot < 0) continue;
                     ensure_hk_host_mirror(bound_, first + n);
@@ -2722,7 +2722,7 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
         const size_t q4_row = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(block_q4_0);
         const size_t at = (size_t) first * q4_row, bytes = (size_t) n * q4_row;
         for (const CacheSlot& B : slots_) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (batch_hostkv_on()) {
                 if (B.hk_mirror_slot < 0) continue;
                 ensure_hk_host_mirror(bound_, first + n);
@@ -2750,7 +2750,7 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
         std::vector<int8_t> vc_buf;
         std::vector<uint16_t> vs_buf;
         for (const CacheSlot& B : slots_) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (batch_hostkv_on()) {
                 if (B.hk_mirror_slot < 0) continue;
                 ensure_hk_host_mirror(bound_, first + n);
@@ -2887,7 +2887,7 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                 }
                 continue;
             }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (batch_hostkv_on()) {
                 if (B.hk_mirror_slot < 0) continue;
                 ensure_hk_host_mirror(bound_, first + n);
@@ -2922,7 +2922,7 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
                     }
                     continue;
                 }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 if (batch_hostkv_on()) {
                     if (B.hk_mirror_slot < 0) continue;
                     ensure_hk_host_mirror(bound_, first + n);
@@ -3693,7 +3693,7 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
 
     const int ring = kv_ring();
     bool kv_done = false;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const bool cow_active =
 #if defined(STRATA_POLY_HAS_KV_COW)
@@ -4075,7 +4075,7 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                     B.kv_cold_written_hi = std::max(B.kv_cold_written_hi, first + n);
                     continue;
                 }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 if (batch_hostkv_on()) {
                     if (B.hk_mirror_slot < 0) continue;
                     hk_mirror_.copy_to_host_chunks(bound_, B.hk_mirror_slot, 0, first, n, src + sk); src += all;
@@ -4097,7 +4097,7 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
         const size_t at = (size_t) first * q4_row, bytes = (size_t) n * q4_row;
         const size_t sk = (size_t) (first - from) * q4_row, all = (size_t) count * q4_row;
         for (const CacheSlot& B : slots_) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (batch_hostkv_on()) {
                 if (B.hk_mirror_slot < 0) continue;
                 hk_mirror_.copy_to_host_chunks(bound_, B.hk_mirror_slot, 0, first, n, src + sk); src += all;
@@ -4136,7 +4136,7 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
         std::vector<int8_t> vc_buf;
         std::vector<uint16_t> vs_buf;
         for (const CacheSlot& B : slots_) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (batch_hostkv_on()) {
                 if (B.hk_mirror_slot < 0) continue;
                 hk_mirror_.copy_to_host_chunks(bound_, B.hk_mirror_slot, 0, first, n, src + sk_c); src += all_c;
@@ -4224,7 +4224,7 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                 B.kv_cold_written_hi = std::max(B.kv_cold_written_hi, first + n);
                 continue;
             }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (batch_hostkv_on()) {
                 if (B.hk_mirror_slot < 0) continue;
                 hk_mirror_.copy_to_host_chunks(bound_, B.hk_mirror_slot, 0, first, n, src + (size_t) (first - from) * crow);
@@ -4264,7 +4264,7 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
                     B.kv_cold_written_hi = std::max(B.kv_cold_written_hi, first + n);
                     continue;
                 }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 if (batch_hostkv_on()) {
                     if (B.hk_mirror_slot < 0) continue;
                     hk_mirror_.copy_to_host_chunks(bound_, B.hk_mirror_slot, 0, first, n, src + sk); src += all;
@@ -4370,7 +4370,7 @@ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int6
     }
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 namespace {
 
@@ -4417,7 +4417,7 @@ bool flat_idx_slot_bytes(bool compact, int64_t from, int64_t count,
 #endif
 
 bool Qwen4::supports_pinned_park() const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return !next_ && !kv_staged_ && !kv_demoted_ && kv_ring() == 0 && !basinkv_on() &&
            opt_.kv_format == KvFmt::kQ8_0 && kv_rs_ != 0 &&
@@ -4428,7 +4428,7 @@ bool Qwen4::supports_pinned_park() const noexcept {
 }
 
 size_t Qwen4::pinned_park_flat_bytes(int64_t first, int64_t n) const {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (!supports_pinned_park() || !cuda_pinned_park_enabled()) return 0;
     if (n <= 0 || first < 0 || first > opt_.max_context || n > opt_.max_context - first) return 0;
@@ -4551,7 +4551,7 @@ Engine::PinnedParkAlloc Qwen4::alloc_pinned_park_buffer(size_t bytes) {
 }
 
 bool Qwen4::save_rows_flat_pinned(int64_t first, int64_t n, uint8_t* dst) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (next_ || !dst || !st_ || kv_staged_ || kv_demoted_ || kv_ring() != 0 || basinkv_on() ||
         opt_.kv_format != KvFmt::kQ8_0 || kv_rs_ == 0 || (kv_rs_ % 32u) != 0 ||
@@ -4806,7 +4806,7 @@ bool Qwen4::save_rows_flat_pinned(int64_t first, int64_t n, uint8_t* dst) {
 
 bool Qwen4::load_rows_flat_pinned(const uint8_t* src, int64_t from, int64_t count,
                                   int64_t first, int64_t n) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int64_t pre_pfx_len =
 #if defined(STRATA_POLY_HAS_KV_COW)
@@ -5429,7 +5429,7 @@ uint64_t Qwen4::estimate_solo_kv_vram_bytes(int max_ctx) const {
 }
 
 Qwen4CudaScratchTrimDecision Qwen4::cuda_scratch_trim_decision(bool fattn_ok) const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     bool any_gdn = false;
     bool all_fused = true;
@@ -5475,7 +5475,7 @@ Qwen4CudaScratchTrimDecision Qwen4::cuda_scratch_trim_decision(bool fattn_ok) co
 
 CudaPromptScratchTrimPlan Qwen4::cuda_prompt_scratch_trim_plan() const {
     CudaPromptScratchTrimInputs in{};
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     in.is_cuda_native = true;
     in.autotune_on = cuda_detail::cuda_autotune_enabled() && !scratch_reserve_untrimmed_;
@@ -5528,7 +5528,7 @@ void Qwen4::gr_up_gate_mean_fallback(const GrWeights& w, void* lo_xq_buf, float*
     }
     if (chunk_max >= n) {
         lin(w.up, gr_lo_, gr_gate_, n, lo_xq_buf);
-#if defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_METAL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_GPU_METAL)
         if (r_xn) {
             q4_gr_gate_mean_r(r_xn, gr_inv_, fp(w.norm), gr_gate_, out_mixed, out_xq, n_embd_, hc_, n, st_);
             return;

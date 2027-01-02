@@ -1,0 +1,38 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer AO { float acc_out[]; };
+layout(set = 0, binding = 1) buffer AM { float acc_ml[]; };
+layout(set = 0, binding = 2) buffer PO { float piece_out[]; };
+layout(set = 0, binding = 3) buffer PM { float piece_ml[]; };
+layout(push_constant) uniform PC {
+    uint bao, bam, bpo, bpm;
+    int dim;
+} pc;
+void main() {
+    uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint tid = gl_LocalInvocationID.x;
+    uint amo = pc.bam >> 2, pmo = pc.bpm >> 2;
+    float m0 = acc_ml[amo + 2u * row], s0 = acc_ml[amo + 2u * row + 1u];
+    float m1 = piece_ml[pmo + 2u * row], s1 = piece_ml[pmo + 2u * row + 1u];
+    if (s1 <= 0.0 || m1 == -3.402823e38) return;
+    uint ao = (pc.bao >> 2) + row * uint(pc.dim);
+    uint po = (pc.bpo >> 2) + row * uint(pc.dim);
+    if (s0 <= 0.0 || m0 == -3.402823e38) {
+        for (int i = int(tid); i < pc.dim; i += 256) acc_out[ao + uint(i)] = piece_out[po + uint(i)];
+        if (tid == 0u) {
+            acc_ml[amo + 2u * row] = m1;
+            acc_ml[amo + 2u * row + 1u] = s1;
+        }
+        return;
+    }
+    float mx = max(m0, m1);
+    float w0 = s0 * exp(m0 - mx);
+    float w1 = s1 * exp(m1 - mx);
+    float s = w0 + w1;
+    for (int i = int(tid); i < pc.dim; i += 256)
+        acc_out[ao + uint(i)] = s > 0.0 ? (w0 * acc_out[ao + uint(i)] + w1 * piece_out[po + uint(i)]) / s : 0.0;
+    if (tid == 0u) {
+        acc_ml[amo + 2u * row] = mx;
+        acc_ml[amo + 2u * row + 1u] = s;
+    }
+}

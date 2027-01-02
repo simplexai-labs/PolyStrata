@@ -48,7 +48,7 @@
 #include <unistd.h>
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 #define TEST_CUDA_POLICY_ACTIVE 1
 #else
@@ -5124,7 +5124,7 @@ void test_static_exclusions_and_policy_wiring() {
             ScopedEnv g_abco("STRATA_POLY_CUDA_AGG_BCO");
             test_set_env("STRATA_POLY_CUDA_AGG_BCO", nullptr);
             CHECK(!cuda_agg_bco_enabled());
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             // On HIP, explicit env=1 still works live while unset never inherits CUDA tier defaults.
             test_set_env("STRATA_POLY_CUDA_AGG_BCO", "1");
             CHECK(cuda_agg_bco_enabled());
@@ -5149,7 +5149,7 @@ void test_static_exclusions_and_policy_wiring() {
             ScopedEnv g_spfx("STRATA_POLY_QSA_SHARED_PFX");
             test_set_env("STRATA_POLY_QSA_SHARED_PFX", nullptr);
             CHECK(!qsa_shared_pfx_enabled());
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             // On HIP, explicit env=1 still works live while unset never inherits CUDA tier defaults.
             test_set_env("STRATA_POLY_QSA_SHARED_PFX", "1");
             CHECK(qsa_shared_pfx_enabled());
@@ -5159,7 +5159,7 @@ void test_static_exclusions_and_policy_wiring() {
             CHECK(!qsa_shared_pfx_enabled());
 #endif
         }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         CHECK(!bulk_pin_mirror_enabled());
         CHECK(!bulk_pin_mirror_explicit_env_on());
 #endif
@@ -10784,7 +10784,7 @@ void test_sm89_fuse_and_qwen4_lazy_preload_graduation() {
         static_assert(strata::poly::resolve_cuda_qwen4_lazy_preload_enabled(1, false, false));
 
         // Runtime gate + test override + AUTOTUNE=0 rollback
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__) && \
     !defined(STRATA_NO_GPU)
         set_cuda_autotune_override_for_test(1);

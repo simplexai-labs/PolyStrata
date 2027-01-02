@@ -68,7 +68,7 @@ inline void set_dense_solo_full_piece_for_test(int mode) noexcept {
 inline bool dense_solo_full_piece_enabled() noexcept {
     const int ov = detail::dense_solo_full_piece_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::active_cuda_tier_defaults().dense_solo_full_piece;
 #else
@@ -181,7 +181,7 @@ struct PrefillSliceConfig {
             const long long x = std::strtoll(v, &end, 10);
             if (end != v && x > 0) c.partial_writing_chunk = clamp_chunk_64(x, 1024, 8192);
         }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
         else {
             const int def_chunk = cuda_detail::active_cuda_tier_defaults().partial_writing_chunk;
@@ -224,7 +224,7 @@ struct PrefillSliceConfig {
             metal_detail::metal_ul_prefill_drain_decode_enabled(),
             c.enabled, c.decode_gap_ms, c.batch_decode_cap_explicit);
         c.ul_drain.wave_max_slots = c.ul_drain.enabled ? metal_detail::metal_ul_prefill_wave_slots() : 1;
-#elif !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#elif !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
         const auto td = cuda_detail::active_cuda_tier_defaults();
         c.ul_drain.enabled = resolve_ul_prefill_drain_enabled(

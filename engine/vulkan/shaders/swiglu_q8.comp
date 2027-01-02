@@ -1,0 +1,58 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer G { float gate[]; };
+layout(set = 0, binding = 1) buffer U { float up[]; };
+layout(set = 0, binding = 2) buffer Y { uint y[]; };
+layout(set = 0, binding = 3) buffer IDS { int ids[]; };
+layout(set = 0, binding = 4) buffer SG { float sgate[]; };
+layout(set = 0, binding = 5) buffer SU { float sup[]; };
+layout(push_constant) uniform PC {
+    uint bg, bu, by, bi, bsg, bsu;
+    int n, rows, has_ids, has_gate, has_up, interleaved;
+    float limit;
+} pc;
+shared int qs[32];
+void main() {
+    uint blk = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint nblk = uint(pc.rows * (pc.n / 32));
+    if (blk >= nblk) return;
+    uint lane = gl_LocalInvocationID.x;
+    int n32 = pc.n / 32;
+    int row = int(blk) / n32;
+    int b = int(blk) - row * n32;
+    int i = b * 32 + int(lane);
+    float sg = 1.0, su = 1.0;
+    if (pc.has_ids != 0) {
+        int e = ids[(pc.bi >> 2) + uint(row)];
+        if (pc.has_gate != 0) sg = sgate[(pc.bsg >> 2) + uint(e)];
+        if (pc.has_up != 0) su = sup[(pc.bsu >> 2) + uint(e)];
+    }
+    float g, u;
+    if (pc.interleaved != 0) {
+        uint base = (pc.bg >> 2) + uint(row * 2 * pc.n);
+        g = min(gate[base + uint(i)] * sg, pc.limit);
+        u = clamp(gate[base + uint(pc.n + i)] * su, -pc.limit, pc.limit);
+    } else {
+        g = min(gate[(pc.bg >> 2) + uint(row * pc.n + i)] * sg, pc.limit);
+        u = clamp(up[(pc.bu >> 2) + uint(row * pc.n + i)] * su, -pc.limit, pc.limit);
+    }
+    float h = silu(g) * u;
+    float amax = subgroup_max(abs(h));
+    float sum = subgroup_sum(h);
+    float d = q8_1_finite(amax / 127.0);
+    int q = 0;
+    if (amax != 0.0) q = int(clamp(round(h / d), -127.0, 127.0));
+    qs[lane] = q;
+    barrier();
+    if (lane == 0u) {
+        uint bo = pc.by + blk * 36u;
+        y[bo >> 2] = packHalf2x16(vec2(q8_1_finite(d), q8_1_finite(sum)));
+        for (uint k = 0u; k < 8u; ++k) {
+            uint packed = (uint(qs[k * 4u + 0u]) & 255u) | ((uint(qs[k * 4u + 1u]) & 255u) << 8) |
+                          ((uint(qs[k * 4u + 2u]) & 255u) << 16) | ((uint(qs[k * 4u + 3u]) & 255u) << 24);
+            y[(bo >> 2) + 1u + k] = packed;
+        }
+    }
+}

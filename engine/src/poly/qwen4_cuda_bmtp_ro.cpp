@@ -4,7 +4,7 @@
 #include "cuda_cpasync_ca.hpp"
 #include "cuda_step_r64.hpp"
 #include "gdn_ro_wide_cuda.cuh"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include "prefill_q8_gemm.hpp"
 #include "qwen4_kernels.hpp"
 #include "runtime.hpp"
@@ -21,7 +21,7 @@
 
 namespace strata::poly {
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 
 bool Qwen4::bmtp_gdn_ro_layout_ok() const noexcept {
     if (!steps_guesses() || split_ || next_ != nullptr || Engine::pass_ != nullptr || loop_on() || opt_.batch <= 0 ||
@@ -186,7 +186,7 @@ bool Qwen4::alloc_batch_gdn_ple_ro_stash(int max_rows, bool check_vram_headroom,
 #endif
 
 int Qwen4::step_bmtp_gdn_ro_max_rows() const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     if (!d_batch_gdn_ro_ || batch_gdn_ro_count_ <= 0 || batch_ro_alloc_rows_ <= 0) return 0;
     if (!bmtp_gdn_ro_layout_ok()) return 0;
     if (has_ple_ && runs(ple_layer_) && batch_ple_ro_in_ == nullptr) return 0;
@@ -197,7 +197,7 @@ int Qwen4::step_bmtp_gdn_ro_max_rows() const noexcept {
 }
 
 void Qwen4::maybe_alloc_bmtp_gdn_ro_post_cache() {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (!prefill_q8::q8p_wide_tc_enabled() && poly::cuda_cpasync_ca_enabled()) {
         prefill_q8::warm_mmvq();
@@ -217,7 +217,7 @@ void Qwen4::maybe_alloc_bmtp_gdn_ro_post_cache() {
 }
 
 bool Qwen4::step_ro_verify_supported() const {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #if defined(STRATA_USE_HIP)
     if (!supports_batch_df2()) return false;
 #else
@@ -235,7 +235,7 @@ bool Qwen4::step_ro_verify_supported() const {
 }
 
 void Qwen4::alloc_step_ro_verify() {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!step_ro_verify_supported() || d_batch_gdn_ro_ != nullptr) return;
     const bool for_df2 = supports_batch_df2();
 #if defined(STRATA_USE_HIP)
@@ -297,7 +297,7 @@ void Qwen4::alloc_step_ro_verify() {
 #endif
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
 bool Qwen4::step_ro_lazy_pingpong_ready() const noexcept {
     return d_batch_gdn_ro_ && d_batch_gdn_ro_slot1_ && batch_gdn_ro_slot_stride_f_ > 0u &&
            ((batch_gdn_ro_slot_stride_f_ & 3u) == 0u) && !gdn_state_bf16_ && s_dim_ == 128 &&
@@ -354,7 +354,7 @@ void Qwen4::flush_pending_lazy_gdn_commit() {
 
 void Qwen4::commit_step_ro_verify(const int* seqs, const int* first, const int* kept, const int32_t* tokens,
                                   const int64_t* pos0, int n) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (n <= 0 || !d_batch_gdn_ro_ || batch_gdn_ro_count_ <= 0) return;
 #if !defined(STRATA_USE_HIP)
     const uint8_t cur_slot = last_ro_verify_slot_;

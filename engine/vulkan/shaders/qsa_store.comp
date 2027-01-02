@@ -1,0 +1,90 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer RAW { float raw[]; };
+layout(set = 0, binding = 1) buffer WN { float wn[]; };
+layout(set = 0, binding = 2) buffer RING { float ring[]; };
+layout(set = 0, binding = 3) buffer POOL { float pool[]; };
+layout(set = 0, binding = 4) buffer AT { int atv[]; };
+layout(set = 0, binding = 5) buffer AX { int axes[]; };
+layout(push_constant) uniform PC {
+    uint braw, bwn, bring, bpool, bat, bax;
+    int idx_dim, idx_block, n_rot, sections, rows, has_at, has_ax, pos, turn0;
+    float theta_scale, eps;
+} pc;
+shared float s_vec[256];
+shared float s_part[8];
+void pool_block(int t, int p, int t0, uint tid) {
+    int b = p / pc.idx_block;
+    int turn_first = t0 + t - (pc.idx_block - 1);
+    int p0 = pc.has_at != 0 ? atv[pc.bat >> 2] : pc.pos;
+    float m = 0.0;
+    if (int(tid) < pc.idx_dim) {
+        float sum = 0.0;
+        for (int k = 0; k < pc.idx_block; ++k) {
+            int pk = p - (pc.idx_block - 1 - k);
+            float src = (pk >= p0) ? raw[(pc.braw >> 2) + uint((pk - p0) * pc.idx_dim) + tid]
+                                   : ring[(pc.bring >> 2) + uint(pk & 31) * uint(pc.idx_dim) + tid];
+            sum += src;
+        }
+        m = sum * (1.0 / float(pc.idx_block));
+    }
+    float ss = m * m;
+    uint lane = tid & 31u;
+    uint warp = tid >> 5;
+    ss = subgroup_sum(ss);
+    if (lane == 0u) s_part[warp] = ss;
+    barrier();
+    float total_ss = 0.0;
+    int n_warps = pc.idx_dim >> 5;
+    for (int w = 0; w < n_warps; ++w) total_ss += s_part[w];
+    float inv = inversesqrt(total_ss / float(pc.idx_dim) + pc.eps);
+    if (int(tid) < pc.idx_dim) s_vec[tid] = m * inv * wn[(pc.bwn >> 2) + tid];
+    barrier();
+    int halfn = pc.n_rot / 2;
+    if (int(tid) < pc.idx_dim) {
+        uint dst = (pc.bpool >> 2) + uint(b * pc.idx_dim);
+        if (int(tid) >= pc.n_rot) pool[dst + tid] = s_vec[tid];
+        else if (int(tid) < halfn) {
+            float rp = pc.has_ax != 0 ? float(axes[(pc.bax >> 2) + uint(t * 3 + (int(tid) % pc.sections) % 3)])
+                                     : float(turn_first);
+            float theta = rp * pow(pc.theta_scale, float(tid));
+            float c = cos(theta), s = sin(theta);
+            float x0 = s_vec[tid];
+            float x1 = s_vec[tid + uint(halfn)];
+            pool[dst + tid] = x0 * c - x1 * s;
+            pool[dst + tid + uint(halfn)] = x0 * s + x1 * c;
+        }
+    }
+    barrier();
+}
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    int p0 = pc.has_at != 0 ? atv[pc.bat >> 2] : pc.pos;
+    int t0 = pc.has_at != 0 ? atv[(pc.bat >> 2) + 2] : pc.turn0;
+    if (pc.rows <= 32 - pc.idx_block) {
+        for (int t = 0; t < pc.rows; ++t) {
+            int p = p0 + t;
+            if (p % pc.idx_block == pc.idx_block - 1) pool_block(t, p, t0, tid);
+            if (int(tid) < pc.idx_dim)
+                ring[(pc.bring >> 2) + uint(p & 31) * uint(pc.idx_dim) + tid] =
+                    raw[(pc.braw >> 2) + uint(t * pc.idx_dim) + tid];
+            barrier();
+        }
+    } else {
+        for (int t = 0; t < pc.rows; ++t) {
+            int p = p0 + t;
+            if (p % pc.idx_block == pc.idx_block - 1) pool_block(t, p, t0, tid);
+        }
+        int keep = pc.rows < (pc.idx_block - 1) ? pc.rows : (pc.idx_block - 1);
+        int first = pc.rows - keep;
+        for (int t = first; t < pc.rows; ++t) {
+            int p = p0 + t;
+            if (int(tid) < pc.idx_dim)
+                ring[(pc.bring >> 2) + uint(p & 31) * uint(pc.idx_dim) + tid] =
+                    raw[(pc.braw >> 2) + uint(t * pc.idx_dim) + tid];
+            barrier();
+        }
+    }
+}

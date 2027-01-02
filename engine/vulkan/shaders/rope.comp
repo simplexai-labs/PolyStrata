@@ -1,0 +1,67 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer W { float w[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
+layout(set = 0, binding = 3) buffer F { float freq[]; };
+layout(set = 0, binding = 4) buffer AX { int axes[]; };
+layout(set = 0, binding = 5) buffer AT { int atv[]; };  // two ints: pos, turn as i32 low
+layout(push_constant) uniform PC {
+    uint bx, bw, by, bf, bax, bat;
+    int x_stride, dim, heads, n_rot, rows, has_w, has_freq, has_axes, sections, has_at;
+    float theta_scale, eps;
+    int pos_lo, pos_hi, at_stride;
+} pc;
+shared float part[256];
+void main() {
+    uint bh = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (bh >= uint(pc.rows * pc.heads)) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint xo = pc.bx >> 2, wo = pc.bw >> 2, yo = pc.by >> 2;
+    uint xr = xo + bh * uint(pc.x_stride);
+    uint yr = yo + bh * uint(pc.dim);
+    float ss = 0.0;
+    for (int i = int(tid); i < pc.dim; i += 256) {
+        float v = x[xr + uint(i)];
+        ss += v * v;
+    }
+    part[tid] = ss;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) part[tid] += part[tid + s];
+        barrier();
+    }
+    float scale = inversesqrt(part[0] / float(pc.dim) + pc.eps);
+    int tok = int(bh) / pc.heads;
+    int p0 = pc.pos_lo;
+    if (pc.has_at != 0) {
+        uint ai = (pc.bat >> 2);
+        if (pc.at_stride > 0) ai += uint(tok * pc.at_stride * 2);
+        p0 = atv[ai];
+    }
+    float own = pc.at_stride > 0 ? float(p0) : float(p0 + tok);
+    int halfn = pc.n_rot / 2;
+    for (int i = int(tid); i < pc.dim; i += 256) {
+        float xv = x[xr + uint(i)] * scale;
+        if (pc.has_w != 0) xv *= w[wo + uint(i)];
+        if (i >= pc.n_rot) {
+            y[yr + uint(i)] = xv;
+            continue;
+        }
+        int j = i < halfn ? i : i - halfn;
+        float p = own;
+        if (pc.has_axes != 0) {
+            int ax = axes[(pc.bax >> 2) + uint(tok * 3 + (j % pc.sections) % 3)];
+            p = float(ax);
+        }
+        float turn = p * pow(pc.theta_scale, float(j));
+        if (pc.has_freq != 0) turn /= freq[(pc.bf >> 2) + uint(j)];
+        float x0 = x[xr + uint(j)] * scale;
+        float x1 = x[xr + uint(j + halfn)] * scale;
+        if (pc.has_w != 0) {
+            x0 *= w[wo + uint(j)];
+            x1 *= w[wo + uint(j + halfn)];
+        }
+        y[yr + uint(i)] = i < halfn ? x0 * cos(turn) - x1 * sin(turn) : x0 * sin(turn) + x1 * cos(turn);
+    }
+}

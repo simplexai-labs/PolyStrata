@@ -48,7 +48,7 @@ void test_flags_default_off() {
 
     cuda_step_r64_override(1);
     cuda_gpu_embed_override(1);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(cuda_step_r64_enabled(), "cuda_step_r64_override(1) enables on CUDA");
     check(cuda_gpu_embed_enabled(), "cuda_gpu_embed_override(1) enables on CUDA");
 #else
@@ -81,7 +81,7 @@ void test_flags_default_off() {
         parse_cuda_step_r64_companions_env(std::getenv(kCudaStepR64CompanionEnvs[0]),
                                            std::getenv(kCudaStepR64CompanionEnvs[1]),
                                            std::getenv(kCudaStepR64CompanionEnvs[2]));
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(cuda_step_r64_companions_ready() == env_all_on,
           "cuda_step_r64_companions_ready() matches companion env vars on CUDA");
 #else
@@ -91,7 +91,7 @@ void test_flags_default_off() {
 #endif
 
     cuda_step_r64_companions_override(1);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(cuda_step_r64_companions_ready(), "cuda_step_r64_companions_override(1) enables on CUDA");
 #else
     check(!cuda_step_r64_companions_ready(), "cuda_step_r64_companions_ready() always false on HIP/Metal/SYCL");
@@ -227,7 +227,7 @@ void test_step_r64_active_and_cap() {
                                         kPolyMoeMaxGroupSlots, 34, 34, cuda_step_r64_companions_ready()),
           "inactive when STEP_R64=1 but companions_override(0)");
     cuda_step_r64_companions_override(1);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(compute_cuda_step_r64_active(cuda_step_r64_enabled(), true, false, false, false, 16, 512, 512, 8, 272,
                                        kPolyMoeMaxGroupSlots, 34, 34, cuda_step_r64_companions_ready()),
           "active on CUDA when STEP_R64=1 and companions_override(1)");
@@ -277,7 +277,7 @@ void test_step_rmax_env_and_wide_cap() {
 
     if (std::getenv("STRATA_POLY_CUDA_STEP_RMAX") == nullptr) {
         check(cuda_step_rmax_limit() == 64, "cuda_step_rmax_limit() defaults to 64 when unset");
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
         cuda_step_rmax_override(-1);
         cuda_step_rmax_reset_env_cache_for_test();
         cuda_detail::set_cuda_autotune_override_for_test(1);
@@ -294,19 +294,19 @@ void test_step_rmax_env_and_wide_cap() {
     }
 
     cuda_step_rmax_override(128);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(cuda_step_rmax_limit() == 128, "cuda_step_rmax_override(128) -> 128 on CUDA");
 #else
     check(cuda_step_rmax_limit() == 64, "cuda_step_rmax_limit() always 64 on HIP/Metal/SYCL");
 #endif
     cuda_step_rmax_override(256);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(cuda_step_rmax_limit() == 256, "cuda_step_rmax_override(256) -> 256 on CUDA");
 #else
     check(cuda_step_rmax_limit() == 64, "cuda_step_rmax_limit() always 64 on HIP/Metal/SYCL");
 #endif
     cuda_step_rmax_override(512);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(cuda_step_rmax_limit() == 256, "cuda_step_rmax_override(512) clamps to 256 on CUDA");
 #else
     check(cuda_step_rmax_limit() == 64, "cuda_step_rmax_limit() always 64 on HIP/Metal/SYCL");
@@ -391,7 +391,7 @@ void test_bmtp_r64_tokens_and_budget() {
     }
 
     cuda_bmtp_r64_override(1);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(cuda_bmtp_r64_enabled(), "cuda_bmtp_r64_override(1) enables on CUDA");
 #else
     check(!cuda_bmtp_r64_enabled(), "cuda_bmtp_r64_enabled() always false on HIP/Metal/SYCL");
@@ -438,7 +438,7 @@ void test_bmtp_r64_tokens_and_budget() {
     cuda_step_r64_companions_override(0);
     check(!eval_bmtp_active(), "BMTP_R64=1 + STEP_R64=1 without companions keeps BMTP R64 inactive");
     cuda_step_r64_companions_override(1);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(eval_bmtp_active(), "BMTP_R64=1 + STEP_R64=1 + companions active on CUDA");
     check(compute_bmtp_row_budget(64, 32, eval_bmtp_active()) == 32, "unlocks C=32 BMTP budget=32 on CUDA");
 #else
@@ -452,7 +452,7 @@ void test_bmtp_r64_tokens_and_budget() {
 void test_bmtp_gdn_ro_tokens_and_step_active() {
     using namespace strata::poly;
     static_assert(SeqStates::kMax == 32, "SeqStates::kMax must be 32");
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static_assert(Q4BatchCommitSegs::kMax == 32, "Q4BatchCommitSegs::kMax must be 32");
 #endif
 
@@ -541,7 +541,7 @@ void test_bmtp_gdn_ro_tokens_and_step_active() {
                                                 false, false, false, 32, 64, 32, 64),
           "bmtp_gdn_ro inactive with override(0)");
     cuda_bmtp_gdn_ro_override(1);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(compute_cuda_bmtp_gdn_ro_step_active(cuda_bmtp_gdn_ro_enabled(), true, true, true, false, false,
                                                false, false, false, 32, 64, 32, 64),
           "bmtp_gdn_ro active on CUDA with override(1)");

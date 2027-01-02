@@ -1,0 +1,127 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer A { float a[]; };
+layout(set = 0, binding = 1) buffer B { float b[]; };
+layout(set = 0, binding = 2) buffer C { float c[]; };
+layout(set = 0, binding = 3) buffer D { float d[]; };
+layout(set = 0, binding = 4) buffer E { float e[]; };
+layout(set = 0, binding = 5) buffer F { float f[]; };
+layout(set = 0, binding = 6) buffer G { float g[]; };
+layout(set = 0, binding = 7) buffer H { int ids[]; };
+layout(set = 0, binding = 8) buffer TP { float tap[]; };
+layout(set = 0, binding = 9) buffer RO { float ro[]; };
+layout(set = 0, binding = 10) buffer SN { float snap[]; };
+layout(push_constant) uniform PC {
+    uint ba, bb, bc, bd, be, bf, bg, bh, bt, br, bsn;
+    int op, n_embd, hc, rows, n_used, has_scale, has_tap;
+    int tap_stride, has_snap, snap_stride, snaps;
+} pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    if (pc.op == 1) {  // gr_write
+        uint total = uint(pc.rows * pc.hc * pc.n_embd);
+        if (i >= total) return;
+        int t = int(i) / (pc.hc * pc.n_embd);
+        int rem = int(i) - t * pc.hc * pc.n_embd;
+        int s = rem / pc.n_embd;
+        int k = rem - s * pc.n_embd;
+        float gw = 2.0 * sigmoid(c[(pc.bc >> 2) + uint(t * pc.hc + s)] / float(pc.hc));
+        uint ri = (pc.ba >> 2) + i;
+        a[ri] = b[(pc.bb >> 2) + uint(t * pc.n_embd + k)] * gw + a[ri];
+        return;
+    }
+    if (pc.op == 5) {  // moe_combine_gr_write
+        uint total = uint(pc.rows * pc.n_embd);
+        if (i >= total) return;
+        int t = int(i) / pc.n_embd;
+        int k = int(i) - t * pc.n_embd;
+        float fo_i = b[(pc.bb >> 2) + i] * sigmoid(c[(pc.bc >> 2) + uint(t)]);
+        float s = 0.0;
+        uint first = uint(t * pc.n_used);
+        for (int u = 0; u < pc.n_used; ++u) {
+            float wk = e[(pc.be >> 2) + first + uint(u)];
+            if (pc.has_scale != 0) wk *= f[(pc.bf >> 2) + uint(ids[(pc.bh >> 2) + first + uint(u)])];
+            s += wk * d[(pc.bd >> 2) + (first + uint(u)) * uint(pc.n_embd) + uint(k)];
+        }
+        fo_i += s;
+        float tap_s = 0.0;
+        for (int sidx = 0; sidx < pc.hc; ++sidx) {
+            float gw = 2.0 * sigmoid(g[(pc.bg >> 2) + uint(t * pc.hc + sidx)] / float(pc.hc));
+            uint rp = (pc.ba >> 2) + uint((t * pc.hc + sidx) * pc.n_embd + k);
+            a[rp] = fo_i * gw + a[rp];
+            tap_s += a[rp];
+        }
+        if (pc.has_tap != 0) tap[(pc.bt >> 2) + uint(t * pc.tap_stride + k)] = tap_s / float(pc.hc);
+        return;
+    }
+    if (pc.op == 7) {  // split_2d
+        uint width = uint(pc.n_embd + pc.hc);
+        uint total = uint(pc.rows) * width;
+        if (i >= total) return;
+        uint r = i / width, col = i - r * width;
+        float v = a[(pc.ba >> 2) + i];
+        if (col < uint(pc.n_embd)) b[(pc.bb >> 2) + r * uint(pc.n_embd) + col] = v;
+        else c[(pc.bc >> 2) + r * uint(pc.hc) + (col - uint(pc.n_embd))] = v;
+        return;
+    }
+    if (pc.op == 8) {  // mul_sigmoid prep
+        int d_inner = pc.hc * pc.n_embd;
+        uint total = uint(pc.rows * d_inner);
+        if (i >= total) return;
+        int t = int(i) / d_inner;
+        int idx = int(i) - t * d_inner;
+        int h = idx / pc.n_embd;
+        int dd = idx - h * pc.n_embd;
+        uint g_i = uint((t * pc.hc + h) * 2 * pc.n_embd + pc.n_embd + dd);
+        c[(pc.bc >> 2) + i] = a[(pc.ba >> 2) + i] * sigmoid(b[(pc.bb >> 2) + g_i]);
+        return;
+    }
+    if (pc.op == 10) {  // ple conv residual
+        if (i >= uint(pc.n_embd)) return;
+        int conv_k = pc.hc;
+        int dil = pc.n_used;
+        int hlen = (conv_k - 1) * dil;
+        float hloc[16];
+        uint hp = (pc.bd >> 2) + i * uint(hlen);
+        for (int r = 0; r < hlen; ++r) hloc[r] = d[hp + uint(r)];
+        for (int t = 0; t < pc.rows; ++t) {
+            uint idx = uint(t * pc.n_embd) + i;
+            float x_cur = a[(pc.ba >> 2) + idx];
+            if (pc.has_tap != 0) ro[(pc.br >> 2) + idx] = x_cur;
+            float sum = 0.0;
+            for (int k = 0; k < conv_k - 1; ++k) sum += hloc[k * dil] * c[(pc.bc >> 2) + i * uint(conv_k) + uint(k)];
+            sum += x_cur * c[(pc.bc >> 2) + i * uint(conv_k) + uint(conv_k - 1)];
+            e[(pc.be >> 2) + idx] += b[(pc.bb >> 2) + idx] + silu(sum);
+            for (int r = 0; r < hlen - 1; ++r) hloc[r] = hloc[r + 1];
+            hloc[hlen - 1] = x_cur;
+            if (pc.has_snap != 0 && t < 32 && (uint(pc.snaps) & (1u << t)) != 0u) {
+                int bit = bitCount(uint(pc.snaps) & ((1u << t) - 1u));
+                uint m = (pc.bsn >> 2) + uint(bit * pc.snap_stride) + i * uint(hlen);
+                for (int r = 0; r < hlen; ++r) snap[m + uint(r)] = hloc[r];
+            }
+        }
+        if (pc.has_tap == 0) {
+            for (int r = 0; r < hlen; ++r) d[hp + uint(r)] = hloc[r];
+        }
+        return;
+    }
+    if (pc.op == 11) {  // ple hist commit: a=ro_in, d=hist; n_used holds n_keep; has_scale means path in ids
+        if (i >= uint(pc.n_embd)) return;
+        int conv_k = pc.hc;
+        int dil = pc.tap_stride;
+        int hlen = (conv_k - 1) * dil;
+        int n_keep = pc.n_used;
+        float hloc[16];
+        uint hp = (pc.bd >> 2) + i * uint(hlen);
+        for (int r = 0; r < hlen; ++r) hloc[r] = d[hp + uint(r)];
+        for (int step = 0; step < n_keep; ++step) {
+            int row = pc.has_scale != 0 ? ids[(pc.bh >> 2) + uint(step)] : step;
+            for (int r = 0; r < hlen - 1; ++r) hloc[r] = hloc[r + 1];
+            hloc[hlen - 1] = a[(pc.ba >> 2) + uint(row * pc.n_embd) + i];
+        }
+        for (int r = 0; r < hlen; ++r) d[hp + uint(r)] = hloc[r];
+        return;
+    }
+}

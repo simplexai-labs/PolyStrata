@@ -182,7 +182,7 @@ void install_poly_stop_signals() {
     // Ignore SIGPIPE so a broken stdout/stderr pipe turns into an EPIPE/ferror instead of killing the engine (#1353).
     std::signal(SIGPIPE, SIG_IGN);
 #endif
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     std::signal(SIGTERM, poly_on_stop_signal);
     std::signal(SIGINT, poly_on_stop_signal);
 #ifdef SIGHUP
@@ -220,7 +220,7 @@ bool bco_warm_resume_enabled() {
 #else
     if (const char* raw = strata::poly::env::env_nonempty_str("STRATA_POLY_BCO_WARM_RESUME"))
         return strata::poly::cuda_detail::parse_optional_bool_str(raw) == 1;
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return strata::poly::cuda_detail::active_cuda_tier_defaults().bco_warm_resume;
 #else
@@ -231,7 +231,7 @@ bool bco_warm_resume_enabled() {
 
 bool bco_cold_prefix_split_enabled() {
     const char* raw = strata::poly::env::env_nonempty_str("STRATA_POLY_BCO_COLD_PREFIX_SPLIT");
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return strata::poly::cuda_detail::cuda_bco_cold_prefix_split_enabled_for_env(
         raw, strata::poly::cuda_detail::active_cuda_tier_defaults());
@@ -249,7 +249,7 @@ bool bco_multi_wave_enabled() {
     return strata::poly::resolve_bco_multi_wave_env(
         raw,
         strata::poly::metal_detail::metal_tier_defaults_now().bco_multi_wave);
-#elif !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#elif !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const char* raw = strata::poly::env::env_nonempty_str("STRATA_POLY_BCO_MULTI_WAVE");
     return strata::poly::resolve_bco_multi_wave_env(
@@ -4355,11 +4355,11 @@ int serve(Session& ss) {
     if (strata::poly::ul_wave_enabled(ss.prefill_slice.ul_drain_config(), slots.size())) std::printf(" ul_wave=1");
 #if defined(STRATA_GPU_METAL)
     strata::poly::metal_detail::print_metal_info_auto_flags();
-#elif !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#elif !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     strata::poly::cuda_detail::print_cuda_info_auto_flags();
 #endif
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(STRATA_GPU_METAL) || (!defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__))
     {
         strata::poly::BcoMultiWaveAutoInfoGate mw_info{};
@@ -5854,7 +5854,7 @@ int serve(Session& ss) {
         };
         bool chain_mtp_no_drafts = false;
         double chain_mtp_draft_ms = 0.0;
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP))
+#if defined(STRATA_GPU_METAL) || ((!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP))
         // Shared verify -> pick -> emit -> keep_step_multi() pipeline for Metal/CUDA multi-draft concurrent
         // speculation (legacy Metal batched DFlash2 and opt-in native chained multi-way MTP).
         const auto run_step_multi = [&](const char* tag, const char* trace_mode, double multi_draft_ms,
@@ -6291,7 +6291,7 @@ int serve(Session& ss) {
             }
         }
 #endif
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         // Native batched DFlash2 multi-slot verify + fixed-graph {2,4,6,8} prefix bucketing (CUDA/HIP).
         const int max_batch_slots = engine.batch_df2_max_slots();
         if (which.size() >= 2 && engine.batch_df2_active() && !guessing &&
@@ -9735,7 +9735,7 @@ int serve(Session& ss) {
         req_image_meta.reserve(pictures.at.size());
         for (const auto& im : pictures.at) req_image_meta.push_back({im.at, im.n, im.nx, nullptr});
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         // Per-request cvec switch: a loaded vector follows cvec=0|1; drop the held conversation when it flips,
         // so no residual computed with the other setting is reused.  cvec_set_enabled syncs all devices, so only
         // call it on a change (between requests, never inside a graph).
@@ -11611,7 +11611,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<Engine> loaded;
     try {
         check_options_abi(o, "main");
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
         strata::poly::cuda_detail::cuda_autotune_validate_env();
 #endif

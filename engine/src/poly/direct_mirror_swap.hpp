@@ -11,7 +11,7 @@
 #include <mutex>
 #include <vector>
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 #if defined(__CUDACC__) || defined(CUDART_VERSION) || defined(CUDA_VERSION) || \
     (defined(__has_include) && __has_include(<cuda_runtime.h>))

@@ -1,0 +1,20 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer IDS { int ids[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
+layout(push_constant) uniform PC {
+    uint bx, bi, by;
+    int cols, ld, rows, has_ids;
+} pc;
+void main() {
+    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 256u + gl_LocalInvocationID.x;
+    uint n = uint(pc.rows * pc.cols);
+    if (i >= n) return;
+    int r = int(i) / pc.cols;
+    int c = int(i) - r * pc.cols;
+    int src = pc.has_ids != 0 ? ids[(pc.bi >> 2) + uint(r)] : r;
+    y[(pc.by >> 2) + i] = x[(pc.bx >> 2) + uint(src * pc.ld + c)];
+}

@@ -31,7 +31,7 @@ inline bool parse_cuda_canon_wkey_env(const char* raw) noexcept {
 }
 
 inline bool cuda_canon_wkey_enabled() noexcept {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     return false;
 #else
     static const int env = []() noexcept {
@@ -63,7 +63,7 @@ inline bool resolve_cuda_indirect_graph_enabled(const char* indirect_env, const 
 
 /// Cached tri-state for explicit STRATA_POLY_CUDA_INDIRECT_GRAPH (-1 = unset/empty, 0 = off, 1 = on).
 inline int cuda_indirect_graph_env_state() noexcept {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
     return 0;
 #else
@@ -77,7 +77,7 @@ inline int cuda_indirect_graph_env_state() noexcept {
 }
 
 inline bool cuda_indirect_graph_enabled() noexcept {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
     return false;
 #else
@@ -106,7 +106,7 @@ inline bool resolve_cuda_draft_rows_graph_enabled(const char* draft_rows_env,
 /// Default ON on verified sm120-96g-linux under STRATA_CUDA_AUTOTUNE; opt-in on other tiers.
 /// Requires cuda_indirect_graph_enabled() prerequisite; explicit STRATA_POLY_CUDA_DRAFT_ROWS_GRAPH=0/1 overrides live.
 inline bool cuda_draft_rows_graph_enabled() noexcept {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
     return false;
 #else
@@ -236,7 +236,7 @@ inline constexpr bool parse_cuda_gdn_zero_copy_snap_env(const char* raw) noexcep
     return raw != nullptr && raw[0] == '1' && raw[1] == '\0';
 }
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 inline bool cuda_gdn_zero_copy_snap_enabled() noexcept { return false; }
 inline void cuda_gdn_zero_copy_snap_override(int) noexcept {}

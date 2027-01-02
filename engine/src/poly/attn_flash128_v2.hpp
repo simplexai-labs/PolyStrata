@@ -22,7 +22,7 @@
 
 namespace strata::poly::attn_flash128_v2 {
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
 
 inline int mode() noexcept { return 0; }
 inline void set_mode_for_test(int) noexcept {}

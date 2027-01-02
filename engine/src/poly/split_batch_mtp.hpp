@@ -33,7 +33,7 @@ inline void split_batch_mtp_override(int mode) noexcept {
 inline bool split_batch_mtp_enabled() noexcept {
     const int ov = detail::split_batch_mtp_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static const bool env_on = []() noexcept {
         const char* v = strata::poly::env::env_str("STRATA_POLY_SPLIT_BATCH_MTP");
         return v && v[0] == '1' && parse_split_batch_mtp_env(v);

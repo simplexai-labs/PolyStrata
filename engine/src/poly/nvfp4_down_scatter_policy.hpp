@@ -50,7 +50,7 @@ constexpr bool parse_nvfp4_down_scatter_env(const char* val) noexcept {
 /// Process-level check for STRATA_POLY_NVFP4_DOWN_SCATTER (explicit env overrides CudaTierDefaults).
 /// Compiles to false on Metal, SYCL, and HIP builds.
 inline bool nvfp4_down_scatter_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     static const int env = []() noexcept {
         const char* val = strata::poly::env::env_nonempty_str("STRATA_POLY_NVFP4_DOWN_SCATTER");
@@ -78,7 +78,7 @@ constexpr bool parse_nvfp4_scatter_strip_env(const char* val) noexcept {
 /// vectorized v4.f32 global atomic reduction on Blackwell sm_12x flat scatter; explicit env overrides CudaTierDefaults).
 /// Compiles to false on Metal, SYCL, and HIP builds.
 inline bool nvfp4_scatter_strip_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     static const int env = []() noexcept {
         const char* val = strata::poly::env::env_nonempty_str("STRATA_POLY_NVFP4_SCATTER_STRIP");
@@ -116,7 +116,7 @@ inline void nvfp4_gpu_group_set_override(int mode) noexcept {
 /// single-launch flattened tile schedule on Blackwell sm_120).
 /// Compiles to false on Metal, SYCL, and HIP builds.
 inline bool nvfp4_gpu_group_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     const int ov = detail::nvfp4_gpu_group_override().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;

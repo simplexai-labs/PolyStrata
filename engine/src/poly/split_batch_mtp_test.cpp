@@ -80,7 +80,7 @@ void test_env_and_override() {
     check(parse_split_batch_mtp_env("1"), "parse \"1\" == true");
 
     const char* kEnvName = "STRATA_POLY_SPLIT_BATCH_MTP";
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const bool expected_env_on = parse_split_batch_mtp_env(std::getenv(kEnvName));
     if (std::getenv(kEnvName) == nullptr) {
         check(!split_batch_mtp_enabled(), "split_batch_mtp_enabled() defaults false when env unset on CUDA/HIP");

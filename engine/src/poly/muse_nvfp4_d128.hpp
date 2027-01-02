@@ -60,7 +60,7 @@ struct CascadeGroup {
     void* d_desc = nullptr;
 };
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
 
 inline bool enabled() noexcept { return false; }
 inline void set_enabled_for_test(int) noexcept {}

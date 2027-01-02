@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer Y { uint y[]; };
+layout(push_constant) uniform PC {
+    uint bx, by;
+    int n, ncols;
+} pc;
+shared int qs[32];
+void main() {
+    uint blk = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint nblk = uint(pc.ncols * (pc.n / 32));
+    if (blk >= nblk) return;
+    uint lane = gl_LocalInvocationID.x;
+    int col = int(blk) / (pc.n / 32);
+    int b = int(blk) - col * (pc.n / 32);
+    float v = x[(pc.bx >> 2) + uint(col * pc.n + b * 32) + lane];
+    float amax = subgroup_max(abs(v));
+    float sum = subgroup_sum(v);
+    float d = q8_1_finite(amax / 127.0);
+    int q = 0;
+    if (amax != 0.0) {
+        float r = round(v / d);
+        q = int(clamp(r, -127.0, 127.0));
+    }
+    qs[lane] = q;
+    barrier();
+    if (lane == 0u) {
+        uint bo = pc.by + blk * 36u;
+        uint w0 = packHalf2x16(vec2(q8_1_finite(d), q8_1_finite(sum)));
+        y[(bo >> 2)] = w0;
+        for (uint k = 0u; k < 8u; ++k) {
+            uint packed = (uint(qs[k * 4u + 0u]) & 255u) | ((uint(qs[k * 4u + 1u]) & 255u) << 8) |
+                          ((uint(qs[k * 4u + 2u]) & 255u) << 16) | ((uint(qs[k * 4u + 3u]) & 255u) << 24);
+            y[(bo >> 2) + 1u + k] = packed;
+        }
+    }
+}

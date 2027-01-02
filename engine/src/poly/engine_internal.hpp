@@ -189,12 +189,12 @@ uint8_t* host_alloc(size_t bytes);
 void host_free(void* p);
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 void free_bulk_pin_slab(BulkPinSlab& s) noexcept;
 void free_bulk_pin_slabs(std::vector<BulkPinSlab>& slabs) noexcept;
 #endif
 
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 int win_pvm_stage_mode() noexcept;
 void win_prefetch_virtual_ranges(const std::vector<std::pair<const uint8_t*, size_t>>& ranges,
@@ -214,7 +214,7 @@ int hip_uma_drop_mode();
 uint64_t linux_hip_carveout_free_bytes(int dev);
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 bool resolve_cuda_agg_async_stage() noexcept;
 int resolve_cuda_agg_win_outer_cap(int ring_stage, bool* env_explicit = nullptr) noexcept;
 #endif

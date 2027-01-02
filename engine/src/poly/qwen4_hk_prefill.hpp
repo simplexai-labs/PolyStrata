@@ -183,7 +183,7 @@ constexpr bool qsa_gather_can_reuse_epoch(bool enabled, int q4_row, int cache_la
 /// Opt-in check for STRATA_POLY_QSA_GATHER_EPOCH_REUSE (explicit env overrides CudaTierDefaults;
 /// default ON on verified sm120-8g-wddm-32g under STRATA_CUDA_AUTOTUNE, opt-in elsewhere; CUDA/HIP only).
 inline bool qsa_gather_epoch_reuse_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const int env = cuda_detail::parse_optional_bool_env("STRATA_POLY_QSA_GATHER_EPOCH_REUSE");
     if (env >= 0) return env != 0;
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)

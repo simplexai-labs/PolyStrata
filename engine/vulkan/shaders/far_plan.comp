@@ -1,0 +1,48 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer SLOTS { uint64_t slots[]; };
+layout(set = 0, binding = 1) buffer FAR { uint64_t far[]; };
+layout(set = 0, binding = 2) buffer IDS { int ids[]; };
+layout(set = 0, binding = 3) buffer TAB { uint64_t tab[]; };
+layout(set = 0, binding = 4) buffer FETCH { uint64_t fetch[]; };
+layout(set = 0, binding = 5) buffer CNT { int count[]; };
+layout(set = 0, binding = 6) buffer FARBDA { uint64_t far_bda[]; };
+layout(set = 0, binding = 7) buffer FETCHBDA { uint64_t fetch_bda[]; };
+layout(push_constant) uniform PC {
+    uint bslots, bfar, bids, btab, bfetch, bcount, bfarbda, bfetchbda;
+    int rr, n_expert;
+    uint stride_lo, stride_hi;
+    uint stage_lo, stage_hi;
+    uint stage_bda_lo, stage_bda_hi;
+} pc;
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint slots0 = pc.bslots >> 3;
+    uint far0 = pc.bfar >> 3;
+    uint tab0 = pc.btab >> 3;
+    uint fetch0 = pc.bfetch >> 3;
+    uint farbda0 = pc.bfarbda >> 3;
+    uint fetchbda0 = pc.bfetchbda >> 3;
+    for (int e = int(tid); e < pc.n_expert; e += 256)
+        tab[tab0 + uint(e)] = slots[slots0 + uint(e)];
+    barrier();
+    if (tid != 0u) return;
+    int nf = 0;
+    uint64_t stride = uint64_t(pc.stride_lo) | (uint64_t(pc.stride_hi) << 32);
+    uint64_t stage_host = uint64_t(pc.stage_lo) | (uint64_t(pc.stage_hi) << 32);
+    uint64_t stage_bda = uint64_t(pc.stage_bda_lo) | (uint64_t(pc.stage_bda_hi) << 32);
+    for (int k = 0; k < pc.rr; ++k) {
+        int e = ids[(pc.bids >> 2) + uint(k)];
+        if (e < 0 || e >= pc.n_expert || tab[tab0 + uint(e)] != 0ul) continue;
+        uint64_t dst_host = stage_host + uint64_t(nf) * stride;
+        uint64_t dst_bda = stage_bda + uint64_t(nf) * stride;
+        tab[tab0 + uint(e)] = dst_host;
+        fetch[fetch0 + uint(nf) * 2u] = far[far0 + uint(e)];
+        fetch[fetch0 + uint(nf) * 2u + 1u] = dst_host;
+        fetch_bda[fetchbda0 + uint(nf) * 2u] = far_bda[farbda0 + uint(e)];
+        fetch_bda[fetchbda0 + uint(nf) * 2u + 1u] = dst_bda;
+        nf++;
+    }
+    count[pc.bcount >> 2] = nf;
+}

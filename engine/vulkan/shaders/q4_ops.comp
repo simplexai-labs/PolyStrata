@@ -1,0 +1,121 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer A { float a[]; };
+layout(set = 0, binding = 1) buffer B { float b[]; };
+layout(set = 0, binding = 2) buffer C { float c[]; };
+layout(set = 0, binding = 3) buffer D { float d[]; };
+layout(set = 0, binding = 4) buffer E { float e[]; };
+layout(set = 0, binding = 5) buffer F { float f[]; };
+layout(set = 0, binding = 6) buffer G { uint g[]; };
+layout(set = 0, binding = 7) buffer H { int h[]; };
+layout(push_constant) uniform PC {
+    uint ba, bb, bc, bd, be, bf, bg, bh;
+    int op, n_embd, hc, rows, n_used, hc_lr, write_prev, has_xn, has_xq, has_xh, has_inv;
+    float eps;
+    int tap_stride;
+} pc;
+shared float part[256];
+float reduce_sum(float v, uint tid) {
+    part[tid] = v;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) part[tid] += part[tid + s];
+        barrier();
+    }
+    float r = part[0];
+    barrier();
+    return r;
+}
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (pc.op == 0) {  // gr_norm
+        uint total = uint(pc.rows * pc.hc);
+        if (gid >= total) return;
+        int t = int(gid) / pc.hc;
+        int s = int(gid) - t * pc.hc;
+        uint rbase = (pc.ba >> 2) + uint((t * pc.hc + s) * pc.n_embd);
+        if (pc.write_prev != 0) {
+            float gw = 2.0 * sigmoid(e[(pc.be >> 2) + uint(t * pc.hc + s)] / float(pc.hc));
+            for (int i = int(tid); i < pc.n_embd; i += 256)
+                a[rbase + uint(i)] = d[(pc.bd >> 2) + uint(t * pc.n_embd + i)] * gw + a[rbase + uint(i)];
+            barrier();
+        }
+        float ss = 0.0;
+        for (int i = int(tid); i < pc.n_embd; i += 256) {
+            float v = a[rbase + uint(i)];
+            ss += v * v;
+        }
+        float inv = inversesqrt(reduce_sum(ss, tid) / float(pc.n_embd) + pc.eps);
+        if (pc.has_inv != 0 && tid == 0u) f[(pc.bf >> 2) + gid] = inv;
+        for (int i = int(tid); i < pc.n_embd; i += 256) {
+            float xi = a[rbase + uint(i)] * inv * b[(pc.bb >> 2) + uint(s * pc.n_embd + i)];
+            if (pc.has_xn != 0) c[(pc.bc >> 2) + uint((t * pc.hc + s) * pc.n_embd + i)] = xi;
+            if (pc.has_xh != 0) {
+                float cxi = clamp(xi, -65504.0, 65504.0);
+                store_u16(g, pc.bg, uint((t * pc.hc + s) * pc.n_embd + i), packHalf2x16(vec2(cxi, 0.0)) & 65535u);
+            }
+        }
+        return;
+    }
+    if (pc.op == 2) {  // gr_gate_mean
+        if (gid >= uint(pc.rows)) return;
+        int t = int(gid);
+        for (int d0 = 0; d0 < pc.n_embd; d0 += 256) {
+            int dd = d0 + int(tid);
+            if (dd < pc.n_embd) {
+                float acc = 0.0;
+                for (int s = 0; s < pc.hc; ++s) {
+                    uint idx = uint((t * pc.hc + s) * pc.n_embd + dd);
+                    float xi = a[(pc.ba >> 2) + idx];
+                    if (pc.has_inv != 0)
+                        xi = xi * d[(pc.bd >> 2) + uint(t * pc.hc + s)] * e[(pc.be >> 2) + uint(s * pc.n_embd + dd)];
+                    acc += xi * sigmoid(b[(pc.bb >> 2) + idx]);
+                }
+                c[(pc.bc >> 2) + uint(t * pc.n_embd + dd)] = acc / float(pc.hc);
+            }
+            barrier();
+        }
+        return;
+    }
+    if (pc.op == 3) {  // split_silu
+        if (gid >= uint(pc.rows)) return;
+        int t = int(gid);
+        uint src = (pc.ba >> 2) + uint(t * (pc.hc_lr + pc.hc));
+        if (tid == 0u && pc.has_inv != 0) {
+            for (int s = 0; s < pc.hc; ++s) c[(pc.bc >> 2) + uint(t * pc.hc + s)] = a[src + uint(pc.hc_lr + s)];
+        }
+        barrier();
+        float inv_hc = 1.0 / float(pc.hc);
+        for (int k = int(tid); k < pc.hc_lr; k += 256) {
+            float v = silu(a[src + uint(k)] * inv_hc);
+            b[(pc.bb >> 2) + uint(t * pc.hc_lr + k)] = v;
+            if (pc.has_xh != 0) {
+                uint bits = floatBitsToUint(v);
+                uint lsb = (bits >> 16) & 1u;
+                bits += 0x7fffu + lsb;
+                store_u16(g, pc.bg, uint(t * pc.hc_lr + k), bits >> 16);
+            }
+        }
+        return;
+    }
+    if (pc.op == 4) {  // silu in place
+        if (gid >= uint(pc.rows)) return;
+        int t = int(gid);
+        float inv_hc = 1.0 / float(pc.hc);
+        for (int k = int(tid); k < pc.hc_lr; k += 256) {
+            uint i = uint(t * pc.hc_lr + k);
+            float v = silu(a[(pc.ba >> 2) + i] * inv_hc);
+            a[(pc.ba >> 2) + i] = v;
+            if (pc.has_xh != 0) {
+                uint bits = floatBitsToUint(v);
+                uint lsb = (bits >> 16) & 1u;
+                bits += 0x7fffu + lsb;
+                store_u16(g, pc.bg, i, bits >> 16);
+            }
+        }
+        return;
+    }
+}

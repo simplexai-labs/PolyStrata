@@ -1,0 +1,46 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer SF { float s_final[]; };
+layout(set = 0, binding = 1) buffer SR { float s_ref[]; };
+layout(push_constant) uniform PC {
+    uint bsf, bsr;
+    int group_w, groups;
+    float omega, eps;
+} pc;
+shared float part[32];
+shared float red;
+float block_sum(float v, uint tid) {
+    v = subgroup_sum(v);
+    if (subgroupElect()) part[gl_SubgroupID] = v;
+    barrier();
+    float t = (gl_SubgroupID == 0u && gl_SubgroupInvocationID < gl_NumSubgroups) ? part[gl_SubgroupInvocationID] : 0.0;
+    if (gl_SubgroupID == 0u) t = subgroup_sum(t);
+    if (tid == 0u) red = t;
+    barrier();
+    float r = red;
+    barrier();
+    return r;
+}
+void main() {
+    uint b = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (b >= uint(pc.groups)) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint off = b * uint(pc.group_w);
+    float ss_orig = 0.0, ss_ext = 0.0;
+    for (int i = int(tid); i < pc.group_w; i += 256) {
+        float m = s_final[(pc.bsf >> 2) + off + uint(i)];
+        float e = m + pc.omega * (m - s_ref[(pc.bsr >> 2) + off + uint(i)]);
+        ss_orig += m * m;
+        ss_ext += e * e;
+    }
+    float rms_orig = sqrt(block_sum(ss_orig, tid) / float(pc.group_w) + pc.eps);
+    float rms_ext = sqrt(block_sum(ss_ext, tid) / float(pc.group_w) + pc.eps);
+    float scale = rms_orig / rms_ext;
+    for (int i = int(tid); i < pc.group_w; i += 256) {
+        uint at = (pc.bsf >> 2) + off + uint(i);
+        float m = s_final[at];
+        s_final[at] = (m + pc.omega * (m - s_ref[(pc.bsr >> 2) + off + uint(i)])) * scale;
+    }
+}

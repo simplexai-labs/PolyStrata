@@ -40,7 +40,7 @@ void cuda_sm120_moe_router_debug_scratch_for_test(const void* owner, const float
                                                   const float** y2_acc, const uint32_t** done,
                                                   int* n_layers) noexcept;
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 inline bool cuda_sm120_moe_router_prepare(const void*, int, int, int, int, bool, bool, void*) noexcept { return false; }
 inline void cuda_sm120_moe_router_release(const void*) noexcept {}
@@ -59,7 +59,7 @@ inline void cuda_sm120_moe_router_debug_scratch_for_test(const void*, const floa
 }  // namespace strata::poly
 
 #if defined(STRATA_POLY_MOE_ROUTER_SM120_IMPL) && defined(__CUDACC__) && !defined(__HIPCC__) && \
-    !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && \
+    !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
 
 #include "cuda_tier_query.hpp"

@@ -1,6 +1,6 @@
 #pragma once
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 
 #include "phase_prof.hpp"
 
@@ -456,4 +456,4 @@ inline void cuda_phase_prof_shutdown() noexcept {
 
 }  // namespace strata::poly
 
-#endif  // !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#endif  // !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))

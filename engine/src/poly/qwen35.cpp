@@ -54,7 +54,7 @@ constexpr size_t kQ8WorkRows = 2048;
 void gdn_step_map(GdnHeadMap map, float* qkv, float* alpha, float* beta, const float* dt, const float* a, float* s,
                   const float* z, const float* o_norm, float* out, int dim, int n_head, int k_heads, int rows,
                   float norm_eps, void* stream, void* snap, size_t stride, unsigned snaps) {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     (void) map;
     gdn_step(qkv, alpha, beta, dt, a, s, z, o_norm, out, dim, n_head, k_heads, rows, norm_eps, stream, snap, stride,
              snaps);
@@ -67,7 +67,7 @@ void gdn_step_map(GdnHeadMap map, float* qkv, float* alpha, float* beta, const f
 void gdn_step_seqs_map(GdnHeadMap map, float* qkv, float* alpha, float* beta, const float* dt, const float* a,
                        const SeqStates& seqs, const float* z, const float* o_norm, float* out, int dim, int n_head,
                        int k_heads, int rows, float norm_eps, void* stream) {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     (void) map;
     gdn_step_seqs(qkv, alpha, beta, dt, a, seqs, z, o_norm, out, dim, n_head, k_heads, rows, norm_eps, stream);
 #else
@@ -2426,7 +2426,7 @@ void Qwen35::on_zero_draft_gap(int64_t from, int64_t to) {
     const size_t c_bytes = 2 * width;
     const size_t s_pitch = kv_rs_ / 32 * sizeof(uint16_t);
     const size_t s_bytes = 2 * (width / 32) * sizeof(uint16_t);
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     for (int64_t p = from; p < to; ++p) {
         zero_vram(B.k_codes + (size_t) p * kv_rs_, c_bytes);
         zero_vram((uint8_t*) B.k_scales + (size_t) p * s_pitch, s_bytes);

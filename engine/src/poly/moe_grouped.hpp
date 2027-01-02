@@ -83,7 +83,7 @@ bool poly_moe_fused_tiled_enabled() noexcept;
 /// True when STRATA_POLY_CUDA_MOE_Q3_OPT=1 on CUDA (default false; always false on HIP/Metal/SYCL).
 bool poly_moe_fused_q3_opt_enabled() noexcept;
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 inline bool poly_moe_fused_kquant_nt512_enabled() noexcept { return false; }
 inline void poly_moe_fused_set_kquant_nt512(int) noexcept {}
 #else
@@ -130,7 +130,7 @@ void poly_moe_hybrid_tc_prepare(int max_rr, int n_ff, void* stream = nullptr) no
 /// Releases per-(device, stream) hybrid TC side stream, events, and cold scratch for `stream`.
 /// Safe no-op when absent or on non-CUDA builds.
 #if defined(__HIPCC__) || defined(__HIP_PLATFORM_AMD__) || defined(STRATA_USE_HIP) || \
-    defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+    defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 inline void poly_moe_hybrid_tc_release(void*) noexcept {}
 #else
 void poly_moe_hybrid_tc_release(void* stream) noexcept;

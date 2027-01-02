@@ -153,7 +153,7 @@ inline QsaScoreBf16ChunkPlan plan_q4_qsa_score_bf16_chunk(int rows, int max_bloc
 }
 
 #if defined(STRATA_NO_GPU) || defined(STRATA_POLY_NO_SM80_CUDA) || \
-    defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+    defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 
 inline bool q4_qsa_score_bf16_topk_enabled() noexcept { return false; }

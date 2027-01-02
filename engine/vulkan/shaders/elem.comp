@@ -1,0 +1,113 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer A { float a[]; };
+layout(set = 0, binding = 1) buffer B { float b[]; };
+layout(set = 0, binding = 2) buffer C { float c[]; };
+layout(set = 0, binding = 3) buffer D { uint d[]; };
+layout(push_constant) uniform PC {
+    uint ba, bb, bc, bd;
+    int op, n, rows, n_used, g_stride, one_gate, add, y_stride;
+    float p0, p1, p2;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    uint ao = pc.ba >> 2, bo = pc.bb >> 2, co = pc.bc >> 2;
+    if (pc.op == 0) {  // axpy: c = add ? c + a * p0 : a * p0
+        if (i >= uint(pc.n)) return;
+        float v = a[ao + i] * pc.p0;
+        c[co + i] = pc.add != 0 ? c[co + i] + v : v;
+        return;
+    }
+    if (pc.op == 1) {  // swiglu_clamp
+        if (i >= uint(pc.n)) return;
+        float g = min(a[ao + i], pc.p0);
+        float u = clamp(b[bo + i], -pc.p0, pc.p0);
+        c[co + i] = silu(g) * u;
+        return;
+    }
+    if (pc.op == 2) {  // store_f16: a floats -> d halves at pos * n
+        if (i >= uint(pc.n * pc.rows)) return;
+        uint dst = uint(pc.y_stride) + i;  // y_stride holds pos * n
+        store_u16(d, pc.bd, dst, packHalf2x16(vec2(a[ao + i], 0.0)) & 65535u);
+        return;
+    }
+    if (pc.op == 3) {  // mul_sigmoid
+        uint total = uint(pc.rows * pc.n);
+        if (i >= total) return;
+        uint r = i / uint(pc.n), j = i - r * uint(pc.n);
+        uint gi = r * uint(pc.g_stride) + (pc.one_gate != 0 ? 0u : j);
+        a[ao + i] *= sigmoid(b[bo + gi]);
+        return;
+    }
+    if (pc.op == 4) {  // add_bias
+        uint total = uint(pc.rows * pc.n);
+        if (i >= total) return;
+        uint j = i % uint(pc.n);
+        a[ao + i] += b[bo + j];
+        return;
+    }
+    if (pc.op == 5) {  // moe_sum acc += sum_k w[k] * x[k]
+        uint total = uint(pc.rows * pc.n);
+        if (i >= total) return;
+        uint r = i / uint(pc.n), j = i - r * uint(pc.n);
+        uint first = r * uint(pc.n_used);
+        float s = 0.0;
+        for (int k = 0; k < pc.n_used; ++k)
+            s += b[bo + first + uint(k)] * a[ao + (first + uint(k)) * uint(pc.n) + j];
+        c[co + i] += s;
+        return;
+    }
+    if (pc.op == 6) {  // f16_to_f32: d halves -> c floats
+        if (i >= uint(pc.n)) return;
+        c[co + i] = f16_at(d, pc.bd, i);
+        return;
+    }
+    if (pc.op == 7) {  // bf16_to_f32
+        if (i >= uint(pc.n)) return;
+        c[co + i] = bf16_at(d, pc.bd, i);
+        return;
+    }
+    if (pc.op == 8) {  // split_2d: a [rows, n+n_used] -> b [rows,n] and c [rows, n_used]
+        uint width = uint(pc.n + pc.n_used);
+        uint total = uint(pc.rows) * width;
+        if (i >= total) return;
+        uint r = i / width, col = i - r * width;
+        float v = a[ao + i];
+        if (col < uint(pc.n)) b[bo + r * uint(pc.n) + col] = v;
+        else c[co + r * uint(pc.n_used) + (col - uint(pc.n))] = v;
+        return;
+    }
+    if (pc.op == 9) {  // swiglu_clamp_rows: a is [rows, 2n]
+        uint total = uint(pc.rows * pc.n);
+        if (i >= total) return;
+        uint r = i / uint(pc.n), j = i - r * uint(pc.n);
+        float g = min(a[ao + r * uint(2 * pc.n) + j], pc.p0);
+        float u = clamp(a[ao + r * uint(2 * pc.n) + uint(pc.n) + j], -pc.p0, pc.p0);
+        c[co + i] = silu(g) * u;
+        return;
+    }
+    if (pc.op == 10) {  // copy floats a -> c, n values
+        if (i >= uint(pc.n)) return;
+        c[co + i] = a[ao + i];
+        return;
+    }
+    if (pc.op == 12) {  // expert_weights: c[i] *= b[ids[i]]; d holds int ids
+        if (i >= uint(pc.n)) return;
+        c[co + i] *= b[bo + uint(d[(pc.bd >> 2) + i])];
+        return;
+    }
+    if (pc.op == 11) {  // moe_sum_half: d holds halves
+        uint total = uint(pc.rows * pc.n);
+        if (i >= total) return;
+        uint r = i / uint(pc.n), j = i - r * uint(pc.n);
+        uint first = r * uint(pc.n_used);
+        float s = 0.0;
+        for (int k = 0; k < pc.n_used; ++k)
+            s += b[bo + first + uint(k)] * f16_at(d, pc.bd, (first + uint(k)) * uint(pc.n) + j);
+        c[co + i] += s;
+        return;
+    }
+}

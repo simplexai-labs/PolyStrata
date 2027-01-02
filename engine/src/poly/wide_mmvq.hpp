@@ -30,7 +30,7 @@ void set_override(int mode) noexcept;
 /// Enables wide-M fast unmasked tiled K-quant MMA (NTILES=2/4) for ncols > 8.
 bool fast_wide_enabled() noexcept;
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 inline bool fast_wide_explicit_enabled() noexcept { return false; }
 #else
 /// True when STRATA_POLY_WIDE_FAST_N32=1 is explicitly set on CUDA (or overridden via
@@ -49,7 +49,7 @@ bool splitk_enabled() noexcept;
 /// Test override for wide K-quant split_k=2: -1 = default (ON when fast_wide_explicit_enabled()), 0 = OFF, 1 = ON.
 void set_splitk_override(int mode) noexcept;
 
-#if defined(STRATA_USE_HIP) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__) || defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_USE_HIP) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__) || defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 inline bool wide_fast_n64_enabled() noexcept { return false; }
 inline void wide_fast_n64_override(int) noexcept {}
 inline bool wide_fast_n64_gt32_enabled() noexcept { return false; }
@@ -181,7 +181,7 @@ inline int parse_wide_q6k_cpasync_env(const char* v) noexcept {
     return -1;
 }
 
-#if defined(STRATA_USE_HIP) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__) || defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_USE_HIP) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__) || defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 inline bool q6k_cpasync_enabled() noexcept { return false; }
 inline void set_q6k_cpasync_override(int) noexcept {}
 inline bool cg_smemx_enabled() noexcept { return false; }

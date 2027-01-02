@@ -274,7 +274,7 @@ inline constexpr int resolve_nvfp4_ada_solo_prompt_batch(const Nvfp4AdaSoloPbInp
     return in.current_prompt_batch;
 }
 
-#if !defined(STRATA_POLY_NVFP4_ADA) || defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || \
+#if !defined(STRATA_POLY_NVFP4_ADA) || defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || \
     defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 
 inline bool device_supported(int = -1) noexcept { return false; }

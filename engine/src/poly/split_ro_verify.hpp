@@ -33,7 +33,7 @@ inline void split_ro_verify_override(int mode) noexcept {
 inline bool split_ro_verify_enabled() noexcept {
     const int ov = split_ro_verify_override_cell().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static const bool env_on = []() noexcept {
         const char* raw = strata::poly::env::env_str("STRATA_POLY_SPLIT_RO_VERIFY");
         return raw && raw[0] == '1' && parse_split_ro_verify_env(raw);

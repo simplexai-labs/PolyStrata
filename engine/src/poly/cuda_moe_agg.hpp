@@ -152,7 +152,7 @@ constexpr bool cuda_agg_decode_async_return_active(bool async_return_opt, int mi
 
 /// Opt-in check for STRATA_POLY_CUDA_AGG_EMBED_BCAST (explicit env overrides CudaTierDefaults; CUDA/HIP only).
 inline bool cuda_agg_embed_bcast_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (const char* val = strata::poly::env::env_nonempty_str("STRATA_POLY_CUDA_AGG_EMBED_BCAST"))
         return parse_cuda_agg_embed_bcast_env(val);
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
@@ -168,7 +168,7 @@ inline bool cuda_agg_embed_bcast_enabled() noexcept {
 /// Opt-in check for STRATA_POLY_CUDA_AGG_BCO (explicit env overrides CudaTierDefaults on CUDA;
 /// explicit env-only on HIP; disabled on Metal/SYCL).
 inline bool cuda_agg_bco_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const char* raw = strata::poly::env::env_nonempty_str("STRATA_POLY_CUDA_AGG_BCO");
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return resolve_cuda_agg_bco_env(raw, STRATA_CUDA_TIER_BOOL("cuda_agg_bco"));
@@ -180,7 +180,7 @@ inline bool cuda_agg_bco_enabled() noexcept {
 #endif
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// 0-ULP GPU stream broadcast (CUDA/HIP): for t in [0, rows), c in [0, n_streams), d in [0, n_embd),
 /// copies dst[((size_t)t * n_streams + c) * n_embd + d] = src[(size_t)t * n_embd + d] bit-for-bit.
 void broadcast_streams_f32(const float* src, float* dst, int rows, int n_embd, int n_streams, void* stream);

@@ -100,7 +100,7 @@ inline constexpr bool resolve_cuda_sm120_opt_flag(const char* raw_env, bool auto
     return tier_default;
 }
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 
 inline bool cuda_draft_chain_graph_enabled() noexcept { return false; }

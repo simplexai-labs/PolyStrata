@@ -16,7 +16,7 @@
 #include "inkling2.hpp"
 #include "kolibri1.hpp"
 #include "nemochonk.hpp"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include "laguna.hpp"
 #endif
 #include "swa_ring_watermark.hpp"
@@ -646,7 +646,7 @@ struct SaveExtraOnlyTestAccess {
             ko.n_swa_ = 0;
             CHECK(!ko.burst_needs_extra(5), "kolibri1: extra_bytes()==0 -> false");
         }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         {
             Laguna lg;
             lg.n_kv_ = 2;

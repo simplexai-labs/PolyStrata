@@ -11,7 +11,7 @@
 
 namespace strata::poly::muse_prefill_fuse {
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
 
 inline void swiglu_pair_bf16_slice_to_nvfp4(const void*, uint8_t*, uint8_t*, int, int, int, int, int, int, int, float,
                                             void*) {}

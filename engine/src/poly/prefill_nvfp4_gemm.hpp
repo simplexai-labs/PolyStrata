@@ -112,7 +112,7 @@ struct KeepScratchHeadroomThrottle {
     }
 };
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
 
 inline bool device_supported() noexcept { return false; }
 inline int nvfp4_mode() noexcept { return 0; }

@@ -18,7 +18,7 @@
 #include <cstdint>
 #include <cstdlib>
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 #include "cuda_tier_query.hpp"
 #endif
@@ -54,11 +54,11 @@ inline bool draft_head_screen_type_supported(uint32_t gguf_type) noexcept {
     case 12u:  // Q4_K
     case 13u:  // Q5_K
     case 14u:  // Q6_K
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     case 23u:  // IQ4_XS
 #endif
     case 30u:  // BF16
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     case 40u:  // NVFP4
 #endif
         return true;
@@ -128,7 +128,7 @@ inline bool draft_head_screen_enabled() noexcept {
 #elif defined(STRATA_GPU_METAL)
     if (env_v >= 0) return env_v != 0;
     return metal_detail::metal_draft_screen_tier_default();
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (env_v >= 0) return env_v != 0;
     return STRATA_CUDA_TIER_BOOL("draft_screen");
 #else
@@ -242,7 +242,7 @@ void draft_head_screen_sample_topk16(const float* top_val, const int32_t* top_to
 
 #endif  // !STRATA_GPU_METAL
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 
 /// Packs `ncols` top-1 token IDs from `draft_head_screen_topk(..., k=1)` into `Likeliest{tok, 1.0f}` entries
 /// (1-CTA PDL-enabled kernel; graph-capture safe; `out` may be device or mapped pinned host memory).

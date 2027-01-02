@@ -13,7 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__) && !defined(STRATA_NO_GPU)
 #define STRATA_POLY_MUSE_CUDA_KERNELS 1
 #else
@@ -91,7 +91,7 @@ struct MuseCascadeGroup {
 };
 
 // ---- CUDA + HIP cross-TU declarations (inline stubs on Metal / SYCL / GFX906 / NO_GPU) ----
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_NO_GPU)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_NO_GPU)
 
 /// Active state of fast constant-table head_norm_rope (active_cuda_tier_defaults().fast_head_norm_rope or test override).
 bool fast_head_norm_rope_enabled() noexcept;

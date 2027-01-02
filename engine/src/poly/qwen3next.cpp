@@ -9,7 +9,7 @@
 // column is a wrong answer rather than an error, so poly_qwen3next_ba_test checks these indices against the graph.
 #include "qwen3next.hpp"
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include "dense_tc.hpp"
 #endif
 #include "gguf_types.hpp"
@@ -53,7 +53,7 @@ Dev Qwen3Next::ba_half(int il, const char* name, int64_t n_out, bool alpha_half)
     }
     h2d(d.p, q.data(), bytes);
     if (d.type != kTypeF32 && d.type != kTypeBF16) mats_.push_back(d);   // lin()'s, as upload()'s (alloc() frees them)
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (dense_tc_) dense_tc_->note((int) d.type, (int) d.n_in, (int) d.n_out);
 #endif
     return d;

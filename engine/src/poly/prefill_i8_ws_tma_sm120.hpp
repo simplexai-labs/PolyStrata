@@ -59,7 +59,7 @@ inline constexpr bool ws_tma_i8_grid_eligible(int64_t ntok, int total_tiles_128)
     return tok_tiles * static_cast<int64_t>(total_tiles_128) >= 32;
 }
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(GGML_USE_HIP) || defined(__HIPCC__) || defined(STRATA_HIP_GFX906) || \
     defined(__HIP_PLATFORM_AMD__) || defined(STRATA_POLY_NO_WS_TMA_I8)
 inline bool ws_tma_i8_device_supported() noexcept { return false; }

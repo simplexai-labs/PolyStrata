@@ -56,7 +56,7 @@ struct GdnMidChainArgs {
     bool residency_verified = false;   ///< true only when caller verified all_cached() && !split_ (gates rec128)
 };
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__) || \
     defined(STRATA_POLY_NO_SM80_CUDA)
 

@@ -4,7 +4,7 @@
 #include "cuda_hw_topo.hpp"
 #include "cuda_sm120_solo_decode_policy.hpp"
 #include "strata/poly/kernels.hpp"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
 #include "dense_tc.hpp"
 #include "gr_norm_q8_policy.hpp"
 #include "moe_grouped.hpp"
@@ -26,7 +26,7 @@
 
 namespace strata::poly {
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
 
 void Qwen4::prepare_cuda_solo_decode_for_capture() {
 #if !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)

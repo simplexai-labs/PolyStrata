@@ -45,7 +45,7 @@
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
 #endif
-#if defined(__linux__) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if defined(__linux__) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -285,7 +285,7 @@ void Engine::vpool_claim(size_t bytes) {
 }
 
 bool Engine::vpool_split_one_big() {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (pg_big_ == 0 || pg_ == 0 || (pg_big_ % pg_) != 0 || vpool_big_.empty()) return false;
     const size_t ratio = pg_big_ / pg_;
     const CUmemGenericAllocationHandle big_h = (CUmemGenericAllocationHandle) vpool_big_.back();
@@ -354,11 +354,11 @@ bool Engine::vpool_claim_to_budget(size_t margin, size_t limit, size_t& claimed)
             dxgi_ok = true;
             if (claimed == 0) {
                 base_dxgi_usage = usage;
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 if (budget > 0) wddm_claim_budget_b_ = std::max<uint64_t>(wddm_claim_budget_b_, budget);
 #endif
             }
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (!opt_.disable_wddm_cliff_cap && wddm_cliff_cap_ > 0) {
                 if (should_clear_wddm_cliff_cap(true, budget, wddm_cliff_cap_, wddm_cliff_peak_b_)) {
                     wddm_cliff_cap_ = 0;
@@ -404,7 +404,7 @@ bool Engine::vpool_claim_to_budget(size_t margin, size_t limit, size_t& claimed)
         claimed += got_bytes;
         if (got_bytes + pg_ <= room) break;   // the card had no more
     }
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (use_dxgi && wddm_claim_budget_b_ > 0 && (claimed > 0 || wddm_claim_budget_ms_ == 0)) {
         const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -510,7 +510,7 @@ size_t Engine::total_kv_mapped_bytes() const {
 size_t Engine::pool_bytes_total() const {
     return (slab_experts_enabled() ? slab_total_alloc() : arena_.mapped) + vpool_bytes() +
            total_kv_mapped_bytes() + stage_map_.mapped + carry_map_.mapped + prompt_map_.mapped + work_map_.mapped
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
            + cuda_agg_map_.mapped
 #endif
         ;
@@ -845,7 +845,7 @@ VramBudgetSnapshot Engine::query_vram_snapshot(size_t extra_need_bytes, bool for
         std::string why;
         snap.dxgi_valid = query_dxgi_local_budget_win32(
             now_ms, free_b, extra_need_bytes, allow_dxgi_throttle, snap.dxgi_budget_bytes, snap.dxgi_usage_bytes, why);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (snap.dxgi_valid && !vram_physical_ && !opt_.disable_wddm_cliff_cap && wddm_cliff_cap_ > 0) {
             if (should_clear_wddm_cliff_cap(snap.dxgi_valid, snap.dxgi_budget_bytes, wddm_cliff_cap_,
                                             wddm_cliff_peak_b_)) {
@@ -875,7 +875,7 @@ VramBudgetSnapshot Engine::query_vram_snapshot(size_t extra_need_bytes, bool for
 
 bool Engine::probe_wddm_stepwise_recovery(bool raw_ok0, uint64_t& raw_b0, VramBudgetConfig& cfg,
                                           bool& cliff_recovered) {
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!raw_ok0 || !luid_valid_ || vram_physical_) return false;
     uint64_t raw_b = 0, raw_u = 0;
     std::string why;
@@ -905,7 +905,7 @@ size_t Engine::mind_card_vram_release_idle_vpool(VramBudgetConfig& cfg, VramBudg
     if (!(pool_on_ && target > 0 && vpool_bytes() > 0)) {
         return target > released ? target - released : 0;
     }
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!vram_physical_ && luid_valid_ && target > 2 * kArenaPiece) {
         uint64_t raw_b0 = 0, raw_u0 = 0;
         std::string why0;
@@ -945,7 +945,7 @@ void Engine::mind_card_vram_shrink_arena_vram(VramBudgetConfig& cfg, VramBudgetS
                                               size_t& released, size_t& arena_released, bool& cliff_recovered) {
     if (need_arena == 0 || expert_cache_bytes() == 0) return;
     const size_t had = expert_cache_bytes();
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (should_run_wddm_stepwise_shrink(true, slab_experts_enabled(), vram_physical_, luid_valid_, need_arena,
                                         2 * kArenaPiece)) {
         // Stepwise shrink under WDDM (direct VMM and --vram-pool): if DXGI budget snap-collapsed from crossing
@@ -1274,7 +1274,7 @@ bool Engine::ensure_vram_for_kv(size_t more, bool allow_reclaim, int protect_seq
         };
         const auto release_spare_vpool = [&]() {
             if (held || dec.action != VramPressureAction::ShrinkAndFree || vpool_bytes() <= more) return;
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (!vram_physical_ && luid_valid_ && (size_t) dec.shrink_target_bytes > 2 * kArenaPiece) {
                 const uint64_t cliff_cap_before = wddm_cliff_cap_;
                 uint64_t raw_b0 = 0, raw_u0 = 0;
@@ -1365,7 +1365,7 @@ bool Engine::ensure_vram_for_kv(size_t more, bool allow_reclaim, int protect_seq
                 need_pool = more > vpool_bytes() ? more - vpool_bytes() : 0;
                 need_shrink = held ? need_pool : std::max(need_pool, (size_t) dec.shrink_target_bytes);
             }
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             const bool kv_wddm_stepwise =
                 !held && dec.action == VramPressureAction::ShrinkAndFree &&
                 should_run_wddm_stepwise_shrink(true, slab_experts_enabled(), vram_physical_, luid_valid_,
@@ -1626,7 +1626,7 @@ void Engine::vmm_settle() {
 
 // VRAM for the first `bytes` of m, in pieces of at most `piece` bytes.  Throws std::runtime_error.
 void Engine::vmm_map(Mapped& m, size_t bytes, size_t piece, const char* what) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (pool_on_ && pg_big_ > 0) {
         bytes = std::min(up_to(bytes, pg_), m.reserved);
         if (m.mapped >= bytes) return;
@@ -1965,7 +1965,7 @@ size_t Engine::linux_hip_uma_clamp_free(size_t free_b, bool log) const {
 }
 
 size_t Engine::cuda_uma_clamp_free(size_t free_b, size_t total_b) const {
-#if defined(__linux__) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if defined(__linux__) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     if (!vram_physical_ && cuda_detail::cuda_uma_drop_mode() != 0 && cuda_detail::is_cuda_uma(device_)) {
         return cuda_detail::cuda_uma_effective_free_bytes(
             free_b, total_b, strata::core::available_host_bytes(), true);
@@ -1976,7 +1976,7 @@ size_t Engine::cuda_uma_clamp_free(size_t free_b, size_t total_b) const {
     return free_b;
 }
 
-#if defined(__linux__) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if defined(__linux__) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 // On Linux UMA GPUs (AMD iGPU or Linux CUDA UMA), release OS page-cache duplicates of tensors already uploaded
 // into VRAM/GTT. Only touches exact uploaded byte ranges (never touches tok_embd_, PLE tables, or cold uncached CPU experts).
 void Engine::drop_uma_uploaded_pages(bool include_cached_experts) {
@@ -2096,7 +2096,7 @@ size_t Engine::hip_uma_guard_free_bytes(size_t free_b, bool log) const {
 }
 
 size_t Engine::wddm_clamp_free_bytes(size_t free_b) const {
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!pool_on_ && !vram_physical_ && luid_valid_) {
         uint64_t dxgi_b = 0, dxgi_u = 0;
         std::string why;
@@ -2124,7 +2124,7 @@ size_t Engine::wddm_clamp_free_bytes(size_t free_b) const {
 // and rolling back if budget snaps down stops before the paging cliff and learns `wddm_cliff_cap_`.
 size_t Engine::vmm_map_wddm_guarded(Mapped& m, size_t target_bytes, size_t piece, size_t margin_bytes,
                                     const char* what, bool zero_pieces, size_t cliff_margin_bytes) {
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const size_t start_mapped = m.mapped;
     const size_t aligned_target = std::min(up_to(target_bytes, grain_), m.reserved);
     if (aligned_target <= start_mapped) return 0;
@@ -2417,7 +2417,7 @@ Mmq::Work Engine::compute_mmq_work_need() const {
 }
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
 void Engine::reconcile_settled_cuda_mmq() {
     // Sole call site in Engine::load() runs after settled CUDA tier defaults and before
@@ -2688,7 +2688,7 @@ int Engine::slab_grow_to(size_t target_bytes) {
 }
 
 bool Engine::cuda_bmtp_r64_active() const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     return poly::cuda_bmtp_r64_enabled() && cuda_step_r64_active();
 #else
     return false;
@@ -2705,7 +2705,7 @@ int Engine::bmtp_step_row_cap() const {
 
 int Engine::bmtp_draft_budget(int active_seqs) const {
     const int step_cap = bmtp_step_row_cap();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::resolve_cuda_batch_mtp_draft_budget(
         active_seqs, step_cap, opt_.batch_mtp_max_seqs, opt_.batch_mtp_max_seqs_explicit,

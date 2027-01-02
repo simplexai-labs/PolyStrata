@@ -1,0 +1,51 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer Q { float q[]; };
+layout(set = 0, binding = 1) buffer P { float pool[]; };
+layout(set = 0, binding = 2) buffer S { float score[]; };
+layout(set = 0, binding = 3) buffer AT { int atv[]; };
+layout(push_constant) uniform PC {
+    uint bq, bp, bs, bat;
+    int score_stride, max_blocks, idx_heads, idx_dim, idx_block, rows, has_at, pos;
+} pc;
+void main() {
+    uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint total = uint(pc.rows * pc.max_blocks);
+    if (gid >= total) return;
+    uint lane = gl_LocalInvocationID.x;
+    int t = int(gid) / pc.max_blocks;
+    int b = int(gid) - t * pc.max_blocks;
+    int p0 = pc.has_at != 0 ? atv[pc.bat >> 2] : pc.pos;
+    int p = p0 + t;
+    int nv = (p + 1) / pc.idx_block;
+    if (b >= nv) {
+        if (lane == 0u) score[(pc.bs >> 2) + uint(t * pc.score_stride + b)] = uintBitsToFloat(0xff800000u);
+        return;
+    }
+    float total_s = 0.0;
+    if (pc.idx_dim == 128) {
+        uint kbase = (pc.bp >> 2) + uint(b * 128) + lane * 4u;
+        float kx = pool[kbase], ky = pool[kbase + 1u], kz = pool[kbase + 2u], kw = pool[kbase + 3u];
+        for (int h = 0; h < pc.idx_heads; ++h) {
+            uint qbase = (pc.bq >> 2) + uint((t * pc.idx_heads + h) * 128) + lane * 4u;
+            float d = kx * q[qbase] + ky * q[qbase + 1u] + kz * q[qbase + 2u] + kw * q[qbase + 3u];
+            d = subgroup_sum(d);
+            total_s += (d > 0.0 ? d : 0.0);
+        }
+    } else {
+        for (int h = 0; h < pc.idx_heads; ++h) {
+            float d = 0.0;
+            for (int i = int(lane); i < pc.idx_dim; i += 32) {
+                float kb = pool[(pc.bp >> 2) + uint(b * pc.idx_dim + i)];
+                float qh = q[(pc.bq >> 2) + uint((t * pc.idx_heads + h) * pc.idx_dim + i)];
+                d = fma(kb, qh, d);
+            }
+            d = subgroup_sum(d);
+            total_s += (d > 0.0 ? d : 0.0);
+        }
+    }
+    if (lane == 0u)
+        score[(pc.bs >> 2) + uint(t * pc.score_stride + b)] = total_s * inversesqrt(float(pc.idx_dim));
+}

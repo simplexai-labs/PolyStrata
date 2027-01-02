@@ -39,7 +39,7 @@
 #else
 #include "qwen4_kernels.hpp"
 #include "qwen4_lm_head_sm120.hpp"
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
 #include "qwen4_gr_prefill_sm120.hpp"
 #endif
 #endif
@@ -113,7 +113,7 @@ public:
         if (mode > 0) return true;
         return !is_windows || all_experts_cached;
     }
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP))
+#if defined(STRATA_GPU_METAL) || ((!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP))
     int step_multi_max_rows() const override;
 #endif
 #if defined(STRATA_GPU_METAL)
@@ -122,7 +122,7 @@ public:
                            int32_t* out_toks, float* out_probs) override;
     static bool metal_gpu_ple_enabled() noexcept;
     static bool metal_df2_fuse_next_enabled() noexcept;
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static bool cuda_idx_pool_fp16_enabled() noexcept;
     static void cuda_idx_pool_fp16_override(int mode) noexcept;
 #endif
@@ -211,7 +211,7 @@ protected:
     int step_bmtp_gdn_ro_max_rows() const noexcept override;
     void commit_step_ro_verify(const int* seqs, const int* first, const int* kept, const int32_t* tokens,
                                const int64_t* pos0, int n) override;
-#if !defined(STRATA_GPU_SYCL)   // SYCL: no tree verify yet (its kernels have no SYCL code)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))   // SYCL: no tree verify yet (its kernels have no SYCL code)
     bool tree_verify_supported() const override;
     const PolyTreeSpec* block_tree() const override;
     bool tree_verify_active(int t) const override;
@@ -274,7 +274,7 @@ protected:
     void on_eval_abort() override;
     void on_cover(int64_t end) override;
     bool supports_batch_hostkv() const noexcept override {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         return true;
 #else
         return false;
@@ -372,7 +372,7 @@ protected:
 #else
         if (bell_) return false;
         if (whole_rec_ && (bells_on_ || ((full_graph_enabled() || mtp_chain_rec_) && !bell_))) return false;
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (all_card_routed_ && all_cached() && !split_ && !opt_.dump && !ecard_ && !in_read_ && !block_pass_ &&
             d_slots_ != nullptr && card_routes() && n < moe_stage_min_rows() &&
             n * n_used_ <= card_rows())
@@ -402,7 +402,7 @@ protected:
     void save_layer(int il, int64_t pos, uint8_t* dst) override;
     void load_extra(const uint8_t* src, int64_t pos) override;
     void restore_extra_only(const uint8_t* src, int64_t pos) override;
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     bool can_burst_window() const override { return false; }   // as Engine's on SYCL: a burst's rows are a prompt's
 #else
     bool can_burst_window() const override { return !basinkv_on() && !loop_on(); }
@@ -466,14 +466,14 @@ protected:
     void flush_pending_arch_state() override {
 #if defined(STRATA_GPU_METAL)
         flush_metal_pending_lazy_gdn_commit();
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
         flush_pending_lazy_gdn_commit();
 #endif
     }
     bool ro_step_verify_defers_arch_flush() const noexcept override;
     void on_step_windows_ready(const int* seqs, const int* counts, int n, int total_rows, bool will_capture) override;
     void on_step_indirect_launched() noexcept override {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
         lazy_gdn_commit_.commit_consumed();
 #endif
     }
@@ -481,7 +481,7 @@ protected:
     float* agg_tail_state_ptr() override { return gr_inj_ffn_; }
     bool agg_can_defer_tail(int il) const override;
     void agg_set_deferred_tail(bool active, const float* tail_state) override;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     void prepare_cuda_agg_layer_ws_tma(int il) override;
     void clear_cuda_agg_layer_ws_tma(bool free_buf) override;
 #if !defined(STRATA_USE_HIP)
@@ -534,7 +534,7 @@ protected:
                (whole_rec_ || step_parallel_wave_active(n)) && !mtp_chain_rec_ && !bell_ && all_cached() &&
                !opt_.dump && !basinkv_on() && snap_bits_ == 0 && !gelu_ && !(situ_beta_ > 0.f) &&
                sh_fo_ != nullptr && sg_ != nullptr && n >= 1 && n <= 31;
-#elif defined(STRATA_USE_HIP) || !defined(STRATA_GPU_SYCL)
+#elif defined(STRATA_USE_HIP) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         return whole_rec_ && !mtp_chain_rec_ && !bell_ && !rows_of_ && !opt_.dump && n >= 1 &&
                n < moe_stage_min_rows();
 #else
@@ -736,7 +736,7 @@ private:
     void hk_init_state();
     /// Multi-sequence shared host-KV helpers (--batch > 0 + --kv-block-cache on CUDA/HIP)
     void hk_shared_planes(const CacheSlot& S, int seq, Q4HkSharedLayer& L) const;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     bool hk_batch_ready() const noexcept;
     int hk_batch_rows_per_call() const noexcept { return hk_batch_max_rows_; }
     void hk_batch_planes(const CacheSlot& S, Q4HkBatchLayer& L) const;
@@ -750,7 +750,7 @@ private:
     void attn_stream_qsa_batch(Block& B, CacheSlot& S, int seq, int64_t pos, int n, const float* q, float* out,
                                const float* idx_q = nullptr, const void* idx_pool = nullptr,
                                const float* qg = nullptr, void* q8_out = nullptr, bool* gated_done = nullptr);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     void run_cuda_qsa_stream_batch_flat(const Block& B, const CacheSlot& CS, int64_t pos, int n,
                                         const float* q, float* out, const float* iq_base, const void* pool_base,
                                         const float* qg, void* q8_out, bool* gated_done,
@@ -827,7 +827,7 @@ private:
     /// --kv-block-cache's size also while --kv-block-stage-above keeps the cache whole (opt_.kv_block_cache is 0 then)
     int hk_cache() const { return kv_staged_ ? kv_stage_cache_ : opt_.kv_block_cache; }
     int kv_ring_base() const {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (opt_.batch > 0 && opt_.kv_block_cache > 0) {
             return opt_.kv_resident > 0 && opt_.kv_resident < opt_.max_context ? opt_.kv_resident : 0;
         }
@@ -846,7 +846,7 @@ private:
     int kv_ring_alloc() const { return kv_staged_ ? opt_.max_context : kv_ring_base(); }
     /// --kv-block-cache: QSA decode reads cold cells through a VRAM block cache (qwen4_hostkv.cu / Metal file-backed), not a host gather.
     bool hostkv_planned() const {   // the block cache's arrays exist (also while --kv-block-stage-above keeps the cache whole)
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         return false;
 #elif defined(STRATA_GPU_METAL)
         if (kv_cow_pfx_ || !kv_cow_slabs_.empty()) return false;
@@ -859,7 +859,7 @@ private:
 #endif
     }
     bool hostkv_on() const {
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         return false;
 #elif defined(STRATA_GPU_METAL)
         if (kv_cow_pfx_ || !kv_cow_slabs_.empty()) return false;
@@ -872,7 +872,7 @@ private:
 #endif
     }
     bool batch_hostkv_on() const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         return opt_.batch > 0 && hostkv_on();
 #else
         return false;
@@ -942,7 +942,7 @@ private:
     CudaPromptScratchTrimPlan cuda_prompt_scratch_trim_plan() const;
     void gr_up_gate_mean_fallback(const GrWeights& w, void* lo_xq_buf, float* out_mixed, void* out_xq, int n,
                                   const float* r_xn = nullptr);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     /// Opt-in CUDA fused HC/GR norm -> direct q8_planes activation quantization + DenseTc::mul_q8_prepared +
     /// gr_up_fused (STRATA_POLY_GR_NORM_Q8_FUSED=1), skipping dead FP32 gr_xn_ write.
     bool try_gr_norm_q8_fused(const GrWeights& w, float* r_io, const float* block_out, const float* prev_inj,
@@ -1189,7 +1189,7 @@ private:
         return false;
     }
 #endif
-#if defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_METAL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_GPU_METAL)
     int gr_half_type(const Dev& w, int n) const;
     bool gr_no_xn(const GrWeights& w) const;
 #endif
@@ -1288,7 +1288,7 @@ private:
         if (idx_pool_fp16_latched_ >= 0) return idx_pool_fp16_latched_ != 0;
 #if defined(STRATA_GPU_METAL)
         return opt_.metal_optimize && metal_idx_pool_fp16_enabled();
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         return cuda_idx_pool_fp16_enabled();
 #else
         return false;
@@ -1346,12 +1346,12 @@ private:
     static int metal_kv_cold_io_threads() noexcept;
     static bool metal_qsa_hk_qkv_overlap_enabled() noexcept;
     void drop_qwen4_metal_graphs();
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
     static bool cuda_gdn_state_bf16_enabled() noexcept;
     float* ensure_gdn_mma_f32_s();
 #endif
     static bool cuda_draft_graph_enabled() noexcept;
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP))
+#if defined(STRATA_GPU_METAL) || ((!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP))
     void drop_draft_rows_graphs();
 #endif
 
@@ -1387,7 +1387,7 @@ private:
     size_t ple_extra_off_ = 0;
     size_t ple_logical_off_ = 0;
     bool gdn_state_bf16_ = false;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
     float* d_gdn_mma_f32_s_ = nullptr;   ///< lazy reusable FP32 scratch [v_heads * s_dim * s_dim] for BF16 prefill bridge
     size_t d_gdn_mma_f32_s_elems_ = 0;
 #endif
@@ -1565,7 +1565,7 @@ private:
     CudaHkFlatStore hk_flat_;            ///< batch host-KV: ephemeral shared flat NVFP4 prefill buffers (sm120-96g)
     HkEpochTable hk_epochs_;             ///< batch host-KV: monotonic per-sequence epoch tags (1..4095)
     uint32_t* d_seq_epoch_ = nullptr;    ///< batch host-KV: fixed-address device epoch array [n_seq] (graph-safe)
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     // Opt-in batched multi-sequence shared host-KV (STRATA_POLY_BATCH_HK_SEG=1; 0 B when OFF).
     uint8_t* const** d_hk_seq_chunks_ = nullptr;  ///< [n_mirror_slots * 4 * n_seq] fixed-address device chunk table ptrs
     int hk_seq_chunks_slots_ = 0;
@@ -1983,7 +1983,7 @@ private:
     bool df2_mega_inflight_ = false;
     QsaSegSlot* d_seg_slots_ = nullptr;
     int seg_slot_stride_ = 0;
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     bool step_multi_seg_max_room_ok(int R) const noexcept;
     Q4StepIndirectMeta* d_step_indirect_meta_ = nullptr;
     Q4StepIndirectMeta* h_step_meta_ = nullptr;
@@ -2028,11 +2028,11 @@ private:
     bool cuda_gdn_mid_flags_ready_ = false;
     std::vector<void*> q8_pretransposed_scale_bufs_;
     std::unique_ptr<GrPrefillSm120Cache> gr_prefill_sm120_;
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     bool step_multi_seg_max_room_ok(int R) const noexcept;
 #endif
     void sync_seg_slots_table();
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     bool draft_graph_ = false;
     bool draft_graph_failed_ = false;
     std::map<DraftGraphKey, void*> draft_graphs_;
@@ -2050,7 +2050,7 @@ private:
     float* gdn_ro_buf_ = nullptr;
     Q4GdnRoLayer* d_gdn_ro_ = nullptr;
     std::vector<Q4GdnRoLayer> h_gdn_ro_;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     struct GdnRoOff {
         size_t past_off = 0;
         size_t state_off = 0;
@@ -2064,12 +2064,12 @@ private:
 #if defined(STRATA_GPU_METAL)
     std::vector<Q4GdnRoSeqLayer> h_gdn_ro_seq_;
 #endif
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP))
+#if defined(STRATA_GPU_METAL) || ((!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP))
     bool ro_verify_seqs_active(int total_rows) const override;
     void commit_ro_verify_seqs(const int* seqs, const int* first, const int* keep, int n_seqs) override;
 #endif
     float* ple_ro_in_ = nullptr;
-#if !defined(STRATA_GPU_SYCL)   // SYCL: no tree verify yet
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))   // SYCL: no tree verify yet
     void refresh_kv_compact_table();
     bool tree_en_ = false;
     bool tree_force_ = false;
@@ -2145,7 +2145,7 @@ private:
     int64_t dmtp_slice_rows_ = 0;
     int64_t df2_slice_rows_ = 0;
 #endif
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP))
+#if defined(STRATA_GPU_METAL) || ((!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP))
     // Graph-captured draft_rows_of() cache (Metal STRATA_METAL_MTP_CHAIN=1, CUDA STRATA_POLY_CUDA_DRAFT_GRAPH=1)
     std::map<std::vector<int>, void*> draft_rows_graphs_;
     std::map<std::vector<int>, uint32_t> draft_rows_graph_seen_;
@@ -2188,7 +2188,7 @@ private:
     static constexpr int kBatchRoMaxRows = 31;   ///< strictly < kStageRows (32) for whole-step CUDA graph capture
 #endif
     bool cuda_chain_mtp_ro_needed() const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
         return cuda_batch_mtp_cfg_.enabled() && opt_.batch > 0 && batch_mtp_enabled() && draft_ && block_layer_ &&
                !block_guess_ && !own_blocks() && opt_.draft_model.empty() && !next_ && !split_ && !Engine::pass_ &&
                !loop_on() && !opt_.basinkv && kv_ring() == 0 && s_dim_ == 128;
@@ -2199,7 +2199,7 @@ private:
     int batch_ro_max_rows() const noexcept {
 #if defined(STRATA_USE_HIP)
         return kBatchRoMaxRows;
-#elif !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#elif !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (cuda_chain_mtp_ro_needed() && !supports_batch_df2()) {
             const int max_rows = cuda_batch_mtp_max_rows();
             const int eff_rows = (rows_ > 0) ? rows_ : max_rows;
@@ -2222,7 +2222,7 @@ private:
     bool batch_df2_on_ = false;
     float* batch_gdn_ro_buf_ = nullptr;
     void maybe_alloc_bmtp_gdn_ro_post_cache();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     bool bmtp_gdn_ro_layout_ok() const noexcept;
     bool alloc_batch_gdn_ple_ro_stash(int max_rows, bool check_vram_headroom, size_t* out_bytes = nullptr);
     std::vector<Q4BatchGdnRoLayer> h_batch_gdn_ro_;
@@ -2237,7 +2237,7 @@ private:
     void flush_pending_lazy_gdn_commit();
 #endif
 #endif
-#if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP))
+#if defined(STRATA_GPU_METAL) || ((!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP))
     GdnLazyCommitState lazy_gdn_commit_;
 #endif
 #if defined(STRATA_GPU_METAL)
@@ -2273,7 +2273,7 @@ private:
     float* d_batch_df2_step_taps_ = nullptr;
     std::vector<int64_t> df2_slot_synced_pos_;
     std::vector<int64_t> df2_slot_warm_tokens_;
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     struct Df2RingSnap {
         uint64_t key = 0;
         int64_t pos = -1;

@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer F { float factor[]; };
+layout(push_constant) uniform PC {
+    uint bx, bf;
+    int ld, width, rows;
+} pc;
+shared float part[256];
+void main() {
+    int r = int(gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x);
+    if (r >= pc.rows) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint base = (pc.bx >> 2) + uint(r * pc.ld);
+    float most = 0.0;
+    int ng = pc.width / 16;
+    for (int g = int(tid); g < ng; g += 256) {
+        float s = 0.0, big = 0.0;
+        for (int j = 0; j < 16; ++j) {
+            float v = x[base + uint(g * 16 + j)];
+            s += v;
+            big = max(big, abs(v));
+        }
+        most = max(most, max(2.0 * abs(s), big / 64.0));
+    }
+    part[tid] = most;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) part[tid] = max(part[tid], part[tid + s]);
+        barrier();
+    }
+    float m = part[0];
+    int k = m > 32768.0 ? int(ceil(log2(m / 32768.0))) : 0;
+    if (tid == 0u) factor[(pc.bf >> 2) + uint(r)] = exp2(float(k));
+    if (k == 0) return;
+    float scale = exp2(float(-k));
+    for (int i = int(tid); i < pc.width; i += 256) x[base + uint(i)] *= scale;
+}

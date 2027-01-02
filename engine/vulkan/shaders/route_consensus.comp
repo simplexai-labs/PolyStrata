@@ -1,0 +1,127 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 512) in;
+layout(set = 0, binding = 0) buffer LG { float logits[]; };
+layout(set = 0, binding = 1) buffer SL { uint slots[]; };
+layout(set = 0, binding = 2) buffer IDS { int ids[]; };
+layout(set = 0, binding = 3) buffer W { float w[]; };
+layout(push_constant) uniform PC {
+    uint blg, bsl, bi, bw;
+    int n_expert, n_used, rows, has_slots, bias_from_rank, norm;
+    float in_scale, vram_bias, consensus_bias, w_scale;
+} pc;
+shared uint forced[16];
+shared float raw[16][512];
+shared float pick[16][512];
+shared int chosen[16][32];
+shared float wt[16][32];
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    if (tid < 16u) forced[tid] = 0u;
+    barrier();
+    int row = int(tid) / 32;
+    int lane = int(tid) - row * 32;
+    int k0 = pc.bias_from_rank < 0 ? 0 : (pc.bias_from_rank < pc.n_used ? pc.bias_from_rank : pc.n_used);
+    if (row < pc.rows) {
+        uint lo = (pc.blg >> 2) + uint(row * pc.n_expert);
+        for (int e = lane; e < pc.n_expert; e += 32) {
+            float v = logits[lo + uint(e)] * pc.in_scale;
+            raw[row][e] = v;
+            pick[row][e] = v;
+        }
+        for (int e = pc.n_expert + lane; e < 512; e += 32) {
+            raw[row][e] = -3.402823e38;
+            pick[row][e] = -3.402823e38;
+        }
+    }
+    barrier();
+    if (row < pc.rows) {
+        for (int j = 0; j < k0; ++j) {
+            float best = -3.402823e38;
+            int at = pc.n_expert;
+            for (int e = 0; e < pc.n_expert; ++e) {
+                float sc = pick[row][e];
+                if (sc > best || (sc == best && e < at)) {
+                    best = sc;
+                    at = e;
+                }
+            }
+            if (at >= pc.n_expert) at = j < pc.n_expert ? j : 0;
+            if (lane == 0) {
+                chosen[row][j] = at;
+                wt[row][j] = raw[row][at];
+                pick[row][at] = -3.402823e38;
+                uint slo = (pc.bsl >> 2) + uint(at) * 2u;
+                bool live = pc.has_slots != 0 && (slots[slo] != 0u || slots[slo + 1u] != 0u);
+                if (!live) atomicOr(forced[at >> 5], 1u << (at & 31));
+            }
+            barrier();
+        }
+    }
+    barrier();
+    if (row < pc.rows) {
+        for (int e = lane; e < pc.n_expert; e += 32) {
+            bool taken = false;
+            for (int j = 0; j < k0; ++j) if (chosen[row][j] == e) taken = true;
+            if (taken) {
+                pick[row][e] = -3.402823e38;
+            } else {
+                uint slo = (pc.bsl >> 2) + uint(e) * 2u;
+                bool live = pc.has_slots != 0 && (slots[slo] != 0u || slots[slo + 1u] != 0u);
+                float bonus = 0.0;
+                if (live) bonus = pc.vram_bias;
+                else if (((forced[e >> 5] >> (e & 31)) & 1u) != 0u) bonus = pc.consensus_bias;
+                pick[row][e] = raw[row][e] + bonus;
+            }
+        }
+    }
+    barrier();
+    if (row < pc.rows && lane == 0) {
+        for (int j = k0; j < pc.n_used; ++j) {
+            float best = -3.402823e38;
+            int at = pc.n_expert;
+            for (int e = 0; e < pc.n_expert; ++e) {
+                float sc = pick[row][e];
+                if (sc > best || (sc == best && e < at)) {
+                    best = sc;
+                    at = e;
+                }
+            }
+            if (at >= pc.n_expert) at = j < pc.n_expert ? j : 0;
+            chosen[row][j] = at;
+            wt[row][j] = raw[row][at];
+            pick[row][at] = -3.402823e38;
+        }
+        if (k0 > 0 && k0 < pc.n_used) {
+            for (int a = k0; a < pc.n_used; ++a) {
+                for (int b = a + 1; b < pc.n_used; ++b) {
+                    float va = raw[row][chosen[row][a]];
+                    float vb = raw[row][chosen[row][b]];
+                    if (vb > va || (vb == va && chosen[row][b] < chosen[row][a])) {
+                        int ti = chosen[row][a];
+                        chosen[row][a] = chosen[row][b];
+                        chosen[row][b] = ti;
+                    }
+                }
+                wt[row][a] = raw[row][chosen[row][a]];
+            }
+        }
+        float mx_c = -3.402823e38;
+        for (int j = 0; j < pc.n_used; ++j)
+            if (!isinf(wt[row][j]) && !isnan(wt[row][j])) mx_c = max(mx_c, wt[row][j]);
+        float sum = 0.0;
+        for (int j = 0; j < pc.n_used; ++j) {
+            float wc = (!isinf(wt[row][j]) && !isnan(wt[row][j]) && !isinf(mx_c) && !isnan(mx_c)) ? exp(wt[row][j] - mx_c) : 0.0;
+            wt[row][j] = wc;
+            sum += wc;
+        }
+        for (int j = 0; j < pc.n_used; ++j) {
+            float v = wt[row][j];
+            if (pc.norm != 0) v /= max(sum, 6.103515625e-5);
+            if (pc.w_scale != 0.0) v *= pc.w_scale;
+            ids[(pc.bi >> 2) + uint(row * pc.n_used + j)] = chosen[row][j];
+            w[(pc.bw >> 2) + uint(row * pc.n_used + j)] = v;
+        }
+    }
+}

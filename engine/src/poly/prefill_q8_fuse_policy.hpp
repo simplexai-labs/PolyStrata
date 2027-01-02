@@ -67,7 +67,7 @@ inline void prefill_q8_fuse_override(int mode) noexcept {
 /// Process-level switch for CUDA prefill zero-roundtrip q8_planes fusions
 /// (STRATA_POLY_CUDA_PREFILL_FUSE_Q8P; explicit env overrides CudaTierDefaults). Compiles to false on Metal, SYCL, and HIP.
 inline bool prefill_q8_fuse_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     const int ov = detail::prefill_q8_fuse_override_slot().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
@@ -121,7 +121,7 @@ inline int prefill_bf16_act_env_state() noexcept {
 /// STRATA_POLY_CUDA_PREFILL_BF16_ACT=0|false|off|no, prefill_bf16_act_override(0), or STRATA_CUDA_AUTOTUNE=0.
 /// Compiles to true on Metal, SYCL, and HIP.
 inline bool prefill_bf16_act_explicit_off() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     const int ov = detail::prefill_bf16_act_override_slot().load(std::memory_order_relaxed);
     if (ov >= 0) return ov == 0;
@@ -136,7 +136,7 @@ inline bool prefill_bf16_act_explicit_off() noexcept {
 /// (STRATA_POLY_CUDA_PREFILL_BF16_ACT; explicit env overrides CudaTierDefaults; requires prefill_q8_fuse_enabled();
 /// forced OFF atomically when STRATA_CUDA_AUTOTUNE=0). Compiles to false on Metal, SYCL, and HIP.
 inline bool prefill_bf16_act_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     if (!prefill_q8_fuse_enabled()) return false;
     const int ov = detail::prefill_bf16_act_override_slot().load(std::memory_order_relaxed);

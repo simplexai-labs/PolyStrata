@@ -1,16 +1,20 @@
 name: Backend compile checks
 
-# Compile and link every engine backend with a pinned toolchain, without a GPU: nothing is run, so a call into a kernel that only
-# exists for another backend (or an API a toolkit version dropped) fails here instead of on a user's machine.  Hardware runs are separate.
+# Compile and link every engine backend with a pinned toolchain, without a GPU.  CUDA, HIP, SYCL and Metal jobs do not run the
+# binaries: a call into a kernel that only exists for another backend (or an API a toolkit version dropped) fails here instead of
+# on a user's machine.  Vulkan jobs also run the CPU tests.  Hardware runs are separate.
 #   CUDA 12.9 and 13.0   nvidia/cuda devel container   target strata (no MMQ, the default) (CMake preset cuda-compile)
 #   HIP (ROCm 7.2)       rocm/dev container            target strata                      (CMake preset hip-compile)
 #   SYCL (oneAPI 2026.1) ubuntu + Intel's apt repo     target strata of engine/sycl/             (the commands of tools/packaging/build_sycl_linux.sh)
 #                                                      and every target of engine/sycl/ with -DSTRATA_SYCL_POLY=ON (strata-poly, its tests: docs/INTEL.md)
+#   Vulkan (SDK 1.4.370.0) ubuntu-24.04 and Windows    strata-poly and CPU/GPU test binaries of engine/vulkan/;
+#                                                      then the CPU tests poly_vk_caps and poly_grammar_test. GPU tests are not run.
 #   Metal                macOS runner                  target strata                      (engine/metal/)
 # ggml comes from the vendored engine/third_party/strata-ggml (frozen at llama.cpp's pin), the same tree the release builds use: nothing is downloaded.
 # Architectures are fewer than the release package's (compile time); the flags that decide which sources and defines are built are the release's.
 # On a pull request the jobs run only when it is not a draft and carries the label run-backends, scoped to affected backends via the fail-closed
-# `changes` job so backend-specific PRs do not block shared macOS/Linux runners.  A push to main or workflow_dispatch always runs all 6 backends.
+# `changes` job so backend-specific PRs do not block shared macOS/Linux runners.  A push to main or workflow_dispatch always runs all backends.
+# Ubuntu 24.04's packaged glslc is too old for GL_EXT_integer_dot_product, so the Vulkan jobs pin LunarG SDK 1.4.370.0.
 
 on:
   push:
@@ -26,6 +30,7 @@ on:
       - engine/third_party/**
       - engine/sycl/**
       - engine/metal/**
+      - engine/vulkan/**
       - terminal/setup.py
       - terminal/tools/vision/**
       - tools/packaging/build_cuda_linux.sh
@@ -44,6 +49,7 @@ on:
       - engine/third_party/**
       - engine/sycl/**
       - engine/metal/**
+      - engine/vulkan/**
       - terminal/setup.py
       - terminal/tools/vision/**
       - tools/packaging/build_cuda_linux.sh
@@ -78,6 +84,7 @@ jobs:
       backend_cuda: ${{ steps.classify.outputs.backend_cuda }}
       backend_hip: ${{ steps.classify.outputs.backend_hip }}
       backend_sycl: ${{ steps.classify.outputs.backend_sycl }}
+      backend_vulkan: ${{ steps.classify.outputs.backend_vulkan }}
       backend_metal_strata: ${{ steps.classify.outputs.backend_metal_strata }}
       backend_metal_poly: ${{ steps.classify.outputs.backend_metal_poly }}
       summary: ${{ steps.classify.outputs.summary }}
@@ -259,6 +266,88 @@ jobs:
       - name: Cache statistics
         if: ${{ always() }}
         run: ccache -s | head -8
+
+  vulkan-linux:
+    needs: [changes]
+    name: Vulkan Linux SDK 1.4.370.0
+    if: ${{ (github.event_name != 'pull_request' || (!github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'run-backends') && (github.event.action != 'labeled' || github.event.label.name == 'run-backends'))) && (github.event_name != 'pull_request' || needs.changes.outputs.backend_vulkan != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VULKAN_SDK_VERSION: 1.4.370.0
+      VULKAN_SDK_SHA256: bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake ninja-build g++ libvulkan-dev curl xz-utils
+      - name: Cache LunarG Vulkan SDK
+        id: vk-sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vulkan-sdk
+          key: vulkan-sdk-linux-${{ env.VULKAN_SDK_VERSION }}-${{ env.VULKAN_SDK_SHA256 }}
+      - name: LunarG Vulkan SDK 1.4.370.0
+        if: steps.vk-sdk.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ runner.temp }}/vulkan-sdk"
+          curl -fsSL "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz" -o "${{ runner.temp }}/vulkan-sdk.tar.xz"
+          echo "${VULKAN_SDK_SHA256}  ${{ runner.temp }}/vulkan-sdk.tar.xz" | sha256sum -c -
+          tar -xf "${{ runner.temp }}/vulkan-sdk.tar.xz" -C "${{ runner.temp }}/vulkan-sdk"
+      - name: Configure and build engine/vulkan
+        shell: bash
+        run: |
+          export VULKAN_SDK="${{ runner.temp }}/vulkan-sdk/${VULKAN_SDK_VERSION}/x86_64"
+          export PATH="${VULKAN_SDK}/bin:${PATH}"
+          export LD_LIBRARY_PATH="${VULKAN_SDK}/lib:${LD_LIBRARY_PATH:-}"
+          glslc --version
+          cmake -S engine/vulkan -B build-poly-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-poly-vulkan --target strata-poly poly_vk_caps_test poly_grammar_test strata_vk_probe poly_vk_kernel_test -j "$(nproc)"
+      - name: Run CPU tests
+        run: |
+          ./build-poly-vulkan/poly_vk_caps_test
+          ./build-poly-vulkan/poly_grammar_test
+
+  vulkan-windows:
+    needs: [changes]
+    name: Vulkan Windows SDK 1.4.370.0
+    if: ${{ (github.event_name != 'pull_request' || (!github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'run-backends') && (github.event.action != 'labeled' || github.event.label.name == 'run-backends'))) && (github.event_name != 'pull_request' || needs.changes.outputs.backend_vulkan != 'false') }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      VULKAN_SDK_VERSION: 1.4.370.0
+      VULKAN_SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: LunarG Vulkan SDK 1.4.370.0
+        shell: powershell
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          curl.exe -fsSL "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe" -o $installer
+          $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+          if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "Vulkan SDK SHA256 mismatch: $hash" }
+          $p = Start-Process -FilePath $installer -ArgumentList "--accept-licenses","--default-answer","--confirm-command","install" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed: $($p.ExitCode)" }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw "glslc missing under $sdk" }
+          Add-Content -Path $env:GITHUB_ENV -Value "VULKAN_SDK=$sdk"
+      - name: Configure and build engine/vulkan
+        shell: powershell
+        run: |
+          cmake -S engine/vulkan -B build-poly-vulkan -G "Visual Studio 17 2022" -A x64
+          cmake --build build-poly-vulkan --config Release --target strata-poly poly_vk_caps_test poly_grammar_test strata_vk_probe poly_vk_kernel_test
+      - name: Run CPU tests
+        shell: powershell
+        run: |
+          .\build-poly-vulkan\Release\poly_vk_caps_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build-poly-vulkan\Release\poly_grammar_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   metal:
     needs: [changes]

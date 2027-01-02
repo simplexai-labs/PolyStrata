@@ -146,7 +146,7 @@ inline constexpr bool resolve_cuda_gdn_mid_chain(const char* raw_env, bool autot
     return (tri >= 0) ? (tri != 0) : tier_default;
 }
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 
 inline bool cuda_window_full_graph_enabled() noexcept { return false; }

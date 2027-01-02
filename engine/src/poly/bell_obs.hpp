@@ -96,7 +96,7 @@ inline bool bell_spin_backoff_enabled() noexcept {
         return parse_bell_spin_backoff_env(v) ? 1 : 0;
     }();
     if (env >= 0) return env != 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::active_cuda_tier_defaults().bell_spin_backoff;
 #else

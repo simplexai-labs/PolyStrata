@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer W { float w[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
+layout(push_constant) uniform PC {
+    uint bx, bw, by;
+    int n, rows, y_stride, has_w;
+    float eps;
+} pc;
+shared float part[32];
+void main() {
+    uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= uint(pc.rows)) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint xo = pc.bx >> 2, wo = pc.bw >> 2, yo = pc.by >> 2;
+    float ss = 0.0;
+    for (int i = int(tid); i < pc.n; i += 256) {
+        float v = x[xo + row * uint(pc.n) + uint(i)];
+        ss += v * v;
+    }
+    ss = subgroup_sum(ss);
+    if (subgroupElect()) part[gl_SubgroupID] = ss;
+    barrier();
+    if (tid == 0u) {
+        float t = 0.0;
+        uint nsg = (256u + gl_SubgroupSize - 1u) / gl_SubgroupSize;
+        for (uint i = 0u; i < nsg; ++i) t += part[i];
+        part[0] = t;
+    }
+    barrier();
+    float inv = inversesqrt(part[0] / float(pc.n) + pc.eps);
+    int stride = pc.y_stride > 0 ? pc.y_stride : pc.n;
+    for (int i = int(tid); i < pc.n; i += 256) {
+        float v = x[xo + row * uint(pc.n) + uint(i)] * inv;
+        if (pc.has_w != 0) v *= w[wo + uint(i)];
+        y[yo + row * uint(stride) + uint(i)] = v;
+    }
+}

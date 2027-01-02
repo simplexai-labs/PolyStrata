@@ -9,7 +9,7 @@
 #include "qwen4_qsa_score_bf16_topk.hpp"
 #include "qwen4_qsa_score_v3_ldm.hpp"
 #include "runtime.hpp"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 #include "dense_tc.hpp"
 #include "prefill_q8_fuse_policy.hpp"
 #include "prefill_q8_gemm.hpp"
@@ -26,7 +26,7 @@ namespace strata::poly {
 namespace {
 
 size_t cuda_qsa_device_l2_bytes() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
@@ -147,7 +147,7 @@ bool Qwen4::try_cuda_qsa_decoupled_select(const Block& B, const void* pool_base,
     return true;
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 void Qwen4::run_cuda_qsa_stream_batch_flat(const Block& B, const CacheSlot& CS, int64_t pos, int n,
                                            const float* q, float* out, const float* iq_base, const void* pool_base,
                                            const float* qg, void* q8_out, bool* gated_done,
@@ -184,7 +184,7 @@ void Qwen4::run_cuda_qsa_stream_batch_flat(const Block& B, const CacheSlot& CS, 
 }
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
 bool Qwen4::try_cuda_batch_hk_attn_run_stream(Block& B, CacheSlot& S, int slot_idx, int64_t pos,
                                               int64_t first, int n, const int32_t* axes, bool q_wo) {
     if (!batch_hostkv_on() || B.idx_block <= 0) return false;
