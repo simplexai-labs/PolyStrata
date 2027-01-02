@@ -449,7 +449,7 @@ void warm_iq_types_batch_impl(const std::vector<int>& req_types) {
                 auto* p = strata::poly::metal_detail::pipeline(lib, src.c_str(), kname, err, false);
                 return (p != nullptr && gpu::metal::max_threads(p) >= min_th) ? p : nullptr;
             };
-            set.gu_r1 = load_one("gu_r1", 128u);
+            set.gu_r1 = load_one("gu_r1", 256u);
             set.gu_r8 = load_one("gu_r8", 256u);
             set.gu_mb = load_one("gu_mb", 256u);
             set.dn_r1 = load_one("dn_r1", 128u);
@@ -467,7 +467,7 @@ void warm_iq_types_batch_impl(const std::vector<int>& req_types) {
 MTL::ComputePipelineState* moe_a10_iq_gu_pipe(int gu_type, int n_tok, uint32_t& out_th) noexcept {
     if (!moe_a10_is_lowbit_type(gu_type)) return nullptr;
     auto pick = [&](const IqPipeSet& s) -> MTL::ComputePipelineState* {
-        if (n_tok <= 1) { out_th = 128u; return s.gu_r1; }
+        if (n_tok <= 1) { out_th = 256u; return s.gu_r1; }
         if (n_tok <= 8) { out_th = 256u; return s.gu_r8; }
         out_th = 256u;
         return s.gu_mb;

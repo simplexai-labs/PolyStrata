@@ -836,7 +836,7 @@ static inline void iq_dn_simt_m1_32(device const uchar* w_base,
 // ---- 4. Standalone 3-Regime Entry Points: GU (16 cols/TG) & Down (32 cols/TG, 100% 4-SG Active) --------------------
 // ====================================================================================================================
 
-// ---- GU Regime 1 (n_tok == 1 / No-Draft): 128 th / 4 SGs, 0 B TGSM, 0 NAX, 8x x reuse ----
+// ---- GU Regime 1 (n_tok == 1 / No-Draft): 256 th / 8 SGs, 0 B TGSM, 0 NAX, NR=2 low-reg ----
 template <int FMT>
 kernel void poly_a10_moe_iq_gu_r1(constant MoeA10Args& a [[buffer(0)]],
                                   uint2 tg [[threadgroup_position_in_grid]],
@@ -860,7 +860,7 @@ kernel void poly_a10_moe_iq_gu_r1(constant MoeA10Args& a [[buffer(0)]],
     device half*        h_ptr     = static_cast<device half*>(a.p[3]) + ulong(s0) * ulong(a.no);
 
     for (int r = 0; r < m; ++r) {
-        iq_gu_simt_m1<FMT, 4>(wg_base, wu_base, a.row_bytes, x_base, grp->member[s0 + r], a.n_used,
+        iq_gu_simt_m1<FMT, 8>(wg_base, wu_base, a.row_bytes, x_base, grp->member[s0 + r], a.n_used,
                               h_ptr + ulong(r) * ulong(a.no), a.ni, a.no, n0, sg, lane);
     }
 }
