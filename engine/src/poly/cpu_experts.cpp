@@ -22,6 +22,7 @@
 #endif
 
 #include "strata/platform/cpu_relax.hpp"
+#include "cpu_seq.hpp"
 #include "strata/quant/act.hpp"
 #include "strata/quant/dot.hpp"
 #include "strata/quant/fp16.hpp"
@@ -1145,6 +1146,28 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
     const size_t h_lut_b = any_lut_d ? Q::tmac_lut_bytes(n_ff) : 0;
     const size_t h_blk_d = any_lut_d ? Q::tmac_lut_blocks(n_ff, lut_d_grp) : 0;
 
+    // Rows one after the other, as memory gives them fastest (cpu_seq.hpp), for up to four tokens (a step with
+    // drafts).  A batch takes the kernels that multiply them all, where there are some
+#ifdef STRATA_POLY_HAVE_CPU_NEMO_X4
+    const auto seq_of = [&](int type, const Rows& t, int n_row, bool lut) {
+        return lut || ungated_sqrelu || use_scales || (type == (int) Q::Type::Q4_K || type == (int) Q::Type::IQ4_XS ? t.act_type != (int) Q::Type::Q8_K || n_row % 256
+                                                                                            : t.act_type != (int) Q::Type::Q8_0 || n_row % 64) ||
+                       (rows > 4 && t.dots) ? CpuSeq{} : cpu_seq(type);
+    };
+    const CpuSeq sg = seq_of(gu_type, tg, n_embd, any_lut_gu), su = u_type == gu_type ? sg : seq_of(u_type, tu, n_embd, any_lut_gu), sd = seq_of(d_type, td, n_ff, any_lut_d);
+#else
+    const CpuSeq sg, su, sd;
+#endif
+    const auto line = [](std::vector<uint8_t>& v, size_t bytes) {   // bytes of v from a cache line on
+        if (v.size() < bytes + 64) v.resize(bytes + 64);
+        return (uint8_t*) (((uintptr_t) v.data() + 63) & ~(uintptr_t) 63);
+    };
+    const size_t sg_b = sg ? sg.bytes(n_embd) : 0, su_b = su ? su.bytes(n_embd) : 0, sd_b = sd ? sd.bytes(n_ff) : 0;
+    static thread_local std::vector<uint8_t> seq_g, seq_u, seq_d;
+    uint8_t* const sgp = sg ? line(seq_g, (size_t) rows * sg_b) : nullptr;
+    uint8_t* const sup = !su ? nullptr : u_type == gu_type ? sgp : line(seq_u, (size_t) rows * su_b);
+    uint8_t* const sdp = sd ? line(seq_d, (size_t) n * sd_b) : nullptr;
+
     // The workers get these through the pointers below: a thread_local named in their code would be their own.
     static thread_local std::vector<uint8_t> act, act_u, hq;
     static thread_local std::vector<uint8_t> x_lut, x_lut_u, h_lut;
@@ -1208,6 +1231,8 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
         if (any_raw_gu) {
             act_from(xt, actp + (size_t) t * a_bytes, n_embd);
             if (own_act) au_from(xt, actup + (size_t) t * au_bytes, n_embd);
+            if (sg) sg.prepare(n_embd, actp + (size_t) t * a_bytes, sgp + (size_t) t * sg_b);
+            if (su && sup != sgp) su.prepare(n_embd, actup + (size_t) t * (own_act ? au_bytes : a_bytes), sup + (size_t) t * su_b);
         }
         if (any_lut_gu) {
             Q::tmac_build_lut(xt, n_embd, lut_g_grp, xlutp + (size_t) t * x_lut_b, xlscp + (size_t) t * x_blk_g,
@@ -1401,7 +1426,11 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                         sds[k] = use_x2_up ? sdlp + (size_t) row * (size_t) nb_lat * 32 : nullptr;
                     }
                     if (!ungated_sqrelu) {
-                        if (nvfp4_gu) {
+                        if (sg) {
+                            for (int k = 0; k < m; ++k)
+                                sg.rows(n_embd, span, e.gate + (size_t) rb * gu_row, gu_row,
+                                        sgp + (size_t) experts[byp[i + k]].row * sg_b, &gs_tile[0][k], kUses);
+                        } else if (nvfp4_gu) {
                             cpu_nvfp4_avx512_rows(n_embd, span, m, &gs_tile[0][0], kUses,
                                                   e.gate + (size_t) rb * gu_row, gu_row, as);
                         } else if (iq3_fast_gu && cpu_iq3_fast_vbmi_supported(gu_type, m)) {
@@ -1420,7 +1449,11 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                             }
                         }
                     }
-                    if (nvfp4_u) {
+                    if (su) {
+                        for (int k = 0; k < m; ++k)
+                            su.rows(n_embd, span, e.up + (size_t) rb * u_row, u_row,
+                                    sup + (size_t) experts[byp[i + k]].row * su_b, &us_tile[0][k], kUses);
+                    } else if (nvfp4_u) {
                         cpu_nvfp4_avx512_rows(n_embd, span, m, &us_tile[0][0], kUses, e.up + (size_t) rb * u_row,
                                               u_row, aus);
                     } else if (iq3_fast_u && cpu_iq3_fast_vbmi_supported(u_type, m)) {
@@ -1496,6 +1529,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                 } else {
                     uint8_t* hq_dst = hqp + (size_t) j * h_bytes;
                     hq_from(hp + (size_t) j * n_ff, hq_dst, n_ff);
+                    if (sd) sd.prepare(n_ff, hq_dst, sdp + (size_t) j * sd_b);
                     if (hmaskp) {
                         if (i1 - i0 == 1) {
                             if (td.act_type == (int) Q::Type::Q8_K)
@@ -1622,6 +1656,11 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
         for (int u = 0; u < n_run; ++u) {
             const uint8_t* down_base = experts[byp[runp[u]]].down;
             const int i0 = runp[u], i1 = runp[u + 1];
+            if (sd) {
+                for (int i = i0; i < i1; ++i)
+                    sd.rows(n_ff, span, down_base + (size_t) r0 * d_row, d_row, sdp + (size_t) byp[i] * sd_b, one.data() + byp[i], (size_t) n);
+                continue;
+            }
             if (nvfp4_down) {
                 nvfp4_down_run(n_ff, n, r0, r1, i0, i1, down_base, d_row, hqp, h_bytes, byp, one.data());
                 continue;
