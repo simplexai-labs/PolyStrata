@@ -147,6 +147,7 @@ CudaHwTopo probe_cuda_hw_topo(int device) noexcept {
 #endif
         topo.host_ram_bytes = probe_host_ram_bytes();
         topo.cpu_has_avx512_vnni = probe_cpu_avx512_vnni();
+        topo.linux_8g_opt_in = parse_optional_bool_str(std::getenv("STRATA_CUDA_LINUX8G")) == 1;
 #if defined(STRATA_CUDA_HW_TOPO_HAS_CUDA)
         if (device < 0) device = 0;
         cudaDeviceProp prop{};

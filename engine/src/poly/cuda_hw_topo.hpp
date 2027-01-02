@@ -33,6 +33,7 @@ struct CudaHwTopo {
     int cuda_runtime_ver = 0;
     int cuda_driver_ver = 0;
     std::string device_name;
+    bool linux_8g_opt_in = false;      // STRATA_CUDA_LINUX8G=1, read once by the probe
 };
 
 struct CudaTierContext {
@@ -150,6 +151,16 @@ inline bool is_cuda_sm120_8g_wddm_16g_tier(const CudaHwTopo& t, const CudaTierCo
 /// Verified Windows 11 8 GiB WDDM Blackwell tier (sm_120, 7..10 GiB VRAM, >= 28 GiB host RAM, partial cache).
 inline bool is_cuda_sm120_8g_wddm_tier(const CudaHwTopo& t, const CudaTierContext& ctx) noexcept {
     return t.is_windows && t.is_wddm && !ctx.all_cached && !ctx.split &&
+           t.sm_major == 12 && t.sm_minor == 0 &&
+           t.total_vram_bytes >= (uint64_t(7) << 30) &&
+           t.total_vram_bytes <= (uint64_t(10) << 30) &&
+           t.host_ram_bytes >= (uint64_t(28) << 30);
+}
+
+/// Opt-in native Linux 8 GiB Blackwell tier (sm_120, 7..10 GiB VRAM, >= 28 GiB host RAM, partial cache).
+/// Activated only by STRATA_CUDA_LINUX8G=1; WSL2 (is_wddm) is excluded.
+inline bool is_cuda_sm120_8g_linux_tier(const CudaHwTopo& t, const CudaTierContext& ctx) noexcept {
+    return t.linux_8g_opt_in && !t.is_windows && !t.is_wddm && !t.is_integrated && !ctx.all_cached && !ctx.split &&
            t.sm_major == 12 && t.sm_minor == 0 &&
            t.total_vram_bytes >= (uint64_t(7) << 30) &&
            t.total_vram_bytes <= (uint64_t(10) << 30) &&
@@ -1120,6 +1131,18 @@ inline CudaTierDefaults cuda_tier_defaults(const CudaHwTopo& topo, const CudaTie
         return d;
     }
 
+    if (is_cuda_sm120_8g_linux_tier(topo, ctx)) {
+        // Only the sm120-8g-wddm-32g kernels measured on Linux; everything else keeps the baseline.
+        d.cuda_bell_fast = true;
+        d.mtp_draft_tier0_rows = 40960;
+        d.qsa_pair_nvfp4 = true;
+        d.cuda_qsa_pair_nvfp4_f16pv = !ctx.is_muse_glimmer && !ctx.dump;
+        // Inert until STRATA_POLY_BULK_PIN_MIRROR=1: this tier never pins host RAM by itself.
+        d.bulk_pin_hot_rank = true;
+        d.direct_bulk_swap = true;
+        return d;
+    }
+
     if (is_cuda_sm120_96g_linux_tier(topo, ctx)) {
         d.vmm_big_pool = true;
         d.pinned_row_ring_mib = 64;
@@ -1981,14 +2004,15 @@ inline CudaTierDefaults cuda_tier_defaults_early(const CudaHwTopo& topo, bool sp
     return d;
 }
 
-/// Human-readable tier profile label: "off", "sm120-8g-wddm-16g", "sm120-8g-wddm-32g", "sm120-96g-linux",
-/// "sm121-gb10-128g-uma", "sm89-24g-linux-resident", "sm89-24g-linux-partial", "sm89-16g-wddm-32g",
-/// "sm89-16g-wddm-muse", or "baseline".
+/// Human-readable tier profile label: "off", "sm120-8g-wddm-16g", "sm120-8g-wddm-32g",
+/// "sm120-8g-linux-32g" (opt-in), "sm120-96g-linux", "sm121-gb10-128g-uma", "sm89-24g-linux-resident",
+/// "sm89-24g-linux-partial", "sm89-16g-wddm-32g", "sm89-16g-wddm-muse", or "baseline".
 inline const char* cuda_tier_profile_name(const CudaHwTopo& topo, const CudaTierContext& ctx,
                                           bool autotune, bool low_ram_opt_in = false) noexcept {
     if (!autotune) return "off";
     if (is_cuda_sm120_8g_wddm_16g_tier(topo, ctx, low_ram_opt_in)) return "sm120-8g-wddm-16g";
     if (is_cuda_sm120_8g_wddm_tier(topo, ctx)) return "sm120-8g-wddm-32g";
+    if (is_cuda_sm120_8g_linux_tier(topo, ctx)) return "sm120-8g-linux-32g";
     if (is_cuda_sm120_96g_linux_tier(topo, ctx)) return "sm120-96g-linux";
     if (is_cuda_sm121_gb10_128g_uma_tier(topo, ctx)) return "sm121-gb10-128g-uma";
     if (is_cuda_sm89_24g_linux_resident_tier(topo, ctx)) return "sm89-24g-linux-resident";

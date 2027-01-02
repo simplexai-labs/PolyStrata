@@ -11,7 +11,7 @@ A number or a word is set like any environment variable, for example `STRATA_KVA
 (`terminal/strata-<model>.json`), which the server passes to the engine. The Strata project's Terminal writes it there with
 `strata launch --set NAME=value`.
 
-## Switches you can turn on (575)
+## Switches you can turn on (577)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -56,6 +56,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_COPY_HIP_PRIO` | number | NVIDIA and AMD | - |
 | `STRATA_CUDA_BATCH_MTP_K` | text | NVIDIA | - |
 | `STRATA_CUDA_BATCH_MTP_WIDE` | on / off | NVIDIA | - |
+| `STRATA_CUDA_LINUX8G` | on / off | NVIDIA and AMD | - |
 | `STRATA_CUDA_WIN8G_LOW_RAM` | text | NVIDIA and AMD | - |
 | `STRATA_DBG_GDN` | on / off | NVIDIA and AMD | [BATCHING.md](BATCHING.md) |
 | `STRATA_DECISION_MODE` | on / off | NVIDIA and AMD | - |
@@ -209,7 +210,6 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_METAL_DENSE_I8_WCACHE_MIB` | number | Mac | - |
 | `STRATA_METAL_DF2_CAUSAL_TRIM_BLK` | on / off | Mac | - |
 | `STRATA_METAL_DF2_COMPACT_HEAD` | on / off | Mac | - |
-| `STRATA_METAL_DF2_PLANAR_Q8_K8` | on / off | Mac | - |
 | `STRATA_METAL_EXP_CACHE_GB` | number | NVIDIA and AMD | - |
 | `STRATA_METAL_FAST_MATH` | text | Mac | - |
 | `STRATA_METAL_FLASH_NO_MPP` | on / off | Mac | - |
@@ -241,6 +241,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_METAL_MM_BACKEND` | on / off | Mac | - |
 | `STRATA_METAL_MOE_A10_Q3` | on / off | Mac | - |
 | `STRATA_METAL_MOE_DQ_MIN_ROWS` | on / off | Mac | [MAC.md](MAC.md) |
+| `STRATA_METAL_MOE_GU_F16_K256` | on / off | Mac | - |
 | `STRATA_METAL_MOE_I8` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_MOE_I8_MIN_ROWS` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_MOE_N16_ADAPTIVE` | on / off | Mac | - |
@@ -376,7 +377,6 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_POLY_CONV_DISK_QUEUE_MIB` | on / off | NVIDIA and AMD | [ENGINE_OPTIONS.md](ENGINE_OPTIONS.md) |
 | `STRATA_POLY_CONV_PREFAULT_MIB` | on / off | NVIDIA and AMD | [ENGINE_OPTIONS.md](ENGINE_OPTIONS.md) |
 | `STRATA_POLY_CPU_IQ8_NR` | on / off | NVIDIA and AMD | - |
-| `STRATA_POLY_CUDA_BATCH_DF2_WIDE` | text | NVIDIA | - |
 | `STRATA_POLY_CUDA_BF16_TC_R128` | on / off | NVIDIA | - |
 | `STRATA_POLY_CUDA_DRAFT_CHAIN_GRAPH` | on / off | NVIDIA | - |
 | `STRATA_POLY_CUDA_FLASH_DEC128_Q8` | on / off | NVIDIA | - |
@@ -420,6 +420,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_POLY_KV_COW_MAX_TAIL` | text | NVIDIA and AMD | - |
 | `STRATA_POLY_LAZY_BATCH_KV_COMMIT` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_LEVIATHAN` | on / off | NVIDIA and AMD | [ENGINE_OPTIONS.md](ENGINE_OPTIONS.md) |
+| `STRATA_POLY_LEVIATHAN_DCUT` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_LM_HEAD_SM120` | on / off | NVIDIA and AMD | [AMD_IGPU_QWEN4_OPTIMIZATION.md](AMD_IGPU_QWEN4_OPTIMIZATION.md) |
 | `STRATA_POLY_LOOKUP_AIMD` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_MEGA_GRAPH` | on / off | NVIDIA and AMD | [AMD_IGPU_QWEN4_OPTIMIZATION.md](AMD_IGPU_QWEN4_OPTIMIZATION.md) |
@@ -594,7 +595,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_WDDM_BUDGET` | number | AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_WDDM_MARGIN_MIB` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 
-## Switches that go back to earlier behaviour (574)
+## Switches that go back to earlier behaviour (575)
 
 These behaviours are on by default. Setting the switch returns the earlier behaviour; the notes in the register say which
 version made it the default.
@@ -708,6 +709,7 @@ version made it the default.
 | `STRATA_METAL_DF2_LARGE_M` | on / off | Mac | - | - |
 | `STRATA_METAL_DF2_LARGE_M_SK` | on / off | Mac | - | - |
 | `STRATA_METAL_DF2_MMA` | on / off | Mac | - | - |
+| `STRATA_METAL_DF2_PLANAR_Q8_K8` | on / off | Mac | - | - |
 | `STRATA_METAL_DF2_Q4_FAST` | on / off | Mac | - | - |
 | `STRATA_METAL_DF2_Q8_V2` | on / off | Mac | - | - |
 | `STRATA_METAL_DF2_RING_CACHE` | on / off | Mac | - | - |
@@ -783,7 +785,6 @@ version made it the default.
 | `STRATA_METAL_MOE_A10_B64` | on / off | Mac | - | - |
 | `STRATA_METAL_MOE_A10_B64_INDIRECT` | on / off | Mac | - | - |
 | `STRATA_METAL_MOE_AGG` | on / off | Mac | - | [MAC.md](MAC.md) |
-| `STRATA_METAL_MOE_GU_F16_K256` | on / off | Mac | - | - |
 | `STRATA_METAL_MOE_GU_F16_TN16` | on / off | Mac | - | - |
 | `STRATA_METAL_MOE_MPP` | text | Mac | - | [MAC.md](MAC.md) |
 | `STRATA_METAL_MOE_MPP_COMBINE` | on / off | Mac | - | [MAC.md](MAC.md) |
@@ -1031,12 +1032,13 @@ version made it the default.
 | `STRATA_POLY_HIP_RES16` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_POLY_HIP_SHEXP_OVERLAP` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_POLY_HIP_UMA_DROP` | on / off | AMD | - | [AMD_IGPU_QWEN4_OPTIMIZATION.md](AMD_IGPU_QWEN4_OPTIMIZATION.md) |
+| `STRATA_POLY_HK_OPT_PREFILL` | on / off | NVIDIA and AMD | - | - |
+| `STRATA_POLY_HK_SLAB_POOL` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_POLY_HOST_RAM_GUARD_OPT` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_POLY_IDX_POOL_FP16` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_POLY_IDX_POOL_FP16_TC` | on / off | NVIDIA | - | - |
 | `STRATA_POLY_IN_PASS_MARK` | on / off | NVIDIA and AMD, Mac | - | - |
 | `STRATA_POLY_LAZY_KV_COMPACT` | on / off | NVIDIA and AMD | - | - |
-| `STRATA_POLY_LEVIATHAN_DCUT` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_POLY_METAL_AGG_BCO` | on / off | Mac | - | - |
 | `STRATA_POLY_MIRROR_LENT` | on / off | NVIDIA | - | [inkling.md](models/inkling.md) |
 | `STRATA_POLY_MOE_FUSED` | on / off | NVIDIA and AMD | - | [AMD_IGPU_QWEN4_OPTIMIZATION.md](AMD_IGPU_QWEN4_OPTIMIZATION.md) |

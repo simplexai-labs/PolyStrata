@@ -311,6 +311,21 @@ CudaHwTopo make_win8g_topo(uint64_t vram_bytes = 8 * kGiB, uint64_t host_ram_byt
     return t;
 }
 
+CudaHwTopo make_linux8g_topo(bool opt_in) {
+    CudaHwTopo t{};
+    t.sm_major = 12;
+    t.sm_minor = 0;
+    t.sm_count = 36;
+    t.total_vram_bytes = uint64_t(7.6 * double(kGiB));
+    t.host_ram_bytes = uint64_t(30.6 * double(kGiB));
+    t.cpu_has_avx512_vnni = true;
+    t.cuda_runtime_ver = 13050;
+    t.cuda_driver_ver = 13050;
+    t.device_name = "NVIDIA GeForce RTX 5070 Laptop GPU";
+    t.linux_8g_opt_in = opt_in;
+    return t;
+}
+
 CudaHwTopo make_linux96g_topo(uint64_t vram_bytes = 96 * kGiB, uint64_t host_ram_bytes = 128 * kGiB) {
     CudaHwTopo t{};
     t.sm_major = 12;
@@ -15272,6 +15287,77 @@ void test_max_vram_sim_32g_partial_cache_p0a() {
 
 }  // namespace
 
+void test_linux_8g_opt_in_tier() {
+    const CudaTierDefaults baseline{};
+    CudaTierContext ctx{};
+    const auto is_baseline = [&](const CudaHwTopo& t, const CudaTierContext& c, bool autotune = true) {
+        return defaults_equal(cuda_tier_defaults(t, c, autotune), baseline);
+    };
+
+    // Off unless asked for.
+    CHECK(is_baseline(make_linux8g_topo(false), ctx));
+    CHECK(std::strcmp(cuda_tier_profile_name(make_linux8g_topo(false), ctx, true), "baseline") == 0);
+
+    // On: exactly the listed switches, nothing else.
+    const CudaHwTopo on = make_linux8g_topo(true);
+    CudaTierDefaults want{};
+    want.cuda_bell_fast = true;
+    want.mtp_draft_tier0_rows = 40960;
+    want.qsa_pair_nvfp4 = true;
+    want.cuda_qsa_pair_nvfp4_f16pv = true;
+    want.bulk_pin_hot_rank = true;
+    want.direct_bulk_swap = true;
+    CHECK(defaults_equal(cuda_tier_defaults(on, ctx, true), want));
+    CHECK(!cuda_tier_defaults(on, ctx, true).bulk_pin_mirror);
+    CHECK(std::strcmp(cuda_tier_profile_name(on, ctx, true), "sm120-8g-linux-32g") == 0);
+    CHECK(defaults_equal(cuda_tier_defaults_early(on, false, true, true), baseline));
+
+    // Same exclusions for the FP16 attention kernel as on sm120-8g-wddm-32g.
+    want.cuda_qsa_pair_nvfp4_f16pv = false;
+    CudaTierContext c = ctx;
+    c.dump = true;
+    CHECK(defaults_equal(cuda_tier_defaults(on, c, true), want));
+    c = ctx;
+    c.is_muse_glimmer = true;
+    CHECK(defaults_equal(cuda_tier_defaults(on, c, true), want));
+
+    // The opt-in does nothing outside the measured hardware class.
+    CHECK(is_baseline(on, ctx, /*autotune=*/false));
+    c = ctx;
+    c.all_cached = true;
+    CHECK(is_baseline(on, c));
+    c = ctx;
+    c.split = true;
+    CHECK(is_baseline(on, c));
+    CudaHwTopo t = on;
+    t.is_wddm = true;  // WSL2
+    CHECK(is_baseline(t, ctx));
+    t = on;
+    t.is_integrated = true;
+    CHECK(is_baseline(t, ctx));
+    t = on;
+    t.sm_minor = 1;
+    CHECK(is_baseline(t, ctx));
+    t = on;
+    t.total_vram_bytes = 12 * kGiB;
+    CHECK(is_baseline(t, ctx));
+    t = on;
+    t.host_ram_bytes = 16 * kGiB;
+    CHECK(is_baseline(t, ctx));
+
+    // Windows and the 96 GiB Linux tier do not change when the variable is set.
+    CudaHwTopo win = make_win8g_topo();
+    const CudaTierDefaults win_off = cuda_tier_defaults(win, ctx, true);
+    win.linux_8g_opt_in = true;
+    CHECK(defaults_equal(cuda_tier_defaults(win, ctx, true), win_off));
+    CudaHwTopo big = make_linux96g_topo();
+    c = ctx;
+    c.all_cached = true;
+    const CudaTierDefaults big_off = cuda_tier_defaults(big, c, true);
+    big.linux_8g_opt_in = true;
+    CHECK(defaults_equal(cuda_tier_defaults(big, c, true), big_off));
+}
+
 int main() {
     test_flag_table_auto_bits_and_multiword();  // runs first to verify virgin startup ActiveCudaTierStore state
     test_cuda_tier_query_bridge();
@@ -15279,6 +15365,7 @@ int main() {
     test_parse_cuda_win8g_low_ram_env();
     test_parse_optional_bool_str();
     test_tier_whitelist_matrix();
+    test_linux_8g_opt_in_tier();
     test_estimate_partial_cache_expected();
     test_active_defaults_roundtrip();
     test_static_exclusions_and_policy_wiring();  // runs before threads spawn so fork() child tests stay single-threaded
