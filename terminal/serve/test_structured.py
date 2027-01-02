@@ -369,29 +369,34 @@ class Structured(unittest.TestCase):
             },
         }
         _, v2 = st.prepare_format(fmt_fresh, [{"role": "user", "content": "hi"}])
-        self.assertIs(v1.inner, v2.inner)
-        self.assertEqual(list(v2.iter_errors({"name": "alice", "tag": "ok"})), [])
-        self.assertTrue(list(v2.iter_errors({"name": 123, "tag": "ok"})))
+        if HAVE_JSONSCHEMA:
+            self.assertIs(v1.inner, v2.inner)
+            self.assertEqual(list(v2.iter_errors({"name": "alice", "tag": "ok"})), [])
+            self.assertTrue(list(v2.iter_errors({"name": 123, "tag": "ok"})))
 
-        # 2) Concurrent 16-thread validation on shared cached validator.
-        def check(_i):
-            _, v = st.prepare_format(fmt_fresh, [{"role": "user", "content": "hi"}])
-            ok = list(v.iter_errors({"name": "bob", "tag": "ab"}))
-            bad = list(v.iter_errors({"name": "bob", "tag": "x"}))
-            return (not ok) and bool(bad)
+            # 2) Concurrent 16-thread validation on shared cached validator.
+            def check(_i):
+                _, v = st.prepare_format(fmt_fresh, [{"role": "user", "content": "hi"}])
+                ok = list(v.iter_errors({"name": "bob", "tag": "ab"}))
+                bad = list(v.iter_errors({"name": "bob", "tag": "x"}))
+                return (not ok) and bool(bad)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
-            self.assertTrue(all(ex.map(check, range(64))))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+                self.assertTrue(all(ex.map(check, range(64))))
 
-        # 3) Bounded LRU eviction cap.
-        for i in range(st._SCHEMA_VALIDATOR_CACHE_MAX + 16):
-            s_i = {"type": "object", "properties": {f"k{i}": {"type": "string"}}}
-            st.prepare_format(
-                {"type": "json_schema", "json_schema": {"name": f"s{i}", "schema": s_i}},
-                [{"role": "user", "content": "x"}],
-            )
-        with st._SCHEMA_VALIDATOR_CACHE_LOCK:
-            self.assertLessEqual(len(st._SCHEMA_VALIDATOR_CACHE), st._SCHEMA_VALIDATOR_CACHE_MAX)
+            # 3) Bounded LRU eviction cap.
+            for i in range(st._SCHEMA_VALIDATOR_CACHE_MAX + 16):
+                s_i = {"type": "object", "properties": {f"k{i}": {"type": "string"}}}
+                st.prepare_format(
+                    {"type": "json_schema", "json_schema": {"name": f"s{i}", "schema": s_i}},
+                    [{"role": "user", "content": "x"}],
+                )
+            with st._SCHEMA_VALIDATOR_CACHE_LOCK:
+                self.assertLessEqual(len(st._SCHEMA_VALIDATOR_CACHE), st._SCHEMA_VALIDATOR_CACHE_MAX)
+        else:
+            # Runtime-requirements-only fallback without optional jsonschema uses _ObjectOnly.
+            self.assertEqual(list(v2.iter_errors({"name": "alice", "tag": "ok"})), [])
+            self.assertTrue(list(v2.iter_errors([1, 2, 3])))
 
         # 4) repair_latex_escapes edge cases (trailing \, pairs, partial \u, valid \uXXXX, no backslash).
         self.assertEqual(st.repair_latex_escapes("plain text"), "plain text")
