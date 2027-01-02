@@ -1097,7 +1097,8 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
                                                         src/poly/qwen4_gdn_prompt.cu
                                                         src/poly/moe_iq3s_tc.cu
                                                         src/poly/moe_kquant_tc.cu
-                                                        src/poly/moe_q6k_q80_tc.cu)
+                                                        src/poly/moe_q6k_q80_tc.cu
+                                                        src/poly/moe_q6k_sm100_tc.cu)
       set_target_properties(strata_poly_qwen4_opt_sm80_obj PROPERTIES CUDA_ARCHITECTURES "${_strata_poly_sm80_archs}")
       target_include_directories(strata_poly_qwen4_opt_sm80_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                                         ${CMAKE_CURRENT_SOURCE_DIR}/src/poly
@@ -1108,11 +1109,13 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
       _strata_poly_write_stub_cpp(_moe_iq3s_tc_stub moe_iq3s_tc STRATA_POLY_NO_SM80_CUDA 1 moe_iq3s_tc.cu)
       _strata_poly_write_stub_cpp(_moe_kquant_tc_stub moe_kquant_tc STRATA_POLY_NO_SM80_CUDA 1 moe_kquant_tc.cu)
       _strata_poly_write_stub_cpp(_moe_q6k_q80_tc_stub moe_q6k_q80_tc STRATA_POLY_NO_SM80_CUDA 1 moe_q6k_q80_tc.cu)
+      _strata_poly_write_stub_cpp(_moe_q6k_sm100_tc_stub moe_q6k_sm100_tc STRATA_POLY_NO_SM80_CUDA 1 moe_q6k_sm100_tc.cu)
       add_library(strata_poly_qwen4_opt_sm80_obj OBJECT "${_q4_qsa_score_v3_ldm_stub}"
                                                         "${_q4_gdn_prompt_stub}"
                                                         "${_moe_iq3s_tc_stub}"
                                                         "${_moe_kquant_tc_stub}"
-                                                        "${_moe_q6k_q80_tc_stub}")
+                                                        "${_moe_q6k_q80_tc_stub}"
+                                                        "${_moe_q6k_sm100_tc_stub}")
       target_include_directories(strata_poly_qwen4_opt_sm80_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                                         ${CMAKE_CURRENT_SOURCE_DIR}/src/poly)
     endif()

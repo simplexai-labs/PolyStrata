@@ -3,7 +3,9 @@
 // Shares STRATA_POLY_CUDA_MOE_KQUANT_TC opt-in & tier promotion with moe_kquant_tc (set =0 or
 // STRATA_CUDA_AUTOTUNE=0 to roll back; zero new switches, zero edits to upstream Strata core).
 //   - Q6_K (type 14, SM80+): fused gate + up + SwiGLU + clamp + Q8_1 (exact 0-ULP expf, 64/128-row
-//     static SMEM <= 48 KiB, 2 CTA/SM); Q6_K down continues through moe_kquant_tc::run_dn_scatter.
+//     static SMEM <= 48 KiB, 2 CTA/SM); on SM100+ 128-row prefill upgrades to 128x128 512T opt-in
+//     dynamic SMEM GU + swapped-grid L2-pinned weighted down-scatter (moe_q6k_sm100_tc.cu) with
+//     GroupDesc plan reuse; 64-row and SM80/SM89 down stay on moe_kquant_tc::run_dn_scatter.
 //   - Q8_0 (type 8, SM100+): fused gate + up + SwiGLU + clamp + Q8_1 and fused weighted down scatter
 //     directly into out[] (m16n8k32, 64-row 128T static SMEM / 128x128 512T K=128 dynamic SMEM with
 //     cp.async.cg W + register-pipelined X and L2-pinned swapped-grid coalesced atomicAdd) in both
@@ -43,7 +45,7 @@ struct Args {
     int n_ff = 0;                       ///< expert intermediate width (multiple of 256)
     int gu_type = -1;                   ///< ggml type of gate (14 = Q6_K or 8 = Q8_0, matching u_type)
     int u_type = -1;                    ///< ggml type of up (must match gu_type)
-    int d_type = -1;                    ///< ggml type of down (8 = Q8_0 for run_dn_scatter)
+    int d_type = -1;                    ///< ggml type of down (8 = Q8_0, or 14 = Q6_K on SM100+ 128-row)
     float clamp_limit = 0.0f;           ///< SwiGLU clamp limit (+inf for unclamped)
 };
 
@@ -65,6 +67,7 @@ inline void set_override(int mode) noexcept { (void) mode; }
 inline void set_tile_override(int mode) noexcept { (void) mode; }
 inline bool device_supported() noexcept { return false; }
 inline bool device_supported_q8_0() noexcept { return false; }
+inline bool device_supported_q6_k_sm100() noexcept { return false; }
 inline bool gu_ok(const Args& args) noexcept { (void) args; return false; }
 inline bool dn_scatter_ok(const Args& args) noexcept { (void) args; return false; }
 inline bool run_gu(const Args& args, void* stream, bool plan_groups = true) noexcept {
@@ -79,6 +82,7 @@ void set_override(int mode) noexcept;
 void set_tile_override(int mode) noexcept;
 bool device_supported() noexcept;
 bool device_supported_q8_0() noexcept;
+bool device_supported_q6_k_sm100() noexcept;
 bool gu_ok(const Args& args) noexcept;
 bool dn_scatter_ok(const Args& args) noexcept;
 bool run_gu(const Args& args, void* stream, bool plan_groups = true) noexcept;
