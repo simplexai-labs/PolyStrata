@@ -62,6 +62,12 @@ protected:
     void draft_step(int32_t token, int i) override;
     int head_key(int il, int n) const override;
     bool batch_heads() const override { return true; }
+    // STRATA_POLY_GEMMA_BELL=1, with STRATA_POLY_BELL=pool under a RAM budget: a token with experts outside VRAM is one
+    // recording, its misses answered by the host's threads (the doorbell), in place of 30 stops where the host launches,
+    // waits for the router and launches again.
+    bool bells() const override { return env::env_flag_default("STRATA_POLY_GEMMA_BELL", false); }
+    bool router_rows_to_host(int n) const override { return bells() ? !whole_rec_ && !bell_ : Engine::router_rows_to_host(n); }
+    bool bell_early_ring() const override { return bells(); }   // the MLP beside the experts goes after the ring
 
 private:
     friend struct SaveExtraOnlyTestAccess;
