@@ -12,7 +12,7 @@
 
 #if !defined(__SYCL_DEVICE_ONLY__) && \
     ((defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))) || \
-     (defined(_MSC_VER) && defined(__AVX2__) && defined(__F16C__)))
+     (defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))))
 #include <immintrin.h>
 #elif !defined(__SYCL_DEVICE_ONLY__) && defined(__aarch64__)
 #include <arm_neon.h>
@@ -57,12 +57,12 @@ inline float fp16_to_f32(uint16_t h) noexcept {
 
 inline void prefetch_row(const void* ptr, size_t row_bytes) noexcept {
     const auto* p = static_cast<const char*>(ptr);
-#if defined(__GNUC__) || defined(__clang__)
+#if !defined(__SYCL_DEVICE_ONLY__) && (defined(__GNUC__) || defined(__clang__))
     __builtin_prefetch(p, 0, 1);
     if (row_bytes > 64u) __builtin_prefetch(p + 64u, 0, 1);
     if (row_bytes > 128u) __builtin_prefetch(p + 128u, 0, 1);
     if (row_bytes > 192u) __builtin_prefetch(p + 192u, 0, 1);
-#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#elif !defined(__SYCL_DEVICE_ONLY__) && defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
     _mm_prefetch(p, _MM_HINT_T0);
     if (row_bytes > 64u) _mm_prefetch(p + 64u, _MM_HINT_T0);
     if (row_bytes > 128u) _mm_prefetch(p + 128u, _MM_HINT_T0);
