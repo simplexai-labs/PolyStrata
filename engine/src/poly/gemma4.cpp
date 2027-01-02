@@ -1,6 +1,7 @@
 // src/poly/gemma4.cpp - Gemma 4's layers.  The reference for the math is llama.cpp's gemma4 graph.
 #include "gemma4.hpp"
 
+#include "attn_flash_dec512_q8.hpp"
 #include "runtime.hpp"
 #include "vram_physical.hpp"
 #include "strata/poly/kernels.hpp"
@@ -802,9 +803,10 @@ void Gemma4::attn(Block& B, int64_t pos, int n, const void* xq_in, bool xq_is_ha
                             B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all, at,
                             !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n));
         } else {
-            attend_int8(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), cache_int8(B, true), pos, n, score_, chunk_, att_,
-                      B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all, at,
-                      !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n));
+            attend_int8_with_cap(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), cache_int8(B, true), pos, n, score_,
+                                 chunk_, att_, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all, at,
+                                 !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n),
+                                 (size_t) chunk_ * n_head_ * opt_.max_context);
         }
     } else if (n >= kStageRows)
         attend_batch(blas_, q_, B.keys, B.vals, pos, n, score_, (size_t) chunk_ * n_head_ * opt_.max_context, awork_,
@@ -868,8 +870,9 @@ void Gemma4::attn_rows(Block& B, int n, const void* xq_in, bool xq_is_half) {
             int8_t* vc8 = (int8_t*) seq_buf(r.seq, B.v_code);
             uint16_t* vd8 = (uint16_t*) seq_buf(r.seq, B.v_delta);
             store_int8_at(v_ + i * kv, vc8, vd8, B.n_kv, B.dim, 1, ai, ring, st_);
-            attend_int8(q_ + i * hq, KvInt8{q8c_, q8d_}, KvInt8{kc8, kd8}, KvInt8{vc8, vd8}, r.pos, 1, score_, chunk_,
-                        att_ + i * hq, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, false, ai, sized);
+            attend_int8_with_cap(q_ + i * hq, KvInt8{q8c_, q8d_}, KvInt8{kc8, kd8}, KvInt8{vc8, vd8}, r.pos, 1, score_,
+                                 chunk_, att_ + i * hq, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, false, ai,
+                                 sized, (size_t) chunk_ * n_head_ * opt_.max_context);
             continue;
         }
         uint16_t* kc = (uint16_t*) seq_buf(r.seq, B.keys);
@@ -1008,8 +1011,9 @@ void Gemma4::draft_step(int32_t token, int i) {
             attend_int8_mixed(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), B.vals, pos_ - 1, 1, score_, chunk_,
                             att_, G.dim, n_head_, B.n_kv, 1.f, st_, G.swa ? window_ - 1 : 0, G.swa ? ring_ : 0);
         else if (int8())
-            attend_int8(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), cache_int8(B, true), pos_ - 1, 1, score_, chunk_,
-                      att_, G.dim, n_head_, B.n_kv, 1.f, st_, G.swa ? window_ - 1 : 0, G.swa ? ring_ : 0);
+            attend_int8_with_cap(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), cache_int8(B, true), pos_ - 1, 1, score_,
+                                 chunk_, att_, G.dim, n_head_, B.n_kv, 1.f, st_, G.swa ? window_ - 1 : 0,
+                                 G.swa ? ring_ : 0, false, nullptr, 0, (size_t) chunk_ * n_head_ * opt_.max_context);
         else
             attend(q_, B.keys, B.vals, pos_ - 1, 1, score_, chunk_, att_, G.dim, n_head_, B.n_kv, 1.f, st_,
                    G.swa ? window_ - 1 : 0, G.swa ? ring_ : 0);

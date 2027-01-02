@@ -3,6 +3,7 @@
 #define STRATA_Q81_FASTMATH_DIV 1
 #include "strata/poly/kernels.hpp"
 #include "attn_flash_dec128_q8.hpp"
+#include "attn_flash_dec512_q8.hpp"
 #include "muse_kernels.hpp"
 #include "qwen4_kernels.hpp"
 #include "bell.cuh"
@@ -31,6 +32,8 @@
 #if defined(__CUDACC__) && !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
     !defined(__HIP_PLATFORM_AMD__)
 #include "attn_flash_dec128_q8.cuh"
+#include "attn_flash_dec256_q8.cuh"
+#include "attn_flash_dec512_q8.cuh"
 #endif
 #if defined(STRATA_USE_HIP)
 #include "hip_prefill_gemm.cuh"
@@ -7023,12 +7026,37 @@ __global__ void attn_value_int8_kernel(const float* __restrict__ score, const Kv
 
 }  // namespace
 
-void attend_int8(const float* q, KvInt8 q8, KvInt8 k, KvInt8 v, int64_t pos, int rows, float* score, int chunk,
-               float* out, int dim, int n_head, int kv_heads, float scale, void* stream, int window, int ring,
-               bool whole, const long long* at, int room) {
+static void attend_int8_impl(const float* q, KvInt8 q8, KvInt8 k, KvInt8 v, int64_t pos, int rows, float* score,
+                             int chunk, float* out, int dim, int n_head, int kv_heads, float scale, void* stream,
+                             int window, int ring, bool whole, const long long* at, int room, size_t score_floats) {
     if (at && (whole || room < 1)) throw std::invalid_argument("attend_int8: a position on the card needs its room");
     if (uintptr_t(q) % (SCORE_VALUES * sizeof(float)))
         throw std::invalid_argument("attend_int8: queries are read four values at a time");
+#if defined(__CUDACC__) && !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
+    !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if ((dim == 512 || dim == 256) && !whole) {
+        const long long lo0 = (window > 0 && pos >= window) ? (pos - window + 1) : 0;
+        const int64_t est_keys = at ? static_cast<int64_t>(room) : ((pos + rows - 1) - lo0 + 1);
+        const size_t eff_score_floats = score_floats
+            ? score_floats
+            : static_cast<size_t>(chunk) * static_cast<size_t>(n_head) *
+                  static_cast<size_t>(std::max<int64_t>(1, est_keys));
+        if (dim == 512 && attn_flash_dec512_q8::try_launch(
+                q, score, eff_score_floats, out, rows, dim, n_head, kv_heads, pos, scale,
+                window, ring, whole, at, room,
+                k.code, k.delta, 0, 0, v.code, v.delta, 0, 0, stream)) {
+            return;
+        }
+        if (dim == 256 && attn_flash_dec256_q8::try_launch(
+                q, score, eff_score_floats, out, rows, dim, n_head, kv_heads, pos, scale,
+                window, ring, whole, at, room,
+                k.code, k.delta, 0, 0, v.code, v.delta, 0, 0, stream)) {
+            return;
+        }
+    }
+#else
+    (void) score_floats;
+#endif
     const long long last = whole ? pos + rows - 1 : -1;
     const int per = n_head / kv_heads;
     for (int first = 0; first < rows; first += chunk) {
@@ -7102,6 +7130,22 @@ void attend_int8(const float* q, KvInt8 q8, KvInt8 k, KvInt8 v, int64_t pos, int
         }
     }
 }
+
+void attend_int8(const float* q, KvInt8 q8, KvInt8 k, KvInt8 v, int64_t pos, int rows, float* score, int chunk,
+                 float* out, int dim, int n_head, int kv_heads, float scale, void* stream, int window, int ring,
+                 bool whole, const long long* at, int room) {
+    attend_int8_impl(q, q8, k, v, pos, rows, score, chunk, out, dim, n_head, kv_heads, scale, stream, window, ring,
+                     whole, at, room, 0);
+}
+
+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
+void attend_int8_with_cap(const float* q, KvInt8 q8, KvInt8 k, KvInt8 v, int64_t pos, int rows, float* score, int chunk,
+                          float* out, int dim, int n_head, int kv_heads, float scale, void* stream, int window,
+                          int ring, bool whole, const long long* at, int room, size_t score_floats) {
+    attend_int8_impl(q, q8, k, v, pos, rows, score, chunk, out, dim, n_head, kv_heads, scale, stream, window, ring,
+                     whole, at, room, score_floats);
+}
+#endif
 
 // attend_int8 with the values' side left in fp16 (--kv int8k): everything is the one above but the weighted
 // sums, which read the fp16 cache the way attend() does.  `v_h` is `n_kv * dim` halves a row, the ring's.
