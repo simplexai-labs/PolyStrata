@@ -2,6 +2,7 @@
 #include "gemma4.hpp"
 
 #include "runtime.hpp"
+#include "poly_env.hpp"
 #include "vram_physical.hpp"
 #include "strata/poly/kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
@@ -103,6 +104,12 @@ void Gemma4::load_geometry() {
     // GELU has no limits to clamp to
     clamp_exp_.assign((size_t) n_layer_, INFINITY);
     clamp_shexp_ = clamp_exp_;
+
+#if !defined(STRATA_GPU_METAL)
+    bells_on_ = env::env_flag_default("STRATA_GEMMA4_BELL", false, env::BoolParse::WordBool);
+#else
+    bells_on_ = false;
+#endif
 
     if (other && opt_.draft) {
         dg_ = std::move(other);
@@ -652,6 +659,28 @@ void Gemma4::on_seq_write(int seq, int64_t end_pos) {
     if (n_swa_ > 0) swa_wm_.note_write(seq, end_pos, ring_);
 }
 
+void Gemma4::on_end_read() {
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_VMM_RELEASE_WITH_ADDRESSES)
+    static const bool reclaim_on =
+        env::env_flag_default("STRATA_POLY_GEMMA4_TWIN_RECLAIM", false, env::BoolParse::WordBool);
+    if (!reclaim_on || recording_ || !vmm_ || (!twin_k_.base && !twin_v_.base)) return;
+    const size_t before = twin_k_.mapped + twin_v_.mapped;
+    if (before == 0) return;
+    sync_st("gemma4 twin reclaim");
+    if (twin_k_.base && twin_k_.mapped > 0) vmm_unmap(twin_k_, 0);
+    if (twin_v_.base && twin_v_.mapped > 0) vmm_unmap(twin_v_, 0);
+    twin_mapped_ = twin_k_.mapped / sizeof(uint16_t);
+    const size_t after = twin_k_.mapped + twin_v_.mapped;
+    const size_t freed = before > after ? before - after : 0;
+    if (freed > 0 && !all_cached() && !freeze_experts_ && exp_) {
+        // Feed freed twin VRAM into Engine::end_read()'s unified reclaim so stage, prompt, and
+        // twin handles are returned to the expert cache in one single grow_cache() call without
+        // double-paying reclaimable_cache_headroom() slack.
+        stage_cut_ += freed;
+    }
+#endif
+}
+
 void Gemma4::restore_extra_only(const uint8_t* src, int64_t pos) {
     if (!src) return;
     bool copied = false;
@@ -766,15 +795,15 @@ void Gemma4::attn(Block& B, int64_t pos, int n, const void* xq_in, bool xq_is_ha
         else lin(B.wq, xn_, qraw_, n, xq_in);
         head_norm_rope(qraw_, B.dim, fp(B.q_norm), q_, B.dim, n_head_, B.n_rot, B.theta_scale, pos, n, rms_eps_, st_,
                        freq, nullptr, 1, at);
-        if (xq_is_half) lin_half(B.wk, xn_, kraw_, n, xq_in);
-        else lin(B.wk, xn_, kraw_, n, xq_in);
+        if (B.wv.p) {
+            lin_pair(B.wk, B.wv, xn_, kraw_, vraw_, n, xq_in, xq_is_half);
+            values = vraw_;
+        } else {
+            if (xq_is_half) lin_half(B.wk, xn_, kraw_, n, xq_in);
+            else lin(B.wk, xn_, kraw_, n, xq_in);
+        }
         head_norm_rope(kraw_, B.dim, fp(B.k_norm), k_, B.dim, B.n_kv, B.n_rot, B.theta_scale, pos, n, rms_eps_, st_,
                        freq, nullptr, 1, at);
-        if (B.wv.p) {
-            if (xq_is_half) lin_half(B.wv, xn_, vraw_, n, xq_in);
-            else lin(B.wv, xn_, vraw_, n, xq_in);
-            values = vraw_;
-        }
     }
     head_norm_rope(values, B.dim, nullptr, v_, B.dim, B.n_kv, 0, 1.f, pos, n, rms_eps_, st_);
     store(k_, B, pos, n, false);
@@ -941,7 +970,13 @@ void Gemma4::mlp(const Layer& L, int il, int n, float* out) {
     SameX same(*this);
     bool mlp_half = false;
     // In MoE layers, xq_ holds pre_moe Q8_1 for routed experts (moe_card/moe); do not clobber xq_.
-    void* const xq_dst = L.moe ? nullptr : xq_;
+    // For small decode windows (n < kStageRows), fuse rms_norm + quantize_q8_1 into q8_ directly.
+    void* const xq_dst =
+        L.moe ? ((!opt_.dump && n < kStageRows && q8_ != nullptr &&
+                  (size_t) n * kernels::native_q8_1_bytes(n_embd_) <= q8_bytes_)
+                     ? q8_
+                     : nullptr)
+              : xq_;
     const void* const mlp_xq = norm_proj_in(r_, nullptr, fp(L.ffn_norm), cur_, xq_dst, mlp_half, n);
     dense_ffn_fused(B.ffn_gate, B.ffn_up, B.ffn_down, cur_, mlp_xq, mlp_half, out, n, /*gelu=*/true);
 }
@@ -997,10 +1032,16 @@ void Gemma4::draft_step(int32_t token, int i) {
     copy2(h_r_, dxh_, e, i == 0 ? hn_ : own, dxh_ + e, e, st_);
     float* x = r_;
     lin(d_pre_, dxh_, x, 1);
+    const bool fuse_draft_q8 = (a > 0 && a <= n_embd_ && (a % 32) == 0) && xq_ != nullptr && !opt_.dump;
     for (const Guess& G : guess_) {
         const Block& B = blocks_[(size_t) G.of];
-        rms_norm(x, fp(G.attn_norm), xn_, a, 1, d_eps_, st_);
-        lin(G.wq, xn_, qraw_, 1);
+        if (fuse_draft_q8) {
+            kernels::native_add_rms_norm_q8_1(x, nullptr, fp(G.attn_norm), xn_, xq_, a, 1, d_eps_, sum_threads(a), st_);
+            lin(G.wq, xn_, qraw_, 1, xq_);
+        } else {
+            rms_norm(x, fp(G.attn_norm), xn_, a, 1, d_eps_, st_);
+            lin(G.wq, xn_, qraw_, 1);
+        }
         head_norm_rope(qraw_, G.dim, fp(G.q_norm), q_, G.dim, n_head_, G.n_rot, G.theta_scale, pos_, 1, d_eps_, st_,
                        G.swa ? nullptr : fp(d_freq_));
         // a window layer's token attends itself and the window_ - 1 before it; the asking token has no row
@@ -1015,22 +1056,32 @@ void Gemma4::draft_step(int32_t token, int i) {
                    G.swa ? window_ - 1 : 0, G.swa ? ring_ : 0);
         lin(G.wo, att_, ao_, 1);
         rms_norm(ao_, fp(G.post_attn), cur_, a, 1, d_eps_, st_);
-        axpy(cur_, 1.f, x, a, true, st_);
-
-        rms_norm(x, fp(G.ffn_norm), xn_, a, 1, d_eps_, st_);
-        lin(G.ffn_gate, xn_, dg_gate_, 1);
-        lin(G.ffn_up, xn_, dg_up_, 1);
+        if (fuse_draft_q8) {
+            kernels::native_add_rms_norm_q8_1(x, cur_, fp(G.ffn_norm), xn_, xq_, a, 1, d_eps_, sum_threads(a), st_);
+            lin_pair(G.ffn_gate, G.ffn_up, xn_, dg_gate_, dg_up_, 1, xq_);
+        } else {
+            axpy(cur_, 1.f, x, a, true, st_);
+            rms_norm(x, fp(G.ffn_norm), xn_, a, 1, d_eps_, st_);
+            lin(G.ffn_gate, xn_, dg_gate_, 1);
+            lin(G.ffn_up, xn_, dg_up_, 1);
+        }
         geglu(dg_gate_, dg_up_, dg_h_, d_ff_, st_);
         lin(G.ffn_down, dg_h_, cur_, 1);
         rms_norm(cur_, fp(G.post_ffn), fo_, a, 1, d_eps_, st_);
         axpy(fo_, 1.f, x, a, true, st_);
         if (G.out_scale != 1.f) axpy(x, G.out_scale, x, a, false, st_);
     }
-    rms_norm(x, fp(d_out_norm_), xn_, a, 1, d_eps_, st_);
     Dev table = d_table_;   // the matrix's first rows are the common tokens'
     table.n_out = draft_rows();
-    lin(table, xn_, logits_, 1);
-    lin(d_post_, xn_, own, 1);
+    if (fuse_draft_q8) {
+        kernels::native_add_rms_norm_q8_1(x, nullptr, fp(d_out_norm_), xn_, xq_, a, 1, d_eps_, sum_threads(a), st_);
+        lin(table, xn_, logits_, 1, xq_);
+        lin(d_post_, xn_, own, 1, xq_);
+    } else {
+        rms_norm(x, fp(d_out_norm_), xn_, a, 1, d_eps_, st_);
+        lin(table, xn_, logits_, 1);
+        lin(d_post_, xn_, own, 1);
+    }
 }
 
 float Gemma4::embed_scale() const { return std::sqrt((float) n_embd_); }

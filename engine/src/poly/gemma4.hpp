@@ -58,10 +58,26 @@ protected:
     void on_reset() override;
     void on_copy_seq(int from, int to) override;
     void on_seq_write(int seq, int64_t end_pos) override;
+    void on_end_read() override;
     void load_drafter() override;
     void draft_step(int32_t token, int i) override;
     int head_key(int il, int n) const override;
     bool batch_heads() const override { return true; }
+    bool bells() const override { return bells_on_; }
+    bool bell_optin() const override { return bells_on_; }
+    bool bell_early_ring() const override { return bells_on_; }
+    bool card_route_supported() const override { return bells_on_; }
+    bool router_rows_to_host(int n) const override {
+        (void) n;
+        if (bell_) return false;
+        if (whole_rec_ && bells_on_) return false;
+        return true;
+    }
+    bool can_record(int n) const override {
+        for (const Image& o : images_)
+            if (o.at < pos_ + n && o.at + o.n > pos_) return false;
+        return true;
+    }
 
 private:
     friend struct SaveExtraOnlyTestAccess;
@@ -150,6 +166,7 @@ private:
     std::vector<Guess> guess_;
     Dev d_pre_, d_post_, d_out_norm_, d_table_, d_freq_;
     float *dxh_ = nullptr, *dg_gate_ = nullptr, *dg_up_ = nullptr, *dg_h_ = nullptr;   ///< its scratch
+    bool bells_on_ = false;
 };
 
 }  // namespace strata::poly
