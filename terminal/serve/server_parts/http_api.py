@@ -15,6 +15,7 @@ from strata_control import engine_component
 from strata_control import reader_room
 from strata_control import hipblaslt_tuning
 
+from serve import logit_bias as bias_api
 from serve.server_parts.base import LOOPBACK_NAMES
 from serve.server_parts.sampling_contract import (  # noqa: F401  (re-exported for callers/tests)
     ARCH_SAMPLING_REGISTRY,
@@ -527,7 +528,7 @@ def apply_saved_tuning(cfg: dict, *, say=None) -> dict:
         return cfg
 
 
-def sampling_defaults_from_config(cfg: dict) -> dict:
+def sampling_defaults_from_config(cfg: dict, n_vocab: int | None = None) -> dict:
     """The run config's optional `sampling` block: defaults for the sampling fields a request leaves out, so
     a plain client gets configured sampling instead of greedy.  Supported: temperature, top_p, top_k, min_p,
     presence_penalty, repetition_penalty (also written repeat_penalty), frequency_penalty, penalty_last_n (also
@@ -595,6 +596,13 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
                 raise SystemExit(f"[strata] config sampling.experimental_speed_projection={value!r}: expected true or "
                                  "false (the default for requests that leave it out, when the engine has the vector)")
             out[key] = value
+        elif key == "logit_bias":
+            try:
+                norm = bias_api.normalize(value, n_vocab)
+            except ValueError as e:
+                raise SystemExit(f"[strata] config sampling.logit_bias: {e}") from None
+            if norm:
+                out[key] = norm
         else:
             print(f"[strata] config sampling.{key}={value!r}: unknown key, ignored", flush=True)
     return out

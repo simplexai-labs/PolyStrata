@@ -1093,7 +1093,17 @@ def start_model(cfg: dict, tok, lazy: bool = False):
     # missing shard or a plugin would break the promise the flag makes.
     env = _srv().child_env(cfg, offline=offline)
     _srv().configure_batch_telemetry_env(env, cfg, batch_telemetry)
-    sampling_defaults = _srv().sampling_defaults_from_config(cfg)
+    cfg_sampling = cfg.get("sampling")
+    bias_n_vocab = (
+        (len(getattr(tok, "tokens", ())) or None)
+        if (
+            isinstance(cfg_sampling, dict)
+            and "logit_bias" in cfg_sampling
+            and not isinstance(tok, _srv()._DeferredTokenizer)
+        )
+        else None
+    )
+    sampling_defaults = _srv().sampling_defaults_from_config(cfg, n_vocab=bias_n_vocab)
     if sampling_defaults:
         pretty = ", ".join(f"{k}={v}" for k, v in sampling_defaults.items())
         print(f"[strata] sampling defaults from the config: {pretty}", flush=True)
@@ -2139,6 +2149,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                         ap.error(f"the model's tokenizer ({tpath}): {err}")
                     raise err
                 tok, tcfg = tok_box["tok"], tok_box["tcfg"]
+                if sampling_defaults.get("logit_bias"):
+                    _srv().sampling_defaults_from_config(
+                        {"sampling": {"logit_bias": sampling_defaults["logit_bias"]}},
+                        n_vocab=len(getattr(tok, "tokens", ())) or None,
+                    )
                 if cfg.get("effort_position") == "end":
                     eff_exe = _srv()._resolve_cfg_exe_safe(cfg)
                     if _srv()._is_qwen4_effort_config(cfg, eff_exe, tok) != _srv()._is_qwen4_effort_config(cfg, eff_exe, None):

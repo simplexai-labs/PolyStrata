@@ -17824,6 +17824,9 @@ class Service:
             minicpmo_card=minicpmo_sampling(thinking) if is_minicpmo else None,
             fallback_generic=self._is_poly_engine(),
             reasoning_budget_keys=_REASONING_BUDGET_KEYS,
+            logit_bias_ok=((getattr(self.engine, "info", None) or {}).get("logit_bias") == 1
+                           and getattr(self.engine, "split_engine", False) is not True),
+            n_vocab=len(getattr(self.tok, "tokens", ())) or None,
         )
         # #123: read after the merge, so a budget shared through POST /settings is seen like the other keys;
         # allow_zero=True applies ONLY to explicit client request keys (never to shared/config default 0 = unlimited).
