@@ -1,8 +1,8 @@
 // src/poly/moe_grouped.hpp - Poly-owned 2-launch fused MoE grouped kernels (gate+up+SwiGLU+Q8_1 + Mode-8 LDS down).
 //
-// Opt-in via STRATA_POLY_MOE_FUSED=1 (default OFF).  Zero edits to upstream Strata core.
+// Controlled by STRATA_POLY_MOE_FUSED (default ON on CUDA, opt-in on HIP).  Zero edits to upstream Strata core.
 // Supports split-bank u32 LDS codebook staging + branchless SWAR sign negation for IQ2_XXS/XS/S, staged sign masks for
-// IQ3_XXS/S, staged grid for IQ1_S/M, plus IQ4_XS, Q2_K..Q6_K, and Q8_0 at n >= 1 on CUDA and wave32 HIP, with 16-warp
+// IQ3_XXS/S, staged grid for IQ1_S/M, plus IQ4_XS, Q2_K..Q6_K, Q5_1, and Q8_0 (SwiGLU and GeGLU) at n >= 1 on CUDA and wave32 HIP, with 16-warp
 // (NT=512) specialization for Qwen4 2048x512 on sm_89 and sm_120.
 #pragma once
 
@@ -47,9 +47,10 @@ struct PolyMoeFusedArgs {
     int n_embd = 0;                      ///< hidden width (<= 4096)
     int n_ff = 0;                        ///< expert intermediate width (<= 4096, multiple of 32)
     bool residency_verified = false;     ///< true when caller verified all_cached && !split for this non-chunked launch
+    bool gelu = false;                   ///< true for GeGLU (tanh-approx GELU * up, e.g. Gemma 4); false for SwiGLU
 };
 
-/// True when STRATA_POLY_MOE_FUSED=1 (default false).
+/// True when STRATA_POLY_MOE_FUSED is enabled (default true on CUDA, false on HIP unless explicitly set).
 bool poly_moe_fused_enabled() noexcept;
 
 /// Pure parser for STRATA_POLY_CUDA_MOE_TILED tiled-grouping flag:

@@ -11,21 +11,21 @@ bool dispatch_gu_one(int nt, int max_cn, dim3 grid, size_t sh, cudaStream_t s,
                      const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                      size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                      const float* gate_scale, const float* up_scale,
-                     float limit, int rr, int n_used, int n_embd, int n_ff) {
+                     float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu) {
     if (nt == 256) {
         switch (max_cn) {
-            case 1: launch_gu_ty<TY, 256, 1>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
-            case 2: launch_gu_ty<TY, 256, 2>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
-            case 4: launch_gu_ty<TY, 256, 4>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
-            case 8: launch_gu_ty<TY, 256, 8>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
+            case 1: launch_gu_ty<TY, 256, 1>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
+            case 2: launch_gu_ty<TY, 256, 2>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
+            case 4: launch_gu_ty<TY, 256, 4>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
+            case 8: launch_gu_ty<TY, 256, 8>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
             default: return false;
         }
     }
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
     if (nt == 512) {
         switch (max_cn) {
-            case 4: launch_gu_ty<TY, 512, 4>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
-            case 8: launch_gu_ty<TY, 512, 8>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
+            case 4: launch_gu_ty<TY, 512, 4>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
+            case 8: launch_gu_ty<TY, 512, 8>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
             default: return false;
         }
     }
@@ -65,19 +65,19 @@ bool dispatch_gu_q3_one(int nt, int max_cn, dim3 grid, size_t sh, cudaStream_t s
                         const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                         size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                         const float* gate_scale, const float* up_scale,
-                        float limit, int rr, int n_used, int n_embd, int n_ff) {
+                        float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu) {
     if (nt == 256) {
         switch (max_cn) {
-            case 1: launch_gu_ty<TY, 256, 1, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
-            case 4: launch_gu_ty<TY, 256, 4, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
-            case 8: launch_gu_ty<TY, 256, 8, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
+            case 1: launch_gu_ty<TY, 256, 1, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
+            case 4: launch_gu_ty<TY, 256, 4, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
+            case 8: launch_gu_ty<TY, 256, 8, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
             default: return false;
         }
     }
     if (nt == 512) {
         switch (max_cn) {
-            case 4: launch_gu_ty<TY, 512, 4, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
-            case 8: launch_gu_ty<TY, 512, 8, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff); return true;
+            case 4: launch_gu_ty<TY, 512, 4, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
+            case 8: launch_gu_ty<TY, 512, 8, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu); return true;
             default: return false;
         }
     }
@@ -114,19 +114,19 @@ bool launch_gu_iq2(int gu_type, int nt, int max_cn, bool q3_opt, dim3 grid, size
                    const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                    size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                    const float* gate_scale, const float* up_scale,
-                   float limit, int rr, int n_used, int n_embd, int n_ff) {
+                   float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu) {
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
     if (q3_opt && gu_type == 23) {
-        return dispatch_gu_q3_one<23>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+        return dispatch_gu_q3_one<23>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
     }
 #else
     (void) q3_opt;
 #endif
     switch (gu_type) {
-        case 16: return dispatch_gu_one<16>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
-        case 17: return dispatch_gu_one<17>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
-        case 22: return dispatch_gu_one<22>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
-        case 23: return dispatch_gu_one<23>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+        case 16: return dispatch_gu_one<16>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
+        case 17: return dispatch_gu_one<17>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
+        case 22: return dispatch_gu_one<22>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
+        case 23: return dispatch_gu_one<23>(nt, max_cn, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
         default: return false;
     }
 }

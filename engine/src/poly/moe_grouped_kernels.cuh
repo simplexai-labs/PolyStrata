@@ -41,6 +41,7 @@ constexpr int kLdsNt = 4;   // entries staged in LDS per chunk (keeps register c
 #endif
 constexpr int kMaxGroupSlots = kPolyMoeMaxGroupSlots;
 
+constexpr int VDR_Q5_1 = 2;
 constexpr int VDR_Q4_K = 2;
 constexpr int VDR_Q5_K = 2;
 constexpr int VDR_Q6_K = 1;
@@ -281,6 +282,7 @@ __device__ __forceinline__ float vec_dot_q5_K_q8_1_impl(const int* __restrict__ 
 // ---- Format geometry + Split (decode-once, apply-to-NTC) traits ----
 
 template <int TY> struct Fmt;
+template <> struct Fmt<7>  { static constexpr int qk = 32,  ipb = QI5_1 / VDR_Q5_1, step = VDR_Q5_1; };
 template <> struct Fmt<8>  { static constexpr int qk = 32,  ipb = QI8_0 / VDR_Q8_0, step = VDR_Q8_0; };
 template <> struct Fmt<10> { static constexpr int qk = 256, ipb = 8,                step = 1; };
 template <> struct Fmt<11> { static constexpr int qk = 256, ipb = 8,                step = 1; };
@@ -563,6 +565,47 @@ template <> struct Split<23> {  // IQ4_XS
 #else
         return __fmul_rn(d, static_cast<float>(sumi));
 #endif
+    }
+};
+
+template <> struct Split<7> {  // Q5_1: pre-decode 5-bit unsigned weights once in load(), apply to all cn grouped tokens
+    struct W { int vi0[VDR_Q5_1]; int vi1[VDR_Q5_1]; float2 dm; };
+    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
+        const block_q5_1* b = static_cast<const block_q5_1*>(vbq) + kbx;
+        const int qh = get_int_b4(b->qh, 0);
+        W r;
+#pragma unroll
+        for (int i = 0; i < VDR_Q5_1; ++i) {
+            const int vl = get_int_b4(b->qs, iqs + i);
+            const int vh = qh >> (4 * (iqs + i));
+            int v0 = (vl >> 0) & 0x0F0F0F0F;
+            v0 |= (vh << 4)  & 0x00000010;
+            v0 |= (vh << 11) & 0x00001000;
+            v0 |= (vh << 18) & 0x00100000;
+            v0 |= (vh << 25) & 0x10000000;
+            int v1 = (vl >> 4) & 0x0F0F0F0F;
+            v1 |= (vh >> 12) & 0x00000010;
+            v1 |= (vh >> 5)  & 0x00001000;
+            v1 |= (vh << 2)  & 0x00100000;
+            v1 |= (vh << 9)  & 0x10000000;
+            r.vi0[i] = v0;
+            r.vi1[i] = v1;
+        }
+        r.dm = __half22float2(b->dm);
+        return r;
+    }
+    __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
+        int sumi = 0, sumu = 0;
+#pragma unroll
+        for (int i = 0; i < VDR_Q5_1; ++i) {
+            const int u0 = get_int_b4(bq8_1->qs, iqs + i);
+            const int u1 = get_int_b4(bq8_1->qs, iqs + i + QI5_1);
+            sumi = STRATA_DP4A(r.vi0[i], u0, sumi);
+            sumi = STRATA_DP4A(r.vi1[i], u1, sumi);
+            sumu = STRATA_DP4A(0x01010101, u1, STRATA_DP4A(0x01010101, u0, sumu));
+        }
+        const float d8 = __low2float(bq8_1->ds);
+        return static_cast<float>(sumi) * (r.dm.x * d8) + static_cast<float>(sumu) * (r.dm.y * d8);
     }
 };
 
@@ -1441,7 +1484,7 @@ __global__ void __launch_bounds__(NT)
 poly_gu_fused_kernel(const void* const* table_, const int32_t* ids_, const PolyMoeGroups* grp_,
                      size_t up_off, size_t gu_row, const block_q8_1* xq_, block_q8_1* hq_,
                      const float* gate_scale_, const float* up_scale_,
-                     float limit, int rr, int n_used, int n_embd, int n_ff) {
+                     float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false) {
     pdl_trigger();
     pdl_wait();
     const void* const* STRATA_PDL_RESTRICT table = table_;
@@ -2376,9 +2419,13 @@ poly_gu_fused_kernel(const void* const* table_, const int32_t* ids_, const PolyM
 
         __syncthreads();
         if (warp < cn) {
-            const float gg = fminf(res[warp][lane] * s_gate, limit);
-            const float uu = fminf(fmaxf(res[warp][32 + lane] * s_up, -limit), limit);
-            const float xi = gg / (1.0f + expf(-gg)) * uu;
+            const float g_raw = res[warp][lane] * s_gate;
+            const float u_raw = res[warp][32 + lane] * s_up;
+            const float gg = gelu ? g_raw : fminf(g_raw, limit);
+            const float uu = gelu ? u_raw : fminf(fmaxf(u_raw, -limit), limit);
+            const float xi = gelu
+                ? (0.5f * gg * (1.0f + tanhf(0.79788456080286535587989211986876f * gg * (1.0f + 0.044715f * gg * gg))) * uu)
+                : (gg / (1.0f + expf(-gg)) * uu);
             float amax = fabsf(xi), sum = xi;
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) {
@@ -2913,8 +2960,8 @@ poly_down_lds_kernel(const void* const* table_, const int32_t* ids_, const PolyM
                             if (two) out[static_cast<size_t>(dst) * n_embd + r1] = b;
                         }
                     }
-                } else if constexpr (TD == 8) {
-                    // Single non-unrolled row loop for Q8_0: loads each weight block once across all `cn`
+                } else if constexpr (TD == 7 || TD == 8) {
+                    // Single non-unrolled row loop for Q5_1 / Q8_0: loads each weight block once across all `cn`
                     // grouped tokens (100% batch weight reuse) without duplicating live register ranges across w0/w1.
 #pragma unroll 1
                     for (int ri = 0; ri < (two ? 2 : 1); ++ri) {
@@ -3161,9 +3208,9 @@ inline void launch_gu_ty(dim3 grid, size_t sh, cudaStream_t s,
                          const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                          size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                          const float* gate_scale, const float* up_scale,
-                         float limit, int rr, int n_used, int n_embd, int n_ff) {
+                         float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false) {
     launch_pdl(poly_gu_fused_kernel<TY, NT, MAX_CN, Q3_OPT, KSTAGE>, grid, dim3(NT), sh, s,
-               table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+               table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
 }
 
 template <int TY, int NT, int MAX_CN, bool Q3_OPT = false>
@@ -3184,14 +3231,14 @@ bool launch_gu_kquant(int gu_type, int nt, int max_cn, dim3 grid, size_t sh, cud
                       const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                       size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                       const float* gate_scale, const float* up_scale,
-                      float limit, int rr, int n_used, int n_embd, int n_ff);
+                      float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false);
 
 #if defined(__HIPCC__)
 bool launch_gu_kquant_kstage(int gu_type, dim3 grid, size_t sh, cudaStream_t s,
                              const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                              size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                              const float* gate_scale, const float* up_scale,
-                             float limit, int rr, int n_used, int n_embd, int n_ff);
+                             float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false);
 #endif
 
 bool launch_down_kquant(int d_type, int nt, int max_cn, dim3 grid, size_t sh, cudaStream_t s,
@@ -3203,7 +3250,7 @@ bool launch_gu_iq2(int gu_type, int nt, int max_cn, bool q3_opt, dim3 grid, size
                    const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                    size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                    const float* gate_scale, const float* up_scale,
-                   float limit, int rr, int n_used, int n_embd, int n_ff);
+                   float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false);
 
 bool launch_down_iq2(int d_type, int nt, int max_cn, bool q3_opt, dim3 grid, size_t sh, cudaStream_t s,
                      const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
@@ -3214,7 +3261,7 @@ bool launch_gu_iq13(int gu_type, int nt, int max_cn, bool q3_opt, dim3 grid, siz
                     const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                     size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                     const float* gate_scale, const float* up_scale,
-                    float limit, int rr, int n_used, int n_embd, int n_ff);
+                    float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false);
 
 bool launch_down_iq13(int d_type, int nt, int max_cn, bool q3_opt, dim3 grid, size_t sh, cudaStream_t s,
                       const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,

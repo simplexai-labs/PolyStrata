@@ -73,7 +73,7 @@ void quantize_q8_1_rows(const float* d_x, void* d_xq, int n_embd, int n_rows, si
 
 // Fill random quantized weight matrix with valid small FP16 scales so outputs stay well-conditioned and finite.
 std::vector<uint8_t> make_random_weights(int type, int n_in, int n_out, std::mt19937& rng) {
-    const int qk = (type == 8) ? 32 : 256;
+    const int qk = (type == 7 || type == 8) ? 32 : 256;
     const size_t blk = k::native_mmvq_weight_bytes(type, qk, 1);
     const size_t total = k::native_mmvq_weight_bytes(type, n_in, n_out);
     std::uniform_int_distribution<int> byte_dist(0, 255);
@@ -107,6 +107,7 @@ std::vector<uint8_t> make_random_weights(int type, int n_in, int n_out, std::mt1
             case 11:  // Q3_K: d at offset 108 (hmask[32] + qs[64] + scales[12])
                 put_half(ptr + 108, scale_dist(rng));
                 break;
+            case 7:   // Q5_1: dm (half2) at offset 0
             case 12:  // Q4_K: dm (half2) at offset 0
             case 13:  // Q5_K: dm (half2) at offset 0
                 put_half(ptr + 0, scale_dist(rng));
@@ -177,6 +178,7 @@ struct FormatCase {
     int gu_type;
     int d_type;
     const char* name;
+    bool gelu = false;
 };
 
 void run_case(const FormatCase& fc, int n_embd, int n_ff, int n_expert, int n_used,
@@ -257,7 +259,20 @@ void run_case(const FormatCase& fc, int n_embd, int n_ff, int n_expert, int n_us
                           false, nullptr, false};
         k::native_mmvq_ids(fc.gu_type, gu_ref, rr, n_embd, 2 * n_ff, st);
         p::ExpertScales es{d_gs, d_us, d_ids};
-        p::swiglu_clamp_q8_rows(d_g, d_hq_ref, n_ff, rr, clamp_limit, st, &es);
+        if (fc.gelu) {
+            float* d_geglu = nullptr;
+            ck(cudaMalloc(&d_geglu, static_cast<size_t>(rr) * n_ff * sizeof(float)), "geglu");
+            p::geglu_rows(d_g, d_geglu, n_ff, rr, st, &es);
+            for (int off = 0; off < rr; off += 32) {
+                const int m = std::min(32, rr - off);
+                k::native_quantize_q8_1(d_geglu + static_cast<size_t>(off) * n_ff,
+                                        static_cast<uint8_t*>(d_hq_ref) + static_cast<size_t>(off) * hq_row,
+                                        n_ff, m, st);
+            }
+            cudaFree(d_geglu);
+        } else {
+            p::swiglu_clamp_q8_rows(d_g, d_hq_ref, n_ff, rr, clamp_limit, st, &es);
+        }
         k::MmvqIds dn_ref{d_table, d_ids, gu2, d_hq_ref, hq_row, 1, d_out_ref, static_cast<size_t>(n_embd),
                           false, nullptr, false};
         k::native_mmvq_ids(fc.d_type, dn_ref, rr, n_ff, n_embd, st);
@@ -280,6 +295,7 @@ void run_case(const FormatCase& fc, int n_embd, int n_ff, int n_expert, int n_us
         fa.n_used = n_used;
         fa.n_embd = n_embd;
         fa.n_ff = n_ff;
+        fa.gelu = fc.gelu;
 
         const bool exact_vs_ref = is_iq_exact_type(fc.gu_type) && is_iq_exact_type(fc.d_type);
 
@@ -3580,6 +3596,10 @@ int main(int argc, char** argv) {
     // Finite clamp + per-expert gate/up scales check on IQ2_XS and Q4_K.
     run_case({17, 17, "IQ2_XS(clamp+sc)"}, 512, 256, 6, 4, {1, 4}, 7.0f, true, rng, st);
     run_case({12, 12, "Q4_K(clamp+sc)"},   512, 256, 6, 4, {1, 4}, 7.0f, true, rng, st);
+    // Gemma 4 Q4_K + Q5_1 GeGLU regression (including finite clamp_limit parity vs unclamped geglu_rows) + Q5_1 SwiGLU.
+    run_case({12, 7, "Q4_K+Q5_1(GeGLU)", true}, 2816, 704, 16, 8, {1, 4, 6}, inf, false, rng, st);
+    run_case({12, 7, "Q4_K+Q5_1(GeGLU+clamp)", true}, 512, 256, 6, 4, {1, 4}, 7.0f, true, rng, st);
+    run_case({7,  7, "Q5_1(SwiGLU)", false}, 512, 256, 8, 4, {1, 4, 8}, inf, false, rng, st);
     // Wide batch grouping check: rr=96 (NTH=128) and rr=144 (NTH=256).
     run_case({17, 17, "IQ2_XS(grp256)"},   512, 256, 16, 8, {12, 18}, inf, false, rng, st);
     // Small Q8_0 shape hitting use_sub16 (n_items == 16) in poly_down_lds_kernel.
