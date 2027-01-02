@@ -50043,6 +50043,74 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_POLY_CUDA_FLASH_DEC256_Q8",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/flash_dec512_q8_test.cu",
+     "line": 404,
+     "backend": "cuda",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/attn_flash_dec256_q8.cuh",
+     "line": 565,
+     "backend": "cuda",
+     "fn": "env_flag_default"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "1/true/on/yes: enable CUDA SM80+ ring-aware Split-K cp.async raw int8+scale Q8_0 Flash-Decode for SWA head_dim==256 (G==2, rows<=6, CUDA Graph safe; default OFF; inactive on HIP/Metal/SYCL).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_CUDA_FLASH_DEC512_Q8",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/flash_dec512_q8_test.cu",
+     "line": 400,
+     "backend": "cuda",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/attn_flash_dec512_q8.cuh",
+     "line": 889,
+     "backend": "cuda",
+     "fn": "env_flag_default"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "1/true/on/yes: enable CUDA SM80+ Split-K cp.async raw int8+scale Q8_0 Flash-Decode for head_dim==512 (G==8, rows<=6, CUDA Graph safe; default OFF; inactive on HIP/Metal/SYCL).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_POLY_CUDA_FUSE_SH_GATE_WIDE",
    "backends": [
     "cuda",
