@@ -65,6 +65,7 @@ _BLK_GDN_RE = re.compile(r"^blk\.(\d+)\.(?:attn_qkv|attn_qkv_gate)\.weight$")
 _BLK_ANY_RE = re.compile(r"^blk\.(\d+)\.")
 _RTX_5050_5060_RE = re.compile(r"\brtx\s*50[56]0\b")
 _RTX_4060_4080_RE = re.compile(r"\brtx\s*40[678]0\b")
+_RTX_4070_LAPTOP_RE = re.compile(r"\brtx\s*4070\b.*\blaptop\b")
 _RTX_4090_RE = re.compile(r"\brtx\s*4090(?:\s*d)?\b")
 _DRM_CARD_RE = re.compile(r"^card\d+$")
 _AUX_WEIGHT_SUFFIXES = frozenset({".safetensors", ".gguf"})
@@ -1975,6 +1976,24 @@ def _select_hardware_tier(
                 kv_block_cache=bool(is_qwen4 and not all_weights_resident),
                 snap_dtype=_auto_snap((8, 9)), ple_mode=ple_direct, conv=1024, sp=1024,
                 draft_vocab=auto_draft_vocab,
+            )
+        # 7b. sm89-8g-linux-partial (measured Linux RTX 4070 Laptop 8G: sm_89, >=36 SMs, 7..10 GiB VRAM, >=28 GiB RAM, partial-cache)
+        if (
+            not is_win
+            and not is_wddm
+            and (sm == (8, 9) or (sm == (0, 0) and bool(_RTX_4070_LAPTOP_RE.search(gpu_low))))
+            and 7.0 <= vram_gib <= 10.0
+            and ram_gib >= 28.0
+            and (cores >= 36 or (cores == 0 and bool(_RTX_4070_LAPTOP_RE.search(gpu_low))))
+            and not all_weights_resident
+        ):
+            ple_8g = ple_direct if ram_gib < 48.0 else ple_mmap
+            kv_pick, kv_reason = _pick_kv((8, 9), "q8_0", whitelist=True)
+            return _tier_spec(
+                "sm89-8g-linux-partial", matched_whitelist=True,
+                ctx=65536, parallel=2, kv=kv_pick, kv_guard_reason=kv_reason,
+                kv_block_cache=is_qwen4, snap_dtype=_auto_snap((8, 9)), ple_mode=ple_8g,
+                conv=1024, sp=512, draft_vocab=auto_draft_vocab,
             )
         # 8. sm89-24g-linux-resident / sm89-24g-linux-partial (positive whitelist: >=100 SM or explicit RTX 4090/4090D)
         if (

@@ -15227,6 +15227,94 @@ void test_sm89_24g_hk_slab_and_opt_prefill_gating() {
     CHECK(!cuda_tier_defaults(make_sm121_gb10_topo(), ctx_res, true).cuda_hk_opt_prefill);
 }
 
+void test_sm89_8g_linux_partial_graduation() {
+    auto make_sm89_8g = [](uint64_t vram_bytes = 8 * kGiB, uint64_t ram_bytes = 128 * kGiB,
+                           bool is_win = false, bool is_wddm = false, int major = 8, int minor = 9,
+                           int sm_count = 36) {
+        CudaHwTopo t{};
+        t.sm_major = major;
+        t.sm_minor = minor;
+        t.sm_count = sm_count;
+        t.total_vram_bytes = vram_bytes;
+        t.host_ram_bytes = ram_bytes;
+        t.is_windows = is_win;
+        t.is_wddm = is_wddm;
+        return t;
+    };
+
+    const CudaTierDefaults base{};
+    CudaTierContext ctx_part{};
+    ctx_part.all_cached = false;
+    ctx_part.split = false;
+    ctx_part.free_vram_bytes = 4 * kGiB;
+
+    // 1. Positive hardware predicate boundaries (7, 7.7, 8, 10 GiB VRAM; >= 36 SMs; >= 28 GiB RAM; Linux sm_89).
+    for (uint64_t vram : {7 * kGiB, (uint64_t(77) * kGiB) / 10, 8 * kGiB, 10 * kGiB}) {
+        const CudaHwTopo t = make_sm89_8g(vram, 28 * kGiB);
+        CHECK(is_cuda_sm89_8g_linux_hw(t));
+        CHECK(is_cuda_sm89_8g_linux_partial_tier(t, ctx_part));
+        CHECK(is_cuda_sm89_8g_linux_early(t, /*split=*/false, /*partial_cache_expected=*/true));
+        CHECK(std::strcmp(cuda_tier_profile_name(t, ctx_part, /*autotune=*/true), "sm89-8g-linux-partial") == 0);
+    }
+
+    // 2. Negative predicates: Windows/WDDM, all_cached, split, <28 GiB RAM, <7 or >10 GiB VRAM, <36 SMs (unmeasured), wrong SM.
+    CHECK(!is_cuda_sm89_8g_linux_hw(make_sm89_8g(8 * kGiB, 64 * kGiB, true, true)));
+    CHECK(!is_cuda_sm89_8g_linux_hw(make_sm89_8g(8 * kGiB, 64 * kGiB, false, true)));
+    CHECK(!is_cuda_sm89_8g_linux_hw(make_sm89_8g(8 * kGiB, 16 * kGiB)));
+    CHECK(!is_cuda_sm89_8g_linux_hw(make_sm89_8g(6 * kGiB, 64 * kGiB)));
+    CHECK(!is_cuda_sm89_8g_linux_hw(make_sm89_8g(12 * kGiB, 64 * kGiB)));
+    CHECK(!is_cuda_sm89_8g_linux_hw(make_sm89_8g(8 * kGiB, 64 * kGiB, false, false, 8, 9, 24)));
+    CHECK(!is_cuda_sm89_8g_linux_hw(make_sm89_8g(8 * kGiB, 64 * kGiB, false, false, 8, 6)));
+    {
+        const CudaHwTopo t = make_sm89_8g();
+        CudaTierContext ctx_res = ctx_part;
+        ctx_res.all_cached = true;
+        CHECK(!is_cuda_sm89_8g_linux_partial_tier(t, ctx_res));
+        CHECK(defaults_equal(cuda_tier_defaults(t, ctx_res, true), base));
+
+        CudaTierContext ctx_split = ctx_part;
+        ctx_split.split = true;
+        CHECK(!is_cuda_sm89_8g_linux_partial_tier(t, ctx_split));
+        CHECK(defaults_equal(cuda_tier_defaults(t, ctx_split, true), base));
+
+        CHECK(!is_cuda_sm89_8g_linux_early(t, /*split=*/true, /*partial_cache_expected=*/true));
+        CHECK(!is_cuda_sm89_8g_linux_early(t, /*split=*/false, /*partial_cache_expected=*/false));
+        CHECK(defaults_equal(cuda_tier_defaults_early(t, false, false, true), base));
+    }
+
+    // 3. Settled & early defaults + dump/muse guards + atomic STRATA_CUDA_AUTOTUNE=0 rollback.
+    {
+        const CudaHwTopo t = make_sm89_8g((uint64_t(77) * kGiB) / 10, 125 * kGiB);
+        const CudaTierDefaults d = cuda_tier_defaults(t, ctx_part, /*autotune=*/true);
+        CHECK(d.lazy_kv_compact && d.cuda_canon_wkey && d.stage_rest_coalesce && d.cuda_vmm_inplace_resize);
+        CHECK(d.stage_lend_decode && d.demote_reclaim && d.bulk_pin_mirror && d.bulk_pin_hot_rank);
+        CHECK(d.direct_bulk_swap && d.bell_spin_backoff && d.cuda_bell_fast && d.wide_fast_n32 && d.cuda_moe_tiled);
+        CHECK(d.dense_q8_requant && d.dense_tc_skip_output_note && d.gr_norm_q8_fused && d.gr_q8_down_inject_pair);
+        CHECK(d.cuda_gr_planes_mma && d.cuda_gr_prefill_opt && d.q8p_wide_tc && d.prefill_q8_fuse);
+        CHECK(d.wide_mmvq_cg_smemx && d.cuda_q8_ldsm_pipe64 && d.cuda_moe_kquant_tc && d.q8_prefill_grp == 256);
+        // Strictly OFF verified non-winners:
+        CHECK(!d.cuda_hybrid_cold && !d.prefill_bf16_act && !d.cuda_f32_small_tf32);
+        CHECK(!d.gpu_topk && !d.fast_topp && !d.bell_prearm && !d.cuda_moe_agg);
+        CHECK(count_active_cuda_tier_features(d) == 25);
+
+        // Dump and Muse-Glimmer preserve base VRAM/doorbell switches while skipping non-Muse compute switches.
+        CudaTierContext ctx_dump = ctx_part;
+        ctx_dump.dump = true;
+        const CudaTierDefaults d_dump = cuda_tier_defaults(t, ctx_dump, true);
+        CHECK(d_dump.bulk_pin_mirror && d_dump.cuda_bell_fast && !d_dump.wide_mmvq_cg_smemx && d_dump.q8_prefill_grp == 0);
+        CHECK(count_active_cuda_tier_features(d_dump) == 13);
+
+        // Early defaults.
+        const CudaTierDefaults de = cuda_tier_defaults_early(t, false, true, true);
+        CHECK(de.stage_lend_decode && de.demote_reclaim && de.dense_tc_skip_output_note &&
+              de.gr_norm_q8_fused && de.prefill_q8_fuse && !de.prefill_bf16_act);
+        CHECK(defaults_equal(cuda_tier_defaults_early(t, false, true, /*autotune=*/false), base));
+
+        // Atomic rollback.
+        CHECK(defaults_equal(cuda_tier_defaults(t, ctx_part, /*autotune=*/false), base));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -15309,6 +15397,7 @@ int main() {
     test_sm120_96g_compact_idx_save_graduation();
     test_sm121_gb10_muse_cascade_wave_align();
     test_sm89_24g_hk_slab_and_opt_prefill_gating();
+    test_sm89_8g_linux_partial_graduation();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "poly_cuda_hw_topo_test: %d FAILED\n", g_failures);

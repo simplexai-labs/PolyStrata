@@ -682,6 +682,28 @@ class TestWhitelistAndFallbackMatrix(unittest.TestCase):
         self.assertTrue(p7["strata_profile"]["kv_block_cache"])
         self.assertFalse(p7["strata_profile"]["dflash2_concurrent"])
 
+        # 7b. sm89-8g-linux-partial (Linux RTX 4070 Laptop 8G, >=36 SMs, 7..10 GiB VRAM, >=28 GiB RAM, partial-cache)
+        p7b = LP.plan_linger_profile(
+            q4,
+            _cuda_host(plat="linux", gpu_name="NVIDIA GeForce RTX 4070 Laptop GPU", vram_gib=8, ram_gib=125,
+                       sm=(8, 9), sm_count=36, is_wddm=False),
+            mode="linger",
+        )
+        self.assertEqual(p7b["tier_id"], "sm89-8g-linux-partial")
+        self.assertTrue(p7b["matched_whitelist"])
+        self.assertEqual((p7b["strata_profile"]["context"], p7b["strata_profile"]["kv"],
+                          p7b["strata_profile"]["ple_mode"]),
+                         (65536, "q8_0", "mmap"))
+        # Unmeasured 6 GiB / 24-SM Linux Ada stays on fallback (zero extrapolation)
+        p7b_unm = LP.plan_linger_profile(
+            q4,
+            _cuda_host(plat="linux", gpu_name="NVIDIA GeForce RTX 4060", vram_gib=8, ram_gib=64,
+                       sm=(8, 9), sm_count=24, is_wddm=False),
+            mode="linger",
+        )
+        self.assertEqual(p7b_unm["tier_id"], "cuda-discrete-fallback-le10g")
+        self.assertFalse(p7b_unm["matched_whitelist"])
+
         # 8a. sm89-24g-linux-resident
         p8r = LP.plan_linger_profile(
             q4,

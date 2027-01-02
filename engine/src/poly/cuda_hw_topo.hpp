@@ -210,6 +210,27 @@ inline bool is_cuda_sm89_24g_linux_early(const CudaHwTopo& t, bool split) noexce
     return is_cuda_sm89_24g_linux_hw(t) && !split;
 }
 
+/// Verified Linux 8 GiB Ada Lovelace hardware predicate (sm_89, >= 36 SMs, 7..10 GiB VRAM, >= 28 GiB host RAM,
+/// non-Windows/WDDM; strictly scoped to measured RTX 4070 Laptop 8 GB class — excludes unmeasured 6 GiB / 24-SM parts).
+inline bool is_cuda_sm89_8g_linux_hw(const CudaHwTopo& t) noexcept {
+    return !t.is_windows && !t.is_wddm &&
+           t.sm_major == 8 && t.sm_minor == 9 &&
+           t.sm_count >= 36 &&
+           t.total_vram_bytes >= (uint64_t(7) << 30) &&
+           t.total_vram_bytes <= (uint64_t(10) << 30) &&
+           t.host_ram_bytes >= (uint64_t(28) << 30);
+}
+
+/// Verified Linux 8 GiB Ada Lovelace partial-cache tier (sm_89, >= 36 SMs, 7..10 GiB VRAM, >= 28 GiB RAM, !all_cached, !split).
+inline bool is_cuda_sm89_8g_linux_partial_tier(const CudaHwTopo& t, const CudaTierContext& ctx) noexcept {
+    return is_cuda_sm89_8g_linux_hw(t) && !ctx.all_cached && !ctx.split;
+}
+
+/// Early pre-allocation predicate for verified Linux 8 GiB Ada Lovelace partial-cache tier.
+inline bool is_cuda_sm89_8g_linux_early(const CudaHwTopo& t, bool split, bool partial_cache_expected) noexcept {
+    return is_cuda_sm89_8g_linux_hw(t) && !split && partial_cache_expected;
+}
+
 /// Verified Windows 11 16 GiB WDDM Ada Lovelace hardware predicate (sm_89, 14..18 GiB VRAM, >= 28 GiB host RAM).
 inline bool is_cuda_sm89_16g_wddm_hw(const CudaHwTopo& t) noexcept {
     return t.is_windows && t.is_wddm &&
@@ -1576,6 +1597,40 @@ inline CudaTierDefaults cuda_tier_defaults(const CudaHwTopo& topo, const CudaTie
         return d;
     }
 
+    if (is_cuda_sm89_8g_linux_partial_tier(topo, ctx)) {
+        d.lazy_kv_compact = true;
+        d.cuda_canon_wkey = true;
+        d.stage_rest_coalesce = true;
+        d.cuda_vmm_inplace_resize = true;
+        d.stage_lend_decode = true;
+        d.demote_reclaim = true;
+        d.bulk_pin_mirror = true;
+        d.bulk_pin_hot_rank = true;
+        d.direct_bulk_swap = true;
+        d.bell_spin_backoff = true;
+        d.cuda_bell_fast = true;
+        d.wide_fast_n32 = true;
+        d.cuda_moe_tiled = true;
+        if (!ctx.is_muse_glimmer && !ctx.dump) {
+            d.dense_q8_requant = true;
+            d.dense_tc_skip_output_note = true;
+            d.gr_norm_q8_fused = true;
+            d.gr_q8_down_inject_pair = true;
+            d.cuda_gr_planes_mma = true;
+            d.cuda_gr_prefill_opt = true;
+            d.q8p_wide_tc = true;
+            d.prefill_q8_fuse = true;
+            d.wide_mmvq_cg_smemx = true;
+            d.cuda_q8_ldsm_pipe64 = true;
+            d.cuda_moe_kquant_tc = true;
+            d.q8_prefill_grp = 256;
+        }
+        // Explicitly kept OFF on sm89-8g-linux-partial (measured neutral/regressive on RTX 4070 Laptop 8 GB):
+        // cuda_hybrid_cold (-6..11% on PCIe 4.0 x8 vs AVX-VNNI CPU experts), prefill_bf16_act,
+        // cuda_f32_small_tf32, gpu_topk, fast_topp, bell_prearm, cuda_moe_agg.
+        return d;
+    }
+
     if (is_cuda_sm89_16g_wddm_tier(topo, ctx)) {
         d.win_read_ahead_default = 0;
         d.vmm_big_pool = true;
@@ -1939,6 +1994,17 @@ inline CudaTierDefaults cuda_tier_defaults_early(const CudaHwTopo& topo, bool sp
         return d;
     }
 
+    if (is_cuda_sm89_8g_linux_early(topo, split, partial_cache_expected)) {
+        d.stage_lend_decode = true;
+        d.demote_reclaim = true;
+        if (!is_muse_glimmer && !dump) {
+            d.dense_tc_skip_output_note = true;
+            d.gr_norm_q8_fused = true;
+            d.prefill_q8_fuse = true;
+        }
+        return d;
+    }
+
     if (is_cuda_sm89_16g_wddm_early(topo, split, partial_cache_expected)) {
         d.win_read_ahead_default = 0;
         d.vmm_big_pool = true;
@@ -1982,7 +2048,7 @@ inline CudaTierDefaults cuda_tier_defaults_early(const CudaHwTopo& topo, bool sp
 }
 
 /// Human-readable tier profile label: "off", "sm120-8g-wddm-16g", "sm120-8g-wddm-32g", "sm120-96g-linux",
-/// "sm121-gb10-128g-uma", "sm89-24g-linux-resident", "sm89-24g-linux-partial", "sm89-16g-wddm-32g",
+/// "sm121-gb10-128g-uma", "sm89-24g-linux-resident", "sm89-24g-linux-partial", "sm89-8g-linux-partial", "sm89-16g-wddm-32g",
 /// "sm89-16g-wddm-muse", or "baseline".
 inline const char* cuda_tier_profile_name(const CudaHwTopo& topo, const CudaTierContext& ctx,
                                           bool autotune, bool low_ram_opt_in = false) noexcept {
@@ -1993,6 +2059,7 @@ inline const char* cuda_tier_profile_name(const CudaHwTopo& topo, const CudaTier
     if (is_cuda_sm121_gb10_128g_uma_tier(topo, ctx)) return "sm121-gb10-128g-uma";
     if (is_cuda_sm89_24g_linux_resident_tier(topo, ctx)) return "sm89-24g-linux-resident";
     if (is_cuda_sm89_24g_linux_partial_tier(topo, ctx)) return "sm89-24g-linux-partial";
+    if (is_cuda_sm89_8g_linux_partial_tier(topo, ctx)) return "sm89-8g-linux-partial";
     if (is_cuda_sm89_16g_wddm_tier(topo, ctx)) return "sm89-16g-wddm-32g";
     if (is_cuda_sm89_16g_wddm_muse_resident_tier(topo, ctx)) return "sm89-16g-wddm-muse";
     return "baseline";
