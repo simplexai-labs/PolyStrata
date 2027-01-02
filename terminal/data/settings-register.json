@@ -5073,6 +5073,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_CUDA_LINUX8G",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/cuda_hw_topo.cpp",
+     "line": 150,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "cuda/poly",
+   "note": "Opt-in sm120-8g-linux-32g CUDA tier: native Linux, sm_120, 7..10 GiB VRAM, >= 28 GiB RAM, partial expert cache. Turns on the fast doorbell, the 2-tier MTP draft vocabulary and FP16 paired NVFP4 QSA, plus hot-ranked pinning and direct swaps when STRATA_POLY_BULK_PIN_MIRROR=1.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_CUDA_MUSE_BATCH_DF2",
    "backends": [
     "cuda"
