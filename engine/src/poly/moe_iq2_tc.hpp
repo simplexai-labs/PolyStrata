@@ -1,12 +1,12 @@
 // src/poly/moe_iq2_tc.hpp - Opt-in CUDA SM80+ IQ2_XS/IQ2_S/IQ3_XXS fused MoE prefill Tensor Core kernels.
 //
 // Reuses STRATA_POLY_CUDA_MOE_IQ3S_TC (set =1/true/on to enable on any SM80+ GPU, =0/false/off to roll back);
-// auto-promoted strictly on verified sm120-8g-wddm-32g tier (!is_muse_glimmer && !dump) under STRATA_CUDA_AUTOTUNE
-// (STRATA_CUDA_AUTOTUNE=0 rolls back; default false on all other tiers). Zero edits to upstream Strata core.
-// Fuses IQ2_XS/IQ2_S (types 17/22) gate + up + SwiGLU + clamp + Q8_1 (exact 0-ULP expf) and IQ2_S/IQ3_XXS
-// (types 22/18) down projection with fused weighted atomicAdd scatter in both Engine::moe_rows() and
-// cuda_moe_rows_agg(), using adaptive 64-row / 128-row tiling with strictly SM80+ PTX and <= 48 KiB static SMEM
-// (2 CTA/SM, zero opt-in SMEM).
+// auto-promoted on verified sm120-8g-wddm-32g and sm89-24g-linux-resident tiers
+// (!is_muse_glimmer && !dump) under STRATA_CUDA_AUTOTUNE (STRATA_CUDA_AUTOTUNE=0 rolls back; default false elsewhere).
+// Zero edits to upstream Strata core.
+// Fuses IQ2_XS/IQ2_S/IQ3_XXS (types 17/22/18) gate + up + SwiGLU + clamp + Q8_1 (exact 0-ULP expf) and
+// down projection with fused weighted atomicAdd scatter in both Engine::moe_rows() and cuda_moe_rows_agg(),
+// using adaptive 64-row / 128-row tiling with strictly SM80+ PTX and <= 48 KiB static SMEM (2 CTA/SM, zero opt-in SMEM).
 #pragma once
 
 #include <cstddef>
@@ -31,8 +31,8 @@ struct Args {
     float* out = nullptr;               ///< device FP32 down outputs (weighted atomicAdd via tok_ids)
     void* scratch = nullptr;            ///< device scratch for GroupDesc table (>= required_scratch_bytes)
     size_t scratch_bytes = 0;           ///< capacity of scratch in bytes
-    size_t gu_bytes = 0;                ///< bytes of one gate (or up) matrix: n_ff * (n_embd / 256) * (74 for IQ2_XS, 82 for IQ2_S)
-    size_t d_bytes = 0;                 ///< bytes of one down matrix: n_embd * (n_ff / 256) * (98 for IQ3_XXS, 82 for IQ2_S)
+    size_t gu_bytes = 0;                ///< bytes of one gate (or up) matrix: n_ff * (n_embd / 256) * (74 for IQ2_XS, 82 for IQ2_S, 98 for IQ3_XXS)
+    size_t d_bytes = 0;                 ///< bytes of one down matrix: n_embd * (n_ff / 256) * (74 for IQ2_XS, 82 for IQ2_S, 98 for IQ3_XXS)
     size_t down_off = 0;                ///< byte offset of down matrix inside expert slot (must be % 16 == 0)
     int n_cached = 0;                   ///< number of active experts in sub-batch
     int rc = 0;                         ///< total routed rows belonging to these experts
@@ -40,13 +40,13 @@ struct Args {
     int acc_rows = 0;                   ///< row count of out for run_dn_scatter
     int n_embd = 0;                     ///< hidden width (multiple of 256)
     int n_ff = 0;                       ///< expert intermediate width (multiple of 256)
-    int gu_type = -1;                   ///< ggml type of gate (must be 17 = IQ2_XS or 22 = IQ2_S for run_gu, matching u_type)
-    int u_type = -1;                    ///< ggml type of up (must match gu_type: 17 = IQ2_XS or 22 = IQ2_S for run_gu)
-    int d_type = -1;                    ///< ggml type of down (must be 18 = IQ3_XXS or 22 = IQ2_S for run_dn_scatter)
+    int gu_type = -1;                   ///< ggml type of gate (17 = IQ2_XS, 22 = IQ2_S, or 18 = IQ3_XXS for run_gu, matching u_type)
+    int u_type = -1;                    ///< ggml type of up (must match gu_type: 17 = IQ2_XS, 22 = IQ2_S, or 18 = IQ3_XXS)
+    int d_type = -1;                    ///< ggml type of down (17 = IQ2_XS, 22 = IQ2_S, or 18 = IQ3_XXS for run_dn_scatter)
     float clamp_limit = 0.0f;           ///< SwiGLU clamp limit (+inf for unclamped)
 };
 
-/// True when down-scatter should select the 128-row 256-thread 2-CTA/SM kernel (average rows/expert > 64).
+/// True when kernels should select the 128-row 256-thread 2-CTA/SM path (average rows/expert > 64).
 inline constexpr bool uses_128_tile(int n_cached, int rc) noexcept {
     return n_cached > 0 && rc > 0 && static_cast<int64_t>(rc) > static_cast<int64_t>(n_cached) * 64;
 }
@@ -93,11 +93,12 @@ bool gu_ok(const Args& args) noexcept;
 /// True when `args` satisfies all run_dn_scatter preconditions (including enabled() && device_supported()).
 bool dn_scatter_ok(const Args& args) noexcept;
 
-/// Launches optional plan_groups_k<64> + gu_{iq2xs,iq2s}_tc_64_k on `stream`.
+/// Launches optional plan_groups_k + gu_{iq2xs,iq2s,iq3xxs}_tc_{64,128}_k on `stream`.
+/// Always plans 128-row tiles when uses_128_tile(args.n_cached, args.rc) is true; otherwise honors `plan_groups`.
 /// Returns false without launching or modifying memory if any GU precondition fails.
 bool run_gu(const Args& args, void* stream, bool plan_groups = true) noexcept;
 
-/// Launches optional plan_groups_k + IQ2_S/IQ3_XXS fused weighted atomicAdd scatter down kernel on `stream`.
+/// Launches optional plan_groups_k + IQ2_XS/IQ2_S/IQ3_XXS fused weighted atomicAdd scatter down kernel on `stream`.
 /// Always plans 128-row tiles when uses_128_tile(args.n_cached, args.rc) is true; otherwise honors `plan_groups`.
 /// Returns false without launching or modifying memory unless dn_scatter_ok(args).
 bool run_dn_scatter(const Args& args, void* stream, bool plan_groups = true) noexcept;

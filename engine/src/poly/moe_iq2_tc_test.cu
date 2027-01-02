@@ -2,19 +2,19 @@
 //
 // Verifies:
 //   - enabled() precedence via STRATA_POLY_CUDA_MOE_IQ3S_TC + synthetic CudaHwTopo fixtures
-//     (sm120-8g-wddm-32g !dump !is_muse_glimmer ON; dump/is_muse_glimmer/autotune=0/16g/other tiers OFF)
-//     + live env + set_override.
+//     (sm120-8g-wddm-32g and sm89-24g-linux-resident !dump !is_muse_glimmer ON;
+//     sm89-24g-linux-partial/dump/is_muse_glimmer/autotune=0/16g/other tiers OFF) + live env + set_override.
 //   - Fail-closed negative checks for flag off, wrong/mismatched types, misaligned pointers/offsets, insufficient scratch,
 //     max_groups > 65535, n_embd/n_ff % 256 != 0, gu_bytes/d_bytes mismatch, n_cached == 0, rc == 0, q_rows/acc_rows <= 0.
-//   - Strict 0-ULP memcmp parity for run_gu(IQ2_XS & IQ2_S) vs gemm_iq_i8_grouped + swiglu_clamp_i8_rows across
-//     cn in {0, 1, 7, 8, 16, 31, 32, 33, 63, 64, 65, 127, 128, 195}, shuffled slot_at, limit=7.0f and +inf,
-//     all-zero activation row, multi-iter n_cached=260, Qwen4 N_SB_FIXED=8, and generic N_SB_FIXED=0 (even & odd n_sb),
-//     plus independent host FP64 mathematical reference via strata::quant::dequant_row.
+//   - Strict 0-ULP memcmp parity for run_gu(IQ2_XS, IQ2_S & IQ3_XXS) in BOTH 64-tile (avg_rows <= 64) and 128-tile
+//     (avg_rows > 64, cn up to 257) modes vs gemm_iq_i8_grouped + swiglu_clamp_i8_rows across shuffled slot_at,
+//     limit=7.0f and +inf, all-zero activation row, multi-iter n_cached=260, Qwen4 N_SB_FIXED=8, and generic
+//     N_SB_FIXED=0 (even & odd n_sb), plus independent host FP64 mathematical reference via strata::quant::dequant_row.
 //   - High-precision parity (cos >= 0.99999, rel_l2 < 1e-5, sentinel intact, out-of-range tok_id ignored) for
-//     run_dn_scatter(IQ2_S & IQ3_XXS) in BOTH 64-tile (avg_rows <= 64) and 128-tile (avg_rows > 64, cn up to 257)
+//     run_dn_scatter(IQ2_XS, IQ2_S & IQ3_XXS) in BOTH 64-tile (avg_rows <= 64) and 128-tile (avg_rows > 64, cn up to 257)
 //     modes, generic N_SB_FIXED=0 (even & odd n_sb), sparse staged mode (down_off=0), independent host FP64 check,
-//     and run_gu -> run_dn_scatter E2E across all 4 pairs (verifying automatic 128-tile replanning when plan_groups=false).
-//   - CUDA Graph capture + 2x replay byte-identical for all 4 (gu_type, d_type) pairs in 64-tile & 128-tile modes.
+//     and run_gu -> run_dn_scatter E2E across all 9 pairs (verifying automatic 128-tile replanning when plan_groups=false).
+//   - CUDA Graph capture + 2x replay byte-identical for (gu_type, d_type) pairs in 64-tile & 128-tile modes.
 //   - Gate 0 microbenchmark printout at Qwen4 2048x512 comparing fused TC vs reference grouped + SwiGLU/gather_add.
 #include "cuda_hw_topo.hpp"
 #include "moe_iq2_tc.hpp"
@@ -381,7 +381,52 @@ void test_enabled_precedence() {
         }
     }
 
-    // 4. Explicit set_override takes highest precedence over both env and tier.
+    // 4. sm89-24g-linux-resident (!dump, !is_muse_glimmer) -> ON; sm89-24g-linux-partial/dump/muse/autotune=0 OFF.
+    {
+        topo_ns::CudaHwTopo t89{};
+        t89.sm_major = 8;
+        t89.sm_minor = 9;
+        t89.sm_count = 114;
+        t89.total_vram_bytes = 24 * kGiB;
+        t89.host_ram_bytes = 64 * kGiB;
+        t89.is_windows = false;
+        t89.is_wddm = false;
+        t89.cpu_has_avx512_vnni = true;
+
+        topo_ns::CudaTierContext ctx_res{};
+        ctx_res.all_cached = true;
+        ctx_res.free_vram_bytes = 20 * kGiB;
+        const auto d_res = topo_ns::cuda_tier_defaults(t89, ctx_res, true, false);
+        const auto d_part = topo_ns::cuda_tier_defaults(t89, ctx_part, true, false);
+        if (!d_res.cuda_moe_iq2_tc || !d_res.cuda_moe_iq3s_tc || d_part.cuda_moe_iq2_tc || d_part.cuda_moe_iq3s_tc) {
+            std::fprintf(stderr, "FAIL [enabled_precedence]: sm89-24g-linux resident/partial tier mismatch\n");
+            std::exit(1);
+        }
+        topo_ns::set_active_cuda_tier_defaults(d_res);
+        test_set_env("STRATA_POLY_CUDA_MOE_IQ3S_TC", nullptr);
+        assert_en("sm89_24g_res_unset", true);
+        test_set_env("STRATA_POLY_CUDA_MOE_IQ3S_TC", "0");
+        assert_en("sm89_24g_res_env0", false);
+
+        topo_ns::set_active_cuda_tier_defaults(d_part);
+        test_set_env("STRATA_POLY_CUDA_MOE_IQ3S_TC", nullptr);
+        assert_en("sm89_24g_part_unset", false);
+        test_set_env("STRATA_POLY_CUDA_MOE_IQ3S_TC", "1");
+        assert_en("sm89_24g_part_env1", true);
+
+        topo_ns::CudaTierContext ctx_res_dump = ctx_res;
+        ctx_res_dump.dump = true;
+        topo_ns::set_active_cuda_tier_defaults(topo_ns::cuda_tier_defaults(t89, ctx_res_dump, true, false));
+        test_set_env("STRATA_POLY_CUDA_MOE_IQ3S_TC", nullptr);
+        assert_en("sm89_24g_res_dump", false);
+
+        topo_ns::CudaTierContext ctx_res_muse = ctx_res;
+        ctx_res_muse.is_muse_glimmer = true;
+        topo_ns::set_active_cuda_tier_defaults(topo_ns::cuda_tier_defaults(t89, ctx_res_muse, true, false));
+        assert_en("sm89_24g_res_muse", false);
+    }
+
+    // 5. Explicit set_override takes highest precedence over both env and tier.
     test_set_env("STRATA_POLY_CUDA_MOE_IQ3S_TC", "1");
     tc::set_override(0);
     assert_en("override_0_over_env1", false);
@@ -393,7 +438,7 @@ void test_enabled_precedence() {
     topo_ns::reset_active_cuda_tier_defaults();
     test_set_env("STRATA_POLY_CUDA_MOE_IQ3S_TC", nullptr);
     assert_en("restored_baseline", false);
-    std::printf("[PASS] enabled_precedence       (32g !dump !muse ON / 16g & other OFF + env + override)\n");
+    std::printf("[PASS] enabled_precedence       (32g & sm89-24g !dump !muse ON / 16g & other OFF + env + override)\n");
 }
 
 void test_negative_guards() {
@@ -484,21 +529,29 @@ void test_negative_guards() {
     tc::set_override(0);
     assert_gu("flag_off_iq2xs", make_valid_gu(kTypeIq2Xs), false);
     assert_gu("flag_off_iq2s", make_valid_gu(kTypeIq2S), false);
+    assert_gu("flag_off_iq3xxs", make_valid_gu(kTypeIq3Xxs), false);
+    assert_dn("flag_off_iq2xs", make_valid_dn(kTypeIq2Xs), false);
     assert_dn("flag_off_iq2s", make_valid_dn(kTypeIq2S), false);
     assert_dn("flag_off_iq3xxs", make_valid_dn(kTypeIq3Xxs), false);
 
     tc::set_override(1);
     assert_gu("valid_gu_iq2xs", make_valid_gu(kTypeIq2Xs), true);
     assert_gu("valid_gu_iq2s", make_valid_gu(kTypeIq2S), true);
+    assert_gu("valid_gu_iq3xxs", make_valid_gu(kTypeIq3Xxs), true);
+    assert_dn("valid_dn_iq2xs", make_valid_dn(kTypeIq2Xs), true);
     assert_dn("valid_dn_iq2s", make_valid_dn(kTypeIq2S), true);
     assert_dn("valid_dn_iq3xxs", make_valid_dn(kTypeIq3Xxs), true);
 
     // GU negative guards
     { auto a = make_valid_gu(kTypeIq2Xs); a.u_type = kTypeIq2S; assert_gu("gu17_u22_mismatch", a, false); }
     { auto a = make_valid_gu(kTypeIq2S); a.u_type = kTypeIq2Xs; assert_gu("gu22_u17_mismatch", a, false); }
+    { auto a = make_valid_gu(kTypeIq3Xxs); a.u_type = kTypeIq2Xs; assert_gu("gu18_u17_mismatch", a, false); }
+    { auto a = make_valid_gu(kTypeIq2Xs); a.u_type = kTypeIq3Xxs; assert_gu("gu17_u18_mismatch", a, false); }
     { auto a = make_valid_gu(kTypeIq2Xs); a.gu_type = kTypeIq2S; a.u_type = kTypeIq2S; assert_gu("iq2s_with_iq2xs_bytes", a, false); }
     { auto a = make_valid_gu(kTypeIq2S); a.gu_type = kTypeIq2Xs; a.u_type = kTypeIq2Xs; assert_gu("iq2xs_with_iq2s_bytes", a, false); }
-    for (int bad_gt : {12, 13, 14, 16, 18, 21, -1}) {
+    { auto a = make_valid_gu(kTypeIq2Xs); a.gu_type = kTypeIq3Xxs; a.u_type = kTypeIq3Xxs; assert_gu("iq3xxs_with_iq2xs_bytes", a, false); }
+    { auto a = make_valid_gu(kTypeIq3Xxs); a.gu_type = kTypeIq2Xs; a.u_type = kTypeIq2Xs; assert_gu("iq2xs_with_iq3xxs_bytes", a, false); }
+    for (int bad_gt : {12, 13, 14, 16, 21, 23, -1}) {
         auto a = make_valid_gu(kTypeIq2Xs);
         a.gu_type = bad_gt;
         a.u_type = bad_gt;
@@ -506,6 +559,7 @@ void test_negative_guards() {
     }
     { auto a = make_valid_gu(kTypeIq2Xs); a.gu_bytes += kIq2xsBlkBytes; assert_gu("iq2xs_gu_bytes_mismatch", a, false); }
     { auto a = make_valid_gu(kTypeIq2S); a.gu_bytes += kIq2sBlkBytes; assert_gu("iq2s_gu_bytes_mismatch", a, false); }
+    { auto a = make_valid_gu(kTypeIq3Xxs); a.gu_bytes += kIq3xxsBlkBytes; assert_gu("iq3xxs_gu_bytes_mismatch", a, false); }
     { auto a = make_valid_gu(); a.slot0 = nullptr; assert_gu("null_slot0", a, false); }
     { auto a = make_valid_gu(); a.slot_at = nullptr; assert_gu("null_slot_at", a, false); }
     { auto a = make_valid_gu(); a.bounds = nullptr; assert_gu("null_bounds", a, false); }
@@ -533,13 +587,16 @@ void test_negative_guards() {
     }
 
     // DN scatter negative guards
-    for (int bad_dt : {kTypeIq2Xs, 12, 13, 14, 16, 21, -1}) {
+    for (int bad_dt : {12, 13, 14, 16, 21, 23, -1}) {
         auto a = make_valid_dn(kTypeIq3Xxs);
         a.d_type = bad_dt;
         assert_dn("bad_d_type", a, false);
     }
+    { auto a = make_valid_dn(kTypeIq2Xs); a.d_type = kTypeIq2S; assert_dn("iq2xs_bytes_with_iq2s_type", a, false); }
+    { auto a = make_valid_dn(kTypeIq2S); a.d_type = kTypeIq2Xs; assert_dn("iq2s_bytes_with_iq2xs_type", a, false); }
     { auto a = make_valid_dn(kTypeIq2S); a.d_type = kTypeIq3Xxs; assert_dn("iq2s_bytes_with_iq3xxs_type", a, false); }
     { auto a = make_valid_dn(kTypeIq3Xxs); a.d_type = kTypeIq2S; assert_dn("iq3xxs_bytes_with_iq2s_type", a, false); }
+    { auto a = make_valid_dn(kTypeIq2Xs); a.d_bytes += kIq2xsBlkBytes; assert_dn("iq2xs_d_bytes_mismatch", a, false); }
     { auto a = make_valid_dn(kTypeIq2S); a.d_bytes += kIq2sBlkBytes; assert_dn("iq2s_d_bytes_mismatch", a, false); }
     { auto a = make_valid_dn(kTypeIq3Xxs); a.d_bytes += kIq3xxsBlkBytes; assert_dn("iq3xxs_d_bytes_mismatch", a, false); }
     { auto a = make_valid_dn(kTypeIq3Xxs); a.down_off += 8; assert_dn("misaligned_down_off", a, false); }
@@ -574,11 +631,16 @@ void test_negative_guards() {
 }
 
 void test_parity_gu(int gu_type, int n_embd, int n_ff, float limit, const std::vector<int>& cn_cases,
-                    const char* label, bool check_fp64_ref = false) {
+                    bool expect_128, const char* label, bool check_fp64_ref = false) {
     const int n_cached = static_cast<int>(cn_cases.size());
     std::vector<int32_t> bounds(n_cached + 1, 0);
     for (int g = 0; g < n_cached; ++g) bounds[g + 1] = bounds[g] + cn_cases[g];
     const int rc = bounds.back();
+    if (tc::uses_128_tile(n_cached, rc) != expect_128) {
+        std::fprintf(stderr, "FAIL [gu:%s:%s]: uses_128_tile(%d,%d) != %d\n",
+                     type_name(gu_type), label, n_cached, rc, expect_128 ? 1 : 0);
+        std::exit(1);
+    }
     const int64_t q_rows = 256;
 
     const size_t blk_b = blk_bytes_of(gu_type);
@@ -728,8 +790,9 @@ void test_parity_gu(int gu_type, int n_embd, int n_ff, float limit, const std::v
     }
 
     tc::set_override(-1);
-    std::printf("[PASS] gu:%-7s:%-19s (n_embd=%d n_ff=%d n_cached=%d rc=%d lim=%.1f) 0-ULP hq/hd/hds\n",
-                type_name(gu_type), label, n_embd, n_ff, n_cached, rc, static_cast<double>(limit));
+    std::printf("[PASS] gu:%-7s:%-22s (tile=%3d n_embd=%d n_ff=%d n_cached=%d rc=%d lim=%.1f) 0-ULP hq/hd/hds\n",
+                type_name(gu_type), label, expect_128 ? 128 : 64, n_embd, n_ff, n_cached, rc,
+                static_cast<double>(limit));
 
     CK(cudaStreamDestroy(stream));
     CK(cudaFree(d_gu));
@@ -1360,14 +1423,22 @@ void test_cuda_graph_replay_case(int gu_type, int d_type, const std::vector<int>
 void test_cuda_graph_replay() {
     const std::vector<int> cn_64 = {0, 1, 7, 16, 32, 63, 64, 65, 31, 0};
     const std::vector<int> cn_128 = {0, 129, 257, 65, 128, 1, 195, 256};
+    test_cuda_graph_replay_case(kTypeIq2Xs, kTypeIq2Xs, cn_64, false, "iq2xs_iq2xs_t64");
+    test_cuda_graph_replay_case(kTypeIq2Xs, kTypeIq2Xs, cn_128, true, "iq2xs_iq2xs_t128");
     test_cuda_graph_replay_case(kTypeIq2Xs, kTypeIq2S, cn_64, false, "iq2xs_iq2s_t64");
     test_cuda_graph_replay_case(kTypeIq2Xs, kTypeIq2S, cn_128, true, "iq2xs_iq2s_t128");
     test_cuda_graph_replay_case(kTypeIq2Xs, kTypeIq3Xxs, cn_64, false, "iq2xs_iq3xxs_t64");
     test_cuda_graph_replay_case(kTypeIq2Xs, kTypeIq3Xxs, cn_128, true, "iq2xs_iq3xxs_t128");
+    test_cuda_graph_replay_case(kTypeIq2S, kTypeIq2Xs, cn_64, false, "iq2s_iq2xs_t64");
+    test_cuda_graph_replay_case(kTypeIq2S, kTypeIq2Xs, cn_128, true, "iq2s_iq2xs_t128");
     test_cuda_graph_replay_case(kTypeIq2S, kTypeIq2S, cn_64, false, "iq2s_iq2s_t64");
     test_cuda_graph_replay_case(kTypeIq2S, kTypeIq2S, cn_128, true, "iq2s_iq2s_t128");
     test_cuda_graph_replay_case(kTypeIq2S, kTypeIq3Xxs, cn_64, false, "iq2s_iq3xxs_t64");
     test_cuda_graph_replay_case(kTypeIq2S, kTypeIq3Xxs, cn_128, true, "iq2s_iq3xxs_t128");
+    test_cuda_graph_replay_case(kTypeIq3Xxs, kTypeIq2Xs, cn_64, false, "iq3xxs_iq2xs_t64");
+    test_cuda_graph_replay_case(kTypeIq3Xxs, kTypeIq2Xs, cn_128, true, "iq3xxs_iq2xs_t128");
+    test_cuda_graph_replay_case(kTypeIq3Xxs, kTypeIq3Xxs, cn_64, false, "iq3xxs_iq3xxs_t64");
+    test_cuda_graph_replay_case(kTypeIq3Xxs, kTypeIq3Xxs, cn_128, true, "iq3xxs_iq3xxs_t128");
 }
 
 void bench_gu_qwen4(int gu_type, int n_cached, int rows_per_exp) {
@@ -1470,9 +1541,9 @@ void bench_gu_qwen4(int gu_type, int n_cached, int rows_per_exp) {
     CK(cudaEventElapsedTime(&tc_ms, ev0, ev1));
     tc_ms /= kIters;
 
-    std::printf("[BENCH] GU %-7s (2048x512 E=%2d rows/E=%3d rc=%4d): ref=%.3f ms  tc=%.3f ms  speedup=%.2fx\n",
-                type_name(gu_type), n_cached, rows_per_exp, rc, ref_ms, tc_ms,
-                (tc_ms > 0.0f) ? (ref_ms / tc_ms) : 0.0f);
+    std::printf("[BENCH] GU %-7s (2048x512 E=%2d rows/E=%3d tile=%3d rc=%4d): ref=%.3f ms  tc=%.3f ms  speedup=%.2fx\n",
+                type_name(gu_type), n_cached, rows_per_exp, tc::uses_128_tile(n_cached, rc) ? 128 : 64,
+                rc, ref_ms, tc_ms, (tc_ms > 0.0f) ? (ref_ms / tc_ms) : 0.0f);
 
     tc::set_override(-1);
     CK(cudaEventDestroy(ev1));
@@ -1654,6 +1725,10 @@ void run_gate0_microbench() {
     bench_gu_qwen4(kTypeIq2Xs, 16, 128);
     bench_gu_qwen4(kTypeIq2S, 16, 32);
     bench_gu_qwen4(kTypeIq2S, 16, 128);
+    bench_gu_qwen4(kTypeIq3Xxs, 16, 32);
+    bench_gu_qwen4(kTypeIq3Xxs, 16, 128);
+    bench_dn_qwen4(kTypeIq2Xs, 16, 32);
+    bench_dn_qwen4(kTypeIq2Xs, 16, 128);
     bench_dn_qwen4(kTypeIq2S, 16, 32);
     bench_dn_qwen4(kTypeIq2S, 16, 128);
     bench_dn_qwen4(kTypeIq3Xxs, 16, 32);
@@ -1662,7 +1737,11 @@ void run_gate0_microbench() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    bool run_bench = true;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--no-bench") == 0) run_bench = false;
+    }
     int dev_count = 0;
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count <= 0) {
         std::printf("SKIP: no CUDA GPU\n");
@@ -1680,8 +1759,10 @@ int main() {
     test_enabled_precedence();
     test_negative_guards();
 
-    // IQ2_XS & IQ2_S GU 0-ULP parity suite (Qwen4 N_SB_FIXED=8 + generic even & odd n_sb)
+    // IQ2_XS, IQ2_S & IQ3_XXS GU 0-ULP parity suite (64-tile & 128-tile, Qwen4 N_SB_FIXED=8 + generic even/odd n_sb)
     const std::vector<int> cn_gu = {0, 1, 7, 8, 16, 31, 32, 0, 33, 63, 64, 65, 127, 128, 195, 0};
+    const std::vector<int> cn_dn64 = {0, 1, 7, 8, 16, 31, 32, 0, 33, 63, 64, 65, 127, 128, 195, 0};
+    const std::vector<int> cn_dn128 = {0, 1, 7, 32, 33, 64, 65, 127, 128, 129, 195, 255, 256, 257, 0};
     std::vector<int> cn_260(260, 0);
     cn_260[0] = 1;
     cn_260[127] = 65;
@@ -1689,18 +1770,6 @@ int main() {
     cn_260[256] = 1;
     cn_260[257] = 64;
     cn_260[259] = 33;
-    for (int gt : {kTypeIq2Xs, kTypeIq2S}) {
-        test_parity_gu(gt, 2048, 512, 7.0f, cn_gu, "qwen4_lim7");
-        test_parity_gu(gt, 2048, 512, std::numeric_limits<float>::infinity(), cn_gu, "qwen4_inf");
-        test_parity_gu(gt, 512, 256, 7.0f, cn_gu, "generic_even_512", /*check_fp64_ref=*/true);
-        test_parity_gu(gt, 768, 256, 7.0f, cn_gu, "generic_odd_768", /*check_fp64_ref=*/true);
-        test_parity_gu(gt, 256, 768, 7.0f, cn_gu, "generic_odd_256");
-        test_parity_gu(gt, 512, 256, 7.0f, cn_260, "multi_iter_260");
-    }
-
-    // IQ2_S & IQ3_XXS Down scatter parity suite (64-tile & 128-tile, N_SB_FIXED=2 & generic even/odd n_sb)
-    const std::vector<int> cn_dn64 = {0, 1, 7, 8, 16, 31, 32, 0, 33, 63, 64, 65, 127, 128, 195, 0};
-    const std::vector<int> cn_dn128 = {0, 1, 7, 32, 33, 64, 65, 127, 128, 129, 195, 255, 256, 257, 0};
     std::vector<int> cn_260_t128(260, 65);
     cn_260_t128[0] = 0;
     cn_260_t128[1] = 1;
@@ -1711,7 +1780,24 @@ int main() {
     cn_260_t128[257] = 128;
     cn_260_t128[258] = 0;
     cn_260_t128[259] = 257;
-    for (int dt : {kTypeIq2S, kTypeIq3Xxs}) {
+    for (int gt : {kTypeIq2Xs, kTypeIq2S, kTypeIq3Xxs}) {
+        test_parity_gu(gt, 2048, 512, 7.0f, cn_gu, false, "qwen4_lim7_t64");
+        test_parity_gu(gt, 2048, 512, std::numeric_limits<float>::infinity(), cn_gu, false, "qwen4_inf_t64");
+        test_parity_gu(gt, 512, 256, 7.0f, cn_gu, false, "generic_even_512_t64", /*check_fp64_ref=*/true);
+        test_parity_gu(gt, 768, 256, 7.0f, cn_gu, false, "generic_odd_768_t64", /*check_fp64_ref=*/true);
+        test_parity_gu(gt, 256, 768, 7.0f, cn_gu, false, "generic_odd_256_t64");
+        test_parity_gu(gt, 512, 256, 7.0f, cn_260, false, "multi_iter_260_t64");
+
+        test_parity_gu(gt, 2048, 512, 7.0f, cn_dn128, true, "qwen4_lim7_t128");
+        test_parity_gu(gt, 2048, 512, std::numeric_limits<float>::infinity(), cn_dn128, true, "qwen4_inf_t128");
+        test_parity_gu(gt, 512, 256, 7.0f, cn_dn128, true, "generic_even_512_t128", /*check_fp64_ref=*/true);
+        test_parity_gu(gt, 768, 256, 7.0f, cn_dn128, true, "generic_odd_768_t128", /*check_fp64_ref=*/true);
+        test_parity_gu(gt, 256, 768, 7.0f, cn_dn128, true, "generic_odd_256_t128");
+        test_parity_gu(gt, 512, 256, 7.0f, cn_260_t128, true, "multi_iter_260_t128");
+    }
+
+    // IQ2_XS, IQ2_S & IQ3_XXS Down scatter parity suite (64-tile & 128-tile, N_SB_FIXED=2 & generic even/odd n_sb)
+    for (int dt : {kTypeIq2Xs, kTypeIq2S, kTypeIq3Xxs}) {
         test_parity_dn_scatter(dt, 2048, 512, cn_dn64, false, false, "qwen4_t64");
         test_parity_dn_scatter(dt, 2048, 512, cn_dn128, false, true, "qwen4_t128");
         test_parity_dn_scatter(dt, 512, 256, cn_dn64, false, false, "generic_odd1_t64", /*check_fp64_ref=*/true);
@@ -1727,10 +1813,12 @@ int main() {
         test_gu_then_dn_scatter_e2e(kTypeIq2Xs, dt, 2048, 512, 7.0f, cn_dn128, true, "iq2xs_qwen4_t128");
         test_gu_then_dn_scatter_e2e(kTypeIq2S, dt, 2048, 512, 7.0f, cn_dn64, false, "iq2s_qwen4_t64");
         test_gu_then_dn_scatter_e2e(kTypeIq2S, dt, 2048, 512, 7.0f, cn_dn128, true, "iq2s_qwen4_t128");
+        test_gu_then_dn_scatter_e2e(kTypeIq3Xxs, dt, 2048, 512, 7.0f, cn_dn64, false, "iq3xxs_qwen4_t64");
+        test_gu_then_dn_scatter_e2e(kTypeIq3Xxs, dt, 2048, 512, 7.0f, cn_dn128, true, "iq3xxs_qwen4_t128");
     }
 
     test_cuda_graph_replay();
-    run_gate0_microbench();
+    if (run_bench) run_gate0_microbench();
     tc::set_override(-1);
 
     std::printf("ALL PASS\n");

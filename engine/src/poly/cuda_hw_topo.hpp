@@ -1261,6 +1261,9 @@ inline CudaTierDefaults cuda_tier_defaults(const CudaHwTopo& topo, const CudaTie
             d.cuda_qsa_score_bf16 = true;
             d.cuda_gr_up_mbarrier_overlap = true;
             d.cuda_qwen4_lazy_preload = true;
+            d.cuda_moe_kquant_tc = true;
+            d.cuda_moe_kquant_tc_ext = true;
+            d.cuda_moe_iq2_tc = true;
         }
         if (ctx.is_muse_glimmer && !ctx.dump) {
             d.muse_nvfp4_d128 = true;

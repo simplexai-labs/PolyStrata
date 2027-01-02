@@ -1239,16 +1239,16 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                                      (kquant_tc_ext_on && gt == 23 && ut == 23));
     const bool kquant_tc_dn_layer = kquant_tc_on && !L.mixed() && fused && n_cpu == 0 && prefill_pruned == 0 &&
                                     rg == rc && rc > 0 && !guard && !moe_sum_later(n) && fo_ != nullptr &&
-                                    (dt == 13 || dt == 14 || (kquant_tc_ext_on && dt == 12));
+                                    (dt == 13 || dt == 14 || (kquant_tc_ext_on && (dt == 12 || dt == 23)));
     const bool kquant_tc_layer = kquant_tc_gu_layer || kquant_tc_dn_layer;
     const bool iq2_tc_on = moe_iq2_tc::enabled() && moe_iq2_tc::device_supported();
     const bool iq2_tc_gu_layer = iq2_tc_on && !L.mixed() && L.u_bytes == L.gu_bytes && gu2 == 2 * L.gu_bytes &&
                                  fused && by_token && Mmq::int8(gt, n_embd_) && !L.ungated && !L.sqrelu &&
                                  !es.gate && !es.up && !es.ids && rc > 0 &&
-                                 ((gt == 17 && ut == 17) || (gt == 22 && ut == 22));
+                                 ((gt == 17 && ut == 17) || (gt == 22 && ut == 22) || (gt == 18 && ut == 18));
     const bool iq2_tc_dn_layer = iq2_tc_on && !L.mixed() && fused && n_cpu == 0 && prefill_pruned == 0 &&
                                  rg == rc && rc > 0 && !guard && !moe_sum_later(n) && fo_ != nullptr &&
-                                 (dt == 18 || dt == 22);
+                                 (dt == 17 || dt == 18 || dt == 22);
     const bool iq2_tc_layer = iq2_tc_gu_layer || iq2_tc_dn_layer;
 #else
     constexpr bool iq3s_tc_gu_layer = false;
@@ -1530,6 +1530,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             iq3s_tc_args.bounds = d_bounds;
             iq3s_tc_args.tok_ids = d_tok;
             iq3s_tc_args.place_ids = d_place;
+            iq3s_tc_args.row_w = d_row_w;
             iq3s_tc_args.xq = mq_;
             iq3s_tc_args.hq = mq2_;
             iq3s_tc_args.out = dx_;
@@ -1541,6 +1542,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             iq3s_tc_args.n_cached = n_cached;
             iq3s_tc_args.rc = rc;
             iq3s_tc_args.q_rows = q_rows;
+            iq3s_tc_args.acc_rows = n;
             iq3s_tc_args.n_embd = n_embd_;
             iq3s_tc_args.n_ff = (int) ff;
             iq3s_tc_args.gu_type = gt;
@@ -1666,8 +1668,20 @@ void Engine::moe_rows(Layer& L, int il, int n) {
         if (by_at) {
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
             if (iq3s_tc_dn_layer) {
-                // Reuse GroupDesc left in gu_ when run_gu succeeded; otherwise gu_ is dead after swiglu_clamp_i8_rows.
-                iq3s_tc_dn_done = moe_iq3s_tc::run_dn(iq3s_tc_args, st_, /*plan_groups=*/!iq3s_tc_gu_done);
+                // Prefer direct fused weighted scatter into fo_ when resident with zero CPU rows/pruning;
+                // otherwise reuse GroupDesc (or replan) into dx_ for moe_sum().
+                if (!use_nvfp4_scatter && n_cpu == 0 && prefill_pruned == 0 && rg == rc && !guard &&
+                    !moe_sum_later(n) && fo_ != nullptr && d_tok != nullptr && d_row_w != nullptr) {
+                    iq3s_tc_args.out = fo_;
+                    if (moe_iq3s_tc::dn_scatter_ok(iq3s_tc_args)) {
+                        tc_scatter_done = moe_iq3s_tc::run_dn_scatter(iq3s_tc_args, st_, /*plan_groups=*/!iq3s_tc_gu_done);
+                        iq3s_tc_dn_done = tc_scatter_done;
+                    }
+                }
+                if (!iq3s_tc_dn_done) {
+                    iq3s_tc_args.out = dx_;
+                    iq3s_tc_dn_done = moe_iq3s_tc::run_dn(iq3s_tc_args, st_, /*plan_groups=*/!iq3s_tc_gu_done);
+                }
             }
             if (!iq3s_tc_dn_done && !use_nvfp4_scatter && kquant_tc_dn_layer && d_tok != nullptr &&
                 d_row_w != nullptr && moe_kquant_tc::dn_scatter_ok(kquant_tc_args)) {
@@ -4900,15 +4914,15 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
             ? (size_t) ff * (size_t) (n_embd_ / 256) * (gt == 12 ? 144u : (gt == 13 ? 176u : 136u))
             : 0u;
     const size_t exp_dn_kquant =
-        (n_embd_ > 0 && ff > 0 && (ff % 256) == 0 && (dt == 13 || dt == 14 || (kquant_tc_ext_on && dt == 12)))
-            ? (size_t) n_embd_ * (size_t) (ff / 256) * (dt == 12 ? 144u : (dt == 13 ? 176u : 210u))
+        (n_embd_ > 0 && ff > 0 && (ff % 256) == 0 && (dt == 13 || dt == 14 || (kquant_tc_ext_on && (dt == 12 || dt == 23))))
+            ? (size_t) n_embd_ * (size_t) (ff / 256) * (dt == 12 ? 144u : (dt == 13 ? 176u : (dt == 14 ? 210u : 136u)))
             : 0u;
     const size_t exp_gu_iq2 = (n_embd_ > 0 && ff > 0 && (n_embd_ % 256) == 0 &&
-                               ((gt == 17 && ut == 17) || (gt == 22 && ut == 22)))
-                                  ? (size_t) ff * (size_t) (n_embd_ / 256) * (gt == 17 ? 74u : 82u)
+                               ((gt == 17 && ut == 17) || (gt == 22 && ut == 22) || (gt == 18 && ut == 18)))
+                                  ? (size_t) ff * (size_t) (n_embd_ / 256) * (gt == 17 ? 74u : (gt == 22 ? 82u : 98u))
                                   : 0u;
-    const size_t exp_dn_iq2 = (n_embd_ > 0 && ff > 0 && (ff % 256) == 0 && (dt == 18 || dt == 22))
-                                  ? (size_t) n_embd_ * (size_t) (ff / 256) * (dt == 18 ? 98u : 82u)
+    const size_t exp_dn_iq2 = (n_embd_ > 0 && ff > 0 && (ff % 256) == 0 && (dt == 17 || dt == 18 || dt == 22))
+                                  ? (size_t) n_embd_ * (size_t) (ff / 256) * (dt == 17 ? 74u : (dt == 18 ? 98u : 82u))
                                   : 0u;
     // Matches Engine::scratch() / layout_prompt_buffers(): gu_ holds (cap_rows * n_used_ * 2 * n_ff_exp_) floats
     // unless custom_moe_in_head() sets rr_buf = 0.
@@ -4948,14 +4962,14 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
                                     exp_gu_kquant > 0 && L.gu_bytes == exp_gu_kquant && L.u_bytes == exp_gu_kquant &&
                                     (L.gu_bytes & 15u) == 0 && cuda_agg_xq_ && ((uintptr_t) cuda_agg_xq_ & 15u) == 0;
     const bool kquant_dn_layer_ok = kquant_tc_on && tc_common_ok &&
-                                    (dt == 13 || dt == 14 || (kquant_tc_ext_on && dt == 12)) && exp_dn_kquant > 0 &&
+                                    (dt == 13 || dt == 14 || (kquant_tc_ext_on && (dt == 12 || dt == 23))) && exp_dn_kquant > 0 &&
                                     L.d_bytes == exp_dn_kquant && (L.d_bytes & 15u) == 0;
     const bool iq2_gu_layer_ok = iq2_tc_on && tc_common_ok && !L.mixed() && !need_ex && !gelu_ &&
                                  !(situ_beta_ > 0.f) && !L.ungated && !L.sqrelu && gt_i8 &&
-                                 ((gt == 17 && ut == 17) || (gt == 22 && ut == 22)) && exp_gu_iq2 > 0 &&
+                                 ((gt == 17 && ut == 17) || (gt == 22 && ut == 22) || (gt == 18 && ut == 18)) && exp_gu_iq2 > 0 &&
                                  L.gu_bytes == exp_gu_iq2 && L.u_bytes == exp_gu_iq2 &&
                                  (L.gu_bytes & 15u) == 0 && cuda_agg_xq_ && ((uintptr_t) cuda_agg_xq_ & 15u) == 0;
-    const bool iq2_dn_layer_ok = iq2_tc_on && tc_common_ok && (dt == 18 || dt == 22) && exp_dn_iq2 > 0 &&
+    const bool iq2_dn_layer_ok = iq2_tc_on && tc_common_ok && (dt == 17 || dt == 18 || dt == 22) && exp_dn_iq2 > 0 &&
                                  L.d_bytes == exp_dn_iq2 && (L.d_bytes & 15u) == 0;
     const bool fo_scatter_ok = win_tokens > 0 && cuda_agg_fo_ && ((uintptr_t) cuda_agg_fo_ & 3u) == 0;
     const bool tc_dx_alias_layer_ok =

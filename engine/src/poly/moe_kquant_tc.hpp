@@ -1,11 +1,12 @@
 // src/poly/moe_kquant_tc.hpp - Opt-in CUDA SM80+ K-quant/IQ4 (Q4_K/Q5_K/Q6_K/IQ4_XS) fused MoE prefill kernels.
 //
-// Opt-in (STRATA_POLY_CUDA_MOE_KQUANT_TC=1); auto-promoted on verified sm120-8g-wddm-32g tier under
+// Opt-in (STRATA_POLY_CUDA_MOE_KQUANT_TC=1); auto-promoted on verified tiers under
 // STRATA_CUDA_AUTOTUNE (set =0 or STRATA_CUDA_AUTOTUNE=0 to roll back). Zero edits to upstream Strata core.
-// Fuses Q4_K/Q5_K/IQ4_XS (types 12/13/23) gate + up + SwiGLU + clamp + Q8_1 (exact 0-ULP expf) and
-// Q4_K/Q5_K/Q6_K (types 12/13/14) down projection with fused weighted atomicAdd scatter in both Engine::moe_rows()
-// and cuda_moe_rows_agg(), using adaptive 64-row / 128-row tiling with strictly SM80+ PTX and <= 48 KiB static SMEM
-// (2 CTA/SM, zero opt-in SMEM). Extended paths (Q4_K down scatter + IQ4_XS gate/up) are gated by ext_enabled().
+// Fuses Q4_K/Q5_K/IQ4_XS (types 12/13/23) gate + up + SwiGLU + clamp + Q8_1 (exact 0-ULP expf, double-buffered 64-row)
+// and Q4_K/Q5_K/Q6_K/IQ4_XS (types 12/13/14/23) down projection with fused weighted atomicAdd scatter in both
+// Engine::moe_rows() and cuda_moe_rows_agg() (adaptive 64-row / 128-row tiling), with strictly SM80+ PTX
+// and <= 48 KiB static SMEM (2 CTA/SM, zero opt-in SMEM). Extended paths (Q4_K/IQ4_XS down scatter + IQ4_XS
+// gate/up) are gated by ext_enabled().
 #pragma once
 
 #include <cstddef>
@@ -31,7 +32,7 @@ struct Args {
     void* scratch = nullptr;            ///< device scratch for GroupDesc table (>= required_scratch_bytes)
     size_t scratch_bytes = 0;           ///< capacity of scratch in bytes
     size_t gu_bytes = 0;                ///< bytes of one gate (or up) matrix: n_ff * (n_embd / 256) * (144 for Q4_K, 176 for Q5_K, 136 for IQ4_XS)
-    size_t d_bytes = 0;                 ///< bytes of one down matrix: n_embd * (n_ff / 256) * (144 for Q4_K, 176 for Q5_K, 210 for Q6_K)
+    size_t d_bytes = 0;                 ///< bytes of one down matrix: n_embd * (n_ff / 256) * (144 for Q4_K, 176 for Q5_K, 210 for Q6_K, 136 for IQ4_XS)
     size_t down_off = 0;                ///< byte offset of down matrix inside expert slot (must be % 16 == 0)
     int n_cached = 0;                   ///< number of active experts in sub-batch
     int rc = 0;                         ///< total routed rows belonging to these experts
@@ -41,11 +42,11 @@ struct Args {
     int n_ff = 0;                       ///< expert intermediate width (multiple of 256)
     int gu_type = -1;                   ///< ggml type of gate (12 = Q4_K, 13 = Q5_K, or 23 = IQ4_XS when ext_enabled(), matching u_type)
     int u_type = -1;                    ///< ggml type of up (must match gu_type)
-    int d_type = -1;                    ///< ggml type of down (13 = Q5_K, 14 = Q6_K, or 12 = Q4_K when ext_enabled())
+    int d_type = -1;                    ///< ggml type of down (13 = Q5_K, 14 = Q6_K, or 12 = Q4_K / 23 = IQ4_XS when ext_enabled())
     float clamp_limit = 0.0f;           ///< SwiGLU clamp limit (+inf for unclamped)
 };
 
-/// True when down-scatter should select the 128-row 256-thread 2-CTA/SM kernel (average rows/expert > 64).
+/// True when down-scatter kernels should select the 128-row 256-thread 2-CTA/SM path (average rows/expert > 64).
 inline constexpr bool uses_128_tile(int n_cached, int rc) noexcept {
     return n_cached > 0 && rc > 0 && static_cast<int64_t>(rc) > static_cast<int64_t>(n_cached) * 64;
 }
@@ -102,7 +103,7 @@ bool dn_scatter_ok(const Args& args) noexcept;
 /// Returns false without launching or modifying memory if any GU precondition fails.
 bool run_gu(const Args& args, void* stream, bool plan_groups = true) noexcept;
 
-/// Launches optional plan_groups_k + Q4_K/Q5_K/Q6_K fused weighted atomicAdd scatter down kernel on `stream`.
+/// Launches optional plan_groups_k + Q4_K/Q5_K/Q6_K/IQ4_XS fused weighted atomicAdd scatter down kernel on `stream`.
 /// Always plans 128-row tiles when uses_128_tile(args.n_cached, args.rc) is true; otherwise honors `plan_groups`.
 /// Returns false without launching or modifying memory unless dn_scatter_ok(args).
 bool run_dn_scatter(const Args& args, void* stream, bool plan_groups = true) noexcept;
