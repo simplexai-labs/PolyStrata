@@ -1550,6 +1550,8 @@ poly_q6k_mma_fast_many_kernel(const WideManyArgs args, const WideQ81Block* x, in
     poly_q6k_mma_fast_body<NTILES>(static_cast<const WideQ6KBlock*>(wp), x, yp, n_in, no, ncols, (bx - b0) * 16);
 }
 
+#include "wide_mmvq_q6k_cg_smemx.cuh"
+
 template <int NTILES>
 __global__ void __launch_bounds__(128)
 poly_q6k_mma_fast_cpasync_kernel(const WideQ6KBlock* __restrict__ w, const WideQ81Block* x,
@@ -1776,7 +1778,7 @@ DevCaps query_caps() {
         v = state[dev].load(std::memory_order_relaxed);
         if (v == 0) {
             int major = 0, sms = 0;
-            cudaFuncAttributes fa[39]{};
+            cudaFuncAttributes fa[45]{};
             const bool ok =
                 cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
                 cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
@@ -1819,9 +1821,15 @@ DevCaps query_caps() {
                 cudaFuncGetAttributes(&fa[36], poly_q45k_mma_fast_cg_smemx_many_kernel<false, 1>) == cudaSuccess &&
                 cudaFuncGetAttributes(&fa[37], poly_q45k_mma_fast_cg_smemx_many_kernel<true, 2>) == cudaSuccess &&
                 cudaFuncGetAttributes(&fa[38], poly_q45k_mma_fast_cg_smemx_many_kernel<false, 2>) == cudaSuccess &&
+                cudaFuncGetAttributes(&fa[39], poly_q6k_mma_fast_cg_smemx_kernel<1>) == cudaSuccess &&
+                cudaFuncGetAttributes(&fa[40], poly_q6k_mma_fast_cg_smemx_kernel<2>) == cudaSuccess &&
+                cudaFuncGetAttributes(&fa[41], poly_q6k_mma_fast_cg_smemx_kernel<4>) == cudaSuccess &&
+                cudaFuncGetAttributes(&fa[42], poly_q6k_mma_fast_cg_smemx_many_kernel<1>) == cudaSuccess &&
+                cudaFuncGetAttributes(&fa[43], poly_q6k_mma_fast_cg_smemx_many_kernel<2>) == cudaSuccess &&
+                cudaFuncGetAttributes(&fa[44], poly_q6k_mma_fast_cg_smemx_many_kernel<4>) == cudaSuccess &&
                 major >= 8 && sms > 0;
             bool ptx_ok = ok;
-            for (int i = 0; ptx_ok && i < 39; ++i) ptx_ok = (fa[i].ptxVersion >= 80 && fa[i].binaryVersion >= 80);
+            for (int i = 0; ptx_ok && i < 45; ++i) ptx_ok = (fa[i].ptxVersion >= 80 && fa[i].binaryVersion >= 80);
             if (!ptx_ok) {
                 (void) cudaGetLastError();
                 v = -1;
@@ -1902,6 +1910,13 @@ void launch_q6k_fast(const void* weights, const void* x_q8_1, float* y,
         launch_pdl(poly_q6k_mma_fast_cpasync_kernel<NTILES>, grid, dim3(128), 0, s, w, x, y, n_in, n_out, ncols);
         check_launch(cpasync_tag);
         return;
+    }
+    if constexpr (NTILES == 1 || NTILES == 2 || NTILES == 4) {
+        if (cg_smemx_enabled() && ptr_aligned16(x_q8_1)) {
+            launch_pdl(poly_q6k_mma_fast_cg_smemx_kernel<NTILES>, grid, dim3(128), 0, s, w, x, y, n_in, n_out, ncols);
+            check_launch(tag);
+            return;
+        }
     }
     launch_pdl(poly_q6k_mma_fast_kernel<NTILES>, grid, dim3(128), 0, s, w, x, y, n_in, n_out, ncols);
     check_launch(tag);
@@ -2306,6 +2321,7 @@ bool run_many(int ggml_type, const ManySeg* segs, int n_segs, const void* x_q8_1
     const auto s = static_cast<cudaStream_t>(stream);
     const auto* x = static_cast<const WideQ81Block*>(x_q8_1);
     const bool use_cg_smemx = (ggml_type == 12 || ggml_type == 13) && cg_smemx_enabled() && all_aligned16;
+    const bool use_q6k_cg_smemx = (ggml_type == 14) && cg_smemx_enabled() && !q6k_cpasync_enabled() && ptr_aligned16(x_q8_1);
 
     auto launch_nt = [&](auto q4_k, auto q5_k, auto q6_k, unsigned gy, const char* tag) {
         if (ggml_type == 12) launch_pdl(q4_k, dim3(gx, gy), dim3(128), 0, s, args, x, n_in, ncols);
@@ -2315,10 +2331,10 @@ bool run_many(int ggml_type, const ManySeg* segs, int n_segs, const void* x_q8_1
     };
 
     if (ncols <= 8) {
-        if (use_cg_smemx) {
+        if (use_cg_smemx || use_q6k_cg_smemx) {
             launch_nt(poly_q45k_mma_fast_cg_smemx_many_kernel<false, 1>,
                       poly_q45k_mma_fast_cg_smemx_many_kernel<true, 1>,
-                      poly_q6k_mma_fast_many_kernel<1>, 1u, "many_fast_cg_smemx<1>");
+                      poly_q6k_mma_fast_cg_smemx_many_kernel<1>, 1u, "many_fast_cg_smemx<1>");
         } else {
             launch_nt(poly_q45k_mma_fast_many_kernel<false, 1>, poly_q45k_mma_fast_many_kernel<true, 1>,
                       poly_q6k_mma_fast_many_kernel<1>, 1u, "many_fast<1>");
@@ -2326,14 +2342,19 @@ bool run_many(int ggml_type, const ManySeg* segs, int n_segs, const void* x_q8_1
         return true;
     }
     if (ncols > 16 && std::size_t(gx) >= std::size_t(dc.sms)) {
-        launch_nt(poly_q45k_mma_fast_many_kernel<false, 4>, poly_q45k_mma_fast_many_kernel<true, 4>,
-                  poly_q6k_mma_fast_many_kernel<4>, unsigned((ncols + 31) / 32), "many_fast<4>");
+        if (use_q6k_cg_smemx) {
+            launch_nt(poly_q45k_mma_fast_many_kernel<false, 4>, poly_q45k_mma_fast_many_kernel<true, 4>,
+                      poly_q6k_mma_fast_cg_smemx_many_kernel<4>, unsigned((ncols + 31) / 32), "many_fast_cg_smemx<4>");
+        } else {
+            launch_nt(poly_q45k_mma_fast_many_kernel<false, 4>, poly_q45k_mma_fast_many_kernel<true, 4>,
+                      poly_q6k_mma_fast_many_kernel<4>, unsigned((ncols + 31) / 32), "many_fast<4>");
+        }
         return true;
     }
-    if (use_cg_smemx) {
+    if (use_cg_smemx || use_q6k_cg_smemx) {
         launch_nt(poly_q45k_mma_fast_cg_smemx_many_kernel<false, 2>,
                   poly_q45k_mma_fast_cg_smemx_many_kernel<true, 2>,
-                  poly_q6k_mma_fast_many_kernel<2>, unsigned((ncols + 15) / 16), "many_fast_cg_smemx<2>");
+                  poly_q6k_mma_fast_cg_smemx_many_kernel<2>, unsigned((ncols + 15) / 16), "many_fast_cg_smemx<2>");
     } else {
         launch_nt(poly_q45k_mma_fast_many_kernel<false, 2>, poly_q45k_mma_fast_many_kernel<true, 2>,
                   poly_q6k_mma_fast_many_kernel<2>, unsigned((ncols + 15) / 16), "many_fast<2>");

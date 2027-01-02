@@ -659,8 +659,8 @@ void run_cg_smemx_run_matrix(int type, int n_in, int n_out, const int* cols_list
         }
         expect(exact, "cg_smemx run() is 0-ULP bit-exact (max_abs == 0.0f) vs baseline");
 
-        // Also check run_fast_wide() for ncols in [9, 16].
-        if (ncols >= 9 && ncols <= 16) {
+        // Also check run_fast_wide() for ncols in [9, 32] (covers both NTILES=2 and NTILES=4).
+        if (ncols >= 9 && ncols <= 32) {
             ck(cudaMemsetAsync(d_y_sk, 0, y_bytes, st), "cg_smemx zero fw");
             CgSmemxGuard cg_on(1);
             const bool ok_fw = strata::poly::wide_mmvq::run_fast_wide(type, d_w, d_xq, d_y_sk, n_in, n_out, ncols, st);
@@ -832,9 +832,56 @@ void run_cg_smemx_many_matrix(int type, int n_in, int n_segs, const int* seg_out
     cudaFree(d_xq_raw);
 }
 
+void run_q6k_cg_smemx_suite(cudaStream_t st) {
+    test_cg_smemx_policy_and_rollback();
+    Q6kCpasyncGuard cp_off(0);
+
+    // 1. Edge & hostile shapes across NTILES=1/2/4, exact-size allocations, +2B/+4B weight offsets, and CUDA Graph.
+    const int q6k_cols[] = {2, 3, 4, 8, 9, 12, 16, 17, 24, 31, 32};
+    const size_t n_q6k_cols = sizeof(q6k_cols) / sizeof(q6k_cols[0]);
+    for (int n_in : {256, 512, 768}) {
+        for (int n_out : {1, 15, 17, 257}) {
+            const bool gchk = (n_in == 512 && n_out == 17) || (n_in == 768 && n_out == 15);
+            run_cg_smemx_run_matrix(14, n_in, n_out, q6k_cols, n_q6k_cols, 0u, 0u, st, gchk, false);
+        }
+    }
+    // High-SM NTILES=4 path (gx = 256 >= sm_count) with aligned, +2B unaligned, +4B unaligned w, and +4B misaligned x.
+    const int nt4_cols[] = {4, 8, 12, 16, 17, 24, 31, 32, 48};
+    const size_t n_nt4_cols = sizeof(nt4_cols) / sizeof(nt4_cols[0]);
+    run_cg_smemx_run_matrix(14, 1024, 4090, nt4_cols, n_nt4_cols, 0u, 0u, st, true, false);
+    run_cg_smemx_run_matrix(14, 768, 4090, nt4_cols, n_nt4_cols, 2u, 0u, st, true, false);
+    run_cg_smemx_run_matrix(14, 512, 257, nt4_cols, n_nt4_cols, 4u, 0u, st, false, false);
+    run_cg_smemx_run_matrix(14, 512, 257, nt4_cols, n_nt4_cols, 0u, 4u, st, false, false);
+    run_cg_smemx_run_matrix(14, 512, 257, nt4_cols, n_nt4_cols, 2u, 4u, st, false, false);
+
+    // 2. run_many() across 1..4 segments (including gx >= sm_count NTILES=4 many-kernel and unaligned segments).
+    const int many_cols[] = {2, 4, 8, 9, 16, 17, 24, 32};
+    const size_t n_many_cols = sizeof(many_cols) / sizeof(many_cols[0]);
+    const int segs1[1] = {17};
+    const int segs2[2] = {64, 257};
+    const int segs3[3] = {17, 64, 257};
+    const int segs4_big[4] = {1024, 1024, 1024, 1040};  // gx = 257 >= sm_count -> exercises NTILES=4 many kernel
+    run_cg_smemx_many_matrix(14, 256, 1, segs1, many_cols, n_many_cols, 0u, 0u, st);
+    run_cg_smemx_many_matrix(14, 512, 2, segs2, many_cols, n_many_cols, 2u, 0u, st);
+    run_cg_smemx_many_matrix(14, 768, 3, segs3, many_cols, n_many_cols, 0u, 4u, st);
+    run_cg_smemx_many_matrix(14, 512, 4, segs4_big, many_cols, n_many_cols, 2u, 0u, st);
+
+    // 3. Explicit q6k_cpasync precedence stays 0-ULP bit-exact even while cg_smemx is enabled.
+    {
+        CgSmemxGuard cg_on(1);
+        const int prec_cols[] = {4, 12, 24};
+        run_q6k_cpasync_matrix(512, 257, prec_cols, 3, 2u, st, false, false);
+    }
+    std::printf("[wide_mmvq] Q6_K cg_smemx 0-ULP parity suite complete (NTILES=1/2/4, run/run_many/unaligned/graph)\n");
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    bool only_q6k_cg_smemx = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--only-q6k-cg-smemx") == 0) only_q6k_cg_smemx = true;
+    }
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev <= 0) {
         std::printf("wide_mmvq_test: no CUDA device; skipping\n");
@@ -855,6 +902,13 @@ int main() {
     strata::poly::wide_mmvq::warm();
     cudaStream_t st = nullptr;
     ck(cudaStreamCreate(&st), "stream");
+
+    if (only_q6k_cg_smemx) {
+        run_q6k_cg_smemx_suite(st);
+        cudaStreamDestroy(st);
+        std::printf("wide_mmvq_test (--only-q6k-cg-smemx): %d checks, %d failed\n", g_checks, g_failed);
+        return g_failed ? 1 : 0;
+    }
 
     // 1. 8-block cp.async.ca Q8_0 MMA (4a0b1317) parity including non-8-block-aligned K and non-16-aligned N
     run_parity_case(8, 2048, 1024, 4, st, true);
@@ -1091,6 +1145,9 @@ int main() {
         }
         std::printf("[wide_mmvq] Q4_K/Q5_K cg_smemx 0-ULP parity suite complete (NTILES=1/2, run/run_many/misaligned/graph)\n");
     }
+
+    // 3f. Q6_K cp.async.cg.L2::128B + coalesced SMEM d_x staging (NTILES=1/2/4, run/run_many/run_fast_wide)
+    run_q6k_cg_smemx_suite(st);
 
     // 4. Gemma 4 shapes (including odd nb=11 at n_in=2816, small nb=3 at n_in=768, unaligned w, biased/outlier x)
     const int gemma_shapes[][2] = {
