@@ -5,7 +5,7 @@
 // zero getenv() calls. Usable identically from host unit tests and __device__ CUDA kernels.
 #pragma once
 
-#include "cuda_hw_topo.hpp"
+#include "cuda_tier_query.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -214,7 +214,7 @@ inline bool cuda_hybrid_cold_enabled() noexcept {
     const int ov = detail::cuda_hybrid_cold_override_ref().load(std::memory_order_acquire);
     if (ov >= 0) return ov != 0;
     if (!cuda_detail::cuda_autotune_enabled()) return false;
-    return cuda_detail::active_cuda_tier_defaults().cuda_hybrid_cold;
+    return STRATA_CUDA_TIER_BOOL("cuda_hybrid_cold");
 #endif
 }
 
