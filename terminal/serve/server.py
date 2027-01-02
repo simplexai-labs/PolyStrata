@@ -509,7 +509,7 @@ from serve.server_parts.vision_engine import (  # noqa: F401  (moved out of serv
     image_dirs_of,
     materialize_full_embeddings,
 )
-from serve.frontend import (CALL_END, CALL_START, DSML, FUNC_END, FUNC_START, GEMMA_CALL, IMAGE_PARTS, LFM2_CALL, TEXT_PARTS, THINK_END,  # noqa: E402
+from serve.frontend import (GEMMA_CALL_END, GEMMA_QUOTE, parse_gemma_tool_call, CALL_END, CALL_START, DSML, FUNC_END, FUNC_START, GEMMA_CALL, IMAGE_PARTS, LFM2_CALL, TEXT_PARTS, THINK_END,  # noqa: E402
                             ChatTemplate, Event, OutputParser,
                             InklingOutputParser, INK_END, INK_MSG, INK_TEXT_OPEN, inkling_forced_call,
                             MuseGlimmerOutputParser, MUSE_ATEM_OPEN,
@@ -1584,6 +1584,47 @@ QUEUE_BEAT_S = 10.0         # a request waiting for the single turn sends a keep
 # The tokens that open a chat turn in each call format's template.  The last one in a prompt begins the reply's
 # turn: strata-poly keeps a checkpoint there (turn_at), which the chat's next request goes on from.  The second one
 # ends the first turn: the system prompt with the tools, which "warm_start" keeps.
+GEMMA_FILE_END = "<|file_separator|>"
+GEMMA_CALL_REPAIRS = 3
+
+
+def gemma_open_string(body: str) -> bool:
+    """True when Gemma call text ends inside a string: its `<|"|>` marks are not paired."""
+    return body.count(GEMMA_QUOTE) % 2 == 1
+
+
+def gemma_call_rest(body: str, schemas: dict | None = None) -> tuple[int, str]:
+    """A Gemma call the model stopped in the middle of -> (characters to drop from its end, text to go on with).
+    Writing a file, Gemma can end the text as a Markdown block (a ``` line, then <|file_separator|>, a closing remark or
+    the end of its turn) and never close the string, so the whole call was lost.  The string is closed here; the next
+    required argument is opened for the model to write, and when none is left the call is closed.  Text from a ``` line
+    that nothing opened, or after a web page's </html>, is dropped."""
+    drop = 0
+    if gemma_open_string(body):
+        text = body[body.rfind(GEMMA_QUOTE) + len(GEMMA_QUOTE):]
+        fences = list(re.finditer(r"(?m)^[ \t]*```(.*)$", text))
+        if len(fences) % 2 and not (fences[0][1].strip() or not text[:fences[0].start()].strip()):
+            drop = len(text) - fences[0].start()
+        elif len(fences) % 2 and re.fullmatch(r"\s*(</\w+>)*\s*", fences[-1][1]) and not text[fences[-1].end():].strip():
+            drop = len(text) - fences[-1].start()
+        pages = list(re.finditer(r"(?m)^[ \t]*</html>", text))
+        if pages and re.match(r"\s*<(!doctype html|html)\b", text, re.IGNORECASE):
+            drop = len(text) - pages[-1].end()              # a web page ends there, whatever was said after it
+        rest = GEMMA_QUOTE
+    else:
+        rest = ""
+    whole = body[:len(body) - drop] + rest
+    if not rest and whole.rstrip().endswith("}"):
+        return 0, GEMMA_CALL_END
+    call = parse_gemma_tool_call(whole)
+    params = ((schemas or {}).get(call.name) or {}).get("parameters") or {}
+    props = params.get("properties") or {}
+    for key in params.get("required") or []:
+        if key not in call.arguments:
+            return drop, f"{rest},{key}:" + (GEMMA_QUOTE if (props.get(key) or {}).get("type") == "string" else "")
+    return drop, rest + "}" + GEMMA_CALL_END
+
+
 TURN_OPENERS = {"function": ("<|im_start|>",), "gemma": ("<|turn>",),
                 "glm": ("<|system|>", "<|developer|>", "<|user|>", "<|assistant|>", "<|observation|>"),
                 "dsml": ("<｜User｜>", "<｜Assistant｜>"), "lfm2": ("<|im_start|>",),
@@ -18624,6 +18665,11 @@ class Service:
         wrap_pending_meta = None
         loop_guard = DegenerateLoopGuard(self.tok) if self.degenerate_loop_guard else None
         degenerate_loop: str | None = None
+        gemma_repairs = 0                               # calls closed for the model (gemma_call_rest)
+        gemma_file_end = None
+        if self.call_format == "gemma" and os.environ.get("STRATA_GEMMA_CALL_REPAIR", "1") != "0":
+            fe = self.tok.encode(GEMMA_FILE_END, parse_special=True)
+            gemma_file_end = fe[0] if len(fe) == 1 else -1
         last_unread = 0
         was_post_call_lookahead = False
         raw_ids = []                                    # every generated id (STRATA_DEBUG: dump raw model text)
@@ -19206,6 +19252,11 @@ class Service:
                                         raw_ids.append(t)
                                         stop_gen = True
                                         break
+                                    if (t == gemma_file_end and parser.state == "call" and not draining_stop
+                                            and gemma_repairs < GEMMA_CALL_REPAIRS and gemma_open_string(parser.buf)):
+                                        finish = "stop"     # the file's text ends here: closed below
+                                        stop_gen = True
+                                        break
                                     raw_ids.append(t)
                                     seg.append(t)
                                     thinking_n += parser.state in ("reasoning", "rcall")
@@ -19600,6 +19651,30 @@ class Service:
                                 prompt = prompt + seg + extra
                                 finish = "length"
                                 continue
+                        if (gemma_file_end is not None and finish == "stop" and parser.state == "call" and "{" in parser.buf
+                                and gemma_repairs < GEMMA_CALL_REPAIRS and not (wrap or opens) and not repeated
+                                and not looped and degenerate_loop is None and not cancel.is_set()
+                                and (stops is None or stops.hit is None)):
+                            drop, rest = gemma_call_rest(parser.buf, parser.schemas)
+                            extra = self.tok.encode(rest, parse_special=True)
+                            if max_new - n - len(extra) >= 1:
+                                gemma_repairs += 1
+                                print(f"[strata] the reply ended inside a tool call at {n} tokens: going on with "
+                                      f"{rest!r}, {drop} characters dropped "
+                                      "(STRATA_GEMMA_CALL_REPAIR=0 turns this off)", flush=True)
+                                if drop:
+                                    parser.buf = parser.buf[:-drop]
+                                for t in extra:
+                                    n += 1
+                                    raw_ids.append(t)
+                                    evs = cut(parser.feed(detok.push(t)))
+                                    self._note(n, evs, st, rate)
+                                    for ev in evs:
+                                        yield "event", ev
+                                prompt = prompt + seg + extra
+                                if parser.state == "call":
+                                    finish = "length"
+                                    continue
                         if (held and not (wrap or opens) and not cancel.is_set() and finish != "stop" and not repeated
                                 and not looped and degenerate_loop is None and n < max_new and segments and segments[-1].get("finish") == "hold"
                                 and len(segments) > segments_before

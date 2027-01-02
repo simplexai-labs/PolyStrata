@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import strata_tokenizer as ST  # noqa: E402
 from serve.frontend import ChatTemplate, OutputParser, openai_to_messages, parse_gemma_tool_call  # noqa: E402
-from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine  # noqa: E402
+from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, gemma_call_rest  # noqa: E402
 
 SP = ST.SPACE
 BYTES = ["<0x%02X>" % b for b in range(256)]
@@ -199,6 +199,40 @@ class ToolCalls(unittest.TestCase):
         self.assertEqual([(e.kind, e.text) for e in evs], [("content", f"<|tool_call>call:write{{path:{Q}doc")])
 
 
+class CallLeftOpen(unittest.TestCase):
+    """A file the model wrote and never closed: what is dropped from its end, and what the reply goes on with."""
+    SCHEMAS = {"Write": {"parameters": {"properties": {"file_path": {"type": "string"}, "content": {"type": "string"},
+                                                       "mode": {"type": "integer"}},
+                                        "required": ["file_path", "content"]}}}
+
+    def check(self, body, want):
+        drop, rest = gemma_call_rest(body, self.SCHEMAS)
+        self.assertEqual(body[:len(body) - drop] + rest, want)
+
+    def test_the_string_is_closed_and_the_missing_argument_opened(self):
+        start, more = f"call:Write{{content:{Q}", f"{Q},file_path:{Q}"
+        self.check(start + "abc", start + "abc" + more)
+        for junk in ("```", "```\n\nI wrote the file.\n- a"):      # a fence nothing opened
+            with self.subTest(junk=junk):
+                self.check(start + "x = 1\n" + junk, start + "x = 1\n" + more)
+        page = "<!DOCTYPE html>\n<html>\n</html>"
+        for junk in ("", "\n```", "\n```</html>", "\n\nDone. It has three towers."):
+            with self.subTest(junk=junk):
+                self.check(start + page + junk, start + page + more)
+
+    def test_a_markdown_file_keeps_its_own_fences(self):
+        start, more = f"call:Write{{content:{Q}", f"{Q},file_path:{Q}"
+        text = "# A\n```js\nx\n```\n"
+        self.check(start + text, start + text + more)
+        self.check(start + text + "end\n```", start + text + "end\n" + more)
+
+    def test_a_call_with_nothing_missing_is_closed(self):
+        whole = f"call:Write{{file_path:{Q}a{Q},content:{Q}b"
+        for body in (whole, whole + Q):
+            self.check(body, whole + Q + "}<tool_call|>")
+        self.check(whole + Q + "}", whole + Q + "}<tool_call|>")
+
+
 class GemmaTokens(ByteTokenizer):
     SPECIALS = ["<bos>", "<|turn>", "<turn|>", "<|channel>", "<channel|>", "<|tool_call>", "<tool_call|>",
                 "<|tool_response>", "<tool_response|>", Q]
@@ -315,6 +349,30 @@ class ServiceForGemma(unittest.TestCase):
         self.assertEqual("".join(e.text for e in evs if e.kind == "reasoning"),
                          "Let me count. Then \n\nI have thought about this long enough; time to give my answer.\n")
         self.assertEqual("".join(e.text for e in evs if e.kind == "content"), "It is 3.")
+
+    def test_a_file_the_model_never_closed_is_written(self):
+        # it ends its turn inside the string: the arguments were lost and the client got a call with none
+        tok, tools = self.tok, [{"name": "Write", "parameters": {
+            "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}},
+            "required": ["file_path", "content"]}}]
+        prompts = []
+
+        class Forgets(MockEngine):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                prompts.append(tok.decode(ids))
+                first = len(prompts) == 1
+                text = (f"<|tool_call>call:Write{{content:{Q}x = 1\n```<turn|>" if first
+                        else f"a.py{Q}}}<tool_call|><|tool_response>")
+                yield from tok.encode(text, parse_special=True)[:max_new]
+
+        self.svc.engine = Forgets(tok, "")
+        ids = tok.encode("<bos><|turn>user\nwrite it<turn|>\n<|turn>model\n", parse_special=True)
+        evs = [e for kind, e in self.svc.run(ids, False, tools, 400, {}, __import__("threading").Event())
+               if kind == "event"]
+        self.assertEqual([e.call.arguments for e in evs if e.kind == "tool_call"],
+                         [{"content": "x = 1\n", "file_path": "a.py"}])
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(prompts[1].endswith(f"{Q},file_path:{Q}"), prompts[1])
 
     def test_a_turn_for_the_model_after_an_answer_with_calls(self):
         said = [dict(self.ASKED[1], content="Let me add.")] + self.ASKED[2:]
