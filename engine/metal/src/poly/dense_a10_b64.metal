@@ -1461,5 +1461,629 @@ kernel void poly_a10_b64_1x64_k2_q6_K(constant DenseA10B64Args& a [[buffer(0)]],
 #undef B64_Q6K_TK32_LOOP
 #undef B64_Q6K_TK32_STEP
 #undef B64_Q6K_FALLBACK_LOOP
+
+// ----------------------------------------------------------------------------
+// Native raw Q4_K (type == 12, 144 B/256-elem) & Q5_K (type == 13, 176 B/256-elem)
+// 4B-aligned kernels for Apple10 Ultra Metal 4 batched decode (rows in [17, 256]).
+// Each 64-elem chunk shares 32 B of qs (low nibble = sub 2*C, high nibble = sub 2*C+1),
+// so TK=64 feeds an entire 16x64 NAX tile from one qs load pair per row.
+// ----------------------------------------------------------------------------
+
+static inline void b64_unpack_k45_all_scales(device const uchar* bl,
+                                             thread half4& d_lo, thread half4& d_hi,
+                                             thread half4& nm_lo, thread half4& nm_hi) {
+    const float d_f  = float(*reinterpret_cast<device const half*>(bl));
+    const float dm_f = float(*reinterpret_cast<device const half*>(bl + 2u));
+    device const uint* sc_u = reinterpret_cast<device const uint*>(bl + 4u);
+    const uint s0 = sc_u[0], s1 = sc_u[1], s2 = sc_u[2];
+    const uint sc_lo4 = s0 & 0x3F3F3F3Fu;
+    const uint mn_lo4 = s1 & 0x3F3F3F3Fu;
+    const uint sc_hi4 = (s2 & 0x0F0F0F0Fu) | ((s0 >> 2u) & 0x30303030u);
+    const uint mn_hi4 = ((s2 >> 4u) & 0x0F0F0F0Fu) | ((s1 >> 2u) & 0x30303030u);
+    d_lo  = half4(clamp(float4(as_type<uchar4>(sc_lo4)) * d_f, -65504.0f, 65504.0f));
+    d_hi  = half4(clamp(float4(as_type<uchar4>(sc_hi4)) * d_f, -65504.0f, 65504.0f));
+    nm_lo = half4(clamp(-(float4(as_type<uchar4>(mn_lo4)) * dm_f), -65504.0f, 65504.0f));
+    nm_hi = half4(clamp(-(float4(as_type<uchar4>(mn_hi4)) * dm_f), -65504.0f, 65504.0f));
+}
+
+template <int SUB>
+static inline uint b64_q5_hbit(uint qh) {
+    if constexpr (SUB < 4)       return (qh << uint(4 - SUB)) & 0x10101010u;
+    else if constexpr (SUB == 4) return qh & 0x10101010u;
+    else                         return (qh >> uint(SUB - 4)) & 0x10101010u;
+}
+
+template <int FMT, int SUB>
+static inline void b64_decode_k45_pair(uint qla, uint qlb, uint qha, uint qhb,
+                                       half ds, half nm,
+                                       thread half4& wa, thread half4& wb) {
+    constexpr bool HI = (SUB & 1) != 0;
+    uint qa = HI ? ((qla >> 4u) & 0x0F0F0F0Fu) : (qla & 0x0F0F0F0Fu);
+    uint qb = HI ? ((qlb >> 4u) & 0x0F0F0F0Fu) : (qlb & 0x0F0F0F0Fu);
+    if constexpr (FMT == 13) {
+        qa |= b64_q5_hbit<SUB>(qha);
+        qb |= b64_q5_hbit<SUB>(qhb);
+    }
+    wa = fma(half4(as_type<uchar4>(qa)), ds, nm);
+    wb = fma(half4(as_type<uchar4>(qb)), ds, nm);
+}
+
+template <int FMT>
+static inline half b64_k45_scalar_elem(device const uchar* w_base, ulong row_bytes, int n_col, int k_abs) {
+    constexpr ulong SB_BYTES = (FMT == 13) ? 176ul : 144ul;
+    constexpr uint QL_BASE = (FMT == 13) ? 48u : 16u;
+    const int sb = k_abs >> 8;
+    const uint j = uint(k_abs & 255);
+    const uint sub = j >> 5u;
+    const uint c = j >> 6u;
+    const uint l = j & 31u;
+    device const uchar* bl = w_base + ulong(n_col) * row_bytes + ulong(sb) * SB_BYTES;
+    const float d_f  = float(*reinterpret_cast<device const half*>(bl));
+    const float dm_f = float(*reinterpret_cast<device const half*>(bl + 2u));
+    device const uchar* qsc = bl + 4u;
+    uint sc = 0u, mn = 0u;
+    if (sub < 4u) {
+        sc = uint(qsc[sub] & 63u);
+        mn = uint(qsc[sub + 4u] & 63u);
+    } else {
+        sc = uint((qsc[sub + 4u] & 0xFu) | ((qsc[sub - 4u] >> 6u) << 4u));
+        mn = uint((qsc[sub + 4u] >> 4u) | ((qsc[sub] >> 6u) << 4u));
+    }
+    const uint qb = uint(bl[QL_BASE + 32u * c + l]);
+    uint qv = ((sub & 1u) != 0u) ? (qb >> 4u) : (qb & 0xFu);
+    if constexpr (FMT == 13) {
+        qv |= ((uint(bl[16u + l]) >> sub) & 1u) << 4u;
+    }
+    const half ds = half(clamp(float(sc) * d_f, -65504.0f, 65504.0f));
+    const half nm = half(clamp(-(float(mn) * dm_f), -65504.0f, 65504.0f));
+    return fma(half(qv), ds, nm);
+}
+
+#define B64_K45_FALLBACK_LOOP(FMT_V, TK_VAL, RUN_MACRO) \
+    for (int k0 = h_start << 7; k0 < (h_end << 7); k0 += (TK_VAL)) { \
+        for (uint16_t i = 0; i < rw_cap; ++i) { \
+            if (rw.is_valid_element(i)) { \
+                const auto ix = rw.get_multidimensional_index(uint16_t(i)); \
+                const int n_col = n0 + int(ix[1]); \
+                rw[i] = (n_col < cur_no) ? b64_k45_scalar_elem<FMT_V>(w_base, a.row_bytes, n_col, k0 + int(ix[0])) : 0.0h; \
+            } \
+        } \
+        RUN_MACRO(k0, false) \
+    }
+
+#define B64_K45_TK32_STEP(FMT_V, SUB_V, L0A, L0B, H0A, H0B, L1A, L1B, H1A, H1B, D0, M0, D1, M1, KK, FAST_M, RUN_M) \
+    { \
+        half4 w0a, w0b, w1a, w1b; \
+        b64_decode_k45_pair<FMT_V, SUB_V>((L0A), (L0B), (H0A), (H0B), (D0), (M0), w0a, w0b); \
+        b64_decode_k45_pair<FMT_V, SUB_V>((L1A), (L1B), (H1A), (H1B), (D1), (M1), w1a, w1b); \
+        rw[ 0] = w0a.x; rw[ 1] = w0a.y; rw[ 2] = w0a.z; rw[ 3] = w0a.w; \
+        rw[ 8] = w0b.x; rw[ 9] = w0b.y; rw[10] = w0b.z; rw[11] = w0b.w; \
+        rw[ 4] = w1a.x; rw[ 5] = w1a.y; rw[ 6] = w1a.z; rw[ 7] = w1a.w; \
+        rw[12] = w1b.x; rw[13] = w1b.y; rw[14] = w1b.z; rw[15] = w1b.w; \
+        RUN_M((KK), (FAST_M)) \
+    }
+
+#define B64_K45_TK32_CHUNK(FMT_V, C_V, D0A, M0A, D0B, M0B, D1A, M1A, D1B, M1B, K_BASE, FAST_M, RUN_M) \
+    { \
+        uint l0a = 0u, l0b = 0u, l1a = 0u, l1b = 0u; \
+        if (kFast || v0) { \
+            device const uint* q0 = reinterpret_cast<device const uint*>(bl0 + QL_BASE + 32u * uint(C_V) + l0); \
+            l0a = q0[0]; l0b = q0[4]; \
+        } \
+        if (kFast || v1) { \
+            device const uint* q1 = reinterpret_cast<device const uint*>(bl1 + QL_BASE + 32u * uint(C_V) + l1); \
+            l1a = q1[0]; l1b = q1[4]; \
+        } \
+        B64_K45_TK32_STEP(FMT_V, 2 * (C_V),     l0a, l0b, h0a, h0b, l1a, l1b, h1a, h1b, D0A, M0A, D1A, M1A, (K_BASE),      FAST_M, RUN_M) \
+        B64_K45_TK32_STEP(FMT_V, 2 * (C_V) + 1, l0a, l0b, h0a, h0b, l1a, l1b, h1a, h1b, D0B, M0B, D1B, M1B, (K_BASE) + 32, FAST_M, RUN_M) \
+    }
+
+#define B64_K45_TK32_LOOP(FMT_V, FAST_FULL, RUN_MACRO) \
+    { \
+        constexpr bool kFast = (FAST_FULL); \
+        constexpr ulong SB_BYTES = ((FMT_V) == 13) ? 176ul : 144ul; \
+        constexpr uint QL_BASE = ((FMT_V) == 13) ? 48u : 16u; \
+        for (int h_abs = h_start; h_abs < h_end; ++h_abs) { \
+            const ulong sb_off = ulong(h_abs >> 1) * SB_BYTES; \
+            const uint hi = uint(h_abs & 1); \
+            device const uchar* bl0 = wrow0 + sb_off; \
+            device const uchar* bl1 = wrow1 + sb_off; \
+            half4 d0_lo = half4(0.0h), d0_hi = half4(0.0h), nm0_lo = half4(0.0h), nm0_hi = half4(0.0h); \
+            half4 d1_lo = half4(0.0h), d1_hi = half4(0.0h), nm1_lo = half4(0.0h), nm1_hi = half4(0.0h); \
+            uint h0a = 0u, h0b = 0u, h1a = 0u, h1b = 0u; \
+            if (kFast || v0) { \
+                b64_unpack_k45_all_scales(bl0, d0_lo, d0_hi, nm0_lo, nm0_hi); \
+                if constexpr ((FMT_V) == 13) { \
+                    device const uint* qh0 = reinterpret_cast<device const uint*>(bl0 + 16u + l0); \
+                    h0a = qh0[0]; h0b = qh0[4]; \
+                } \
+            } \
+            if (kFast || v1) { \
+                b64_unpack_k45_all_scales(bl1, d1_lo, d1_hi, nm1_lo, nm1_hi); \
+                if constexpr ((FMT_V) == 13) { \
+                    device const uint* qh1 = reinterpret_cast<device const uint*>(bl1 + 16u + l1); \
+                    h1a = qh1[0]; h1b = qh1[4]; \
+                } \
+            } \
+            const int k_half = h_abs << 7; \
+            if (hi == 0u) { \
+                B64_K45_TK32_CHUNK(FMT_V, 0, d0_lo.x, nm0_lo.x, d0_lo.y, nm0_lo.y, d1_lo.x, nm1_lo.x, d1_lo.y, nm1_lo.y, k_half,      kFast, RUN_MACRO) \
+                B64_K45_TK32_CHUNK(FMT_V, 1, d0_lo.z, nm0_lo.z, d0_lo.w, nm0_lo.w, d1_lo.z, nm1_lo.z, d1_lo.w, nm1_lo.w, k_half + 64, kFast, RUN_MACRO) \
+            } else { \
+                B64_K45_TK32_CHUNK(FMT_V, 2, d0_hi.x, nm0_hi.x, d0_hi.y, nm0_hi.y, d1_hi.x, nm1_hi.x, d1_hi.y, nm1_hi.y, k_half,      kFast, RUN_MACRO) \
+                B64_K45_TK32_CHUNK(FMT_V, 3, d0_hi.z, nm0_hi.z, d0_hi.w, nm0_hi.w, d1_hi.z, nm1_hi.z, d1_hi.w, nm1_hi.w, k_half + 64, kFast, RUN_MACRO) \
+            } \
+        } \
+    }
+
+#define B64_K45_TK32_MAIN(FMT_V, RUN_MACRO) \
+    { \
+        bool lane_ok = (rw_cap == 16); \
+        if (lane_ok) { \
+            const auto ix0 = rw.get_multidimensional_index(uint16_t(0)); \
+            const auto ix1 = rw.get_multidimensional_index(uint16_t(4)); \
+            const auto ix2 = rw.get_multidimensional_index(uint16_t(8)); \
+            const auto ix3 = rw.get_multidimensional_index(uint16_t(12)); \
+            lane_ok = ((ix0[0] & 3) == 0) && (ix0[0] < 16) && \
+                      ((ix1[0] & 3) == 0) && (ix1[0] < 16) && \
+                      (ix2[0] == ix0[0] + 16) && (ix2[1] == ix0[1]) && \
+                      (ix3[0] == ix1[0] + 16) && (ix3[1] == ix1[1]); \
+            for (uint16_t sub = 1; sub < 4 && lane_ok; ++sub) { \
+                const auto a0 = rw.get_multidimensional_index(uint16_t(sub)); \
+                const auto a1 = rw.get_multidimensional_index(uint16_t(4 + sub)); \
+                const auto a2 = rw.get_multidimensional_index(uint16_t(8 + sub)); \
+                const auto a3 = rw.get_multidimensional_index(uint16_t(12 + sub)); \
+                lane_ok = (a0[0] == ix0[0] + int(sub)) && (a0[1] == ix0[1]) && \
+                          (a1[0] == ix1[0] + int(sub)) && (a1[1] == ix1[1]) && \
+                          (a2[0] == ix2[0] + int(sub)) && (a2[1] == ix2[1]) && \
+                          (a3[0] == ix3[0] + int(sub)) && (a3[1] == ix3[1]); \
+            } \
+        } \
+        if (simd_all(lane_ok)) { \
+            handled_fast = true; \
+            const auto ix0 = rw.get_multidimensional_index(uint16_t(0)); \
+            const auto ix1 = rw.get_multidimensional_index(uint16_t(4)); \
+            const int ncol0 = n0 + int(ix0[1]); \
+            const int ncol1 = n0 + int(ix1[1]); \
+            const uint l0 = uint(ix0[0]); \
+            const uint l1 = uint(ix1[0]); \
+            const bool v0 = full_n || (ncol0 < cur_no); \
+            const bool v1 = full_n || (ncol1 < cur_no); \
+            device const uchar* wrow0 = v0 ? (w_base + ulong(ncol0) * a.row_bytes) : w_base; \
+            device const uchar* wrow1 = v1 ? (w_base + ulong(ncol1) * a.row_bytes) : w_base; \
+            if (full_n && full_m) { B64_K45_TK32_LOOP(FMT_V, true,  RUN_MACRO) } \
+            else                  { B64_K45_TK32_LOOP(FMT_V, false, RUN_MACRO) } \
+        } \
+    } \
+    if (!handled_fast) { \
+        B64_K45_FALLBACK_LOOP(FMT_V, 32, RUN_MACRO) \
+    }
+
+#define B64_K45_TK64_STORE_RW(MODE_A) \
+    if constexpr (MODE_A) { \
+        rw[ 0] = w0a.x; rw[ 1] = w0a.y; rw[ 2] = w0a.z; rw[ 3] = w0a.w; \
+        rw[ 8] = w0b.x; rw[ 9] = w0b.y; rw[10] = w0b.z; rw[11] = w0b.w; \
+        rw[16] = w0c.x; rw[17] = w0c.y; rw[18] = w0c.z; rw[19] = w0c.w; \
+        rw[24] = w0d.x; rw[25] = w0d.y; rw[26] = w0d.z; rw[27] = w0d.w; \
+        rw[ 4] = w1a.x; rw[ 5] = w1a.y; rw[ 6] = w1a.z; rw[ 7] = w1a.w; \
+        rw[12] = w1b.x; rw[13] = w1b.y; rw[14] = w1b.z; rw[15] = w1b.w; \
+        rw[20] = w1c.x; rw[21] = w1c.y; rw[22] = w1c.z; rw[23] = w1c.w; \
+        rw[28] = w1d.x; rw[29] = w1d.y; rw[30] = w1d.z; rw[31] = w1d.w; \
+    } else { \
+        rw[ 0] = w0a.x; rw[ 1] = w0a.y; rw[ 2] = w0a.z; rw[ 3] = w0a.w; \
+        rw[ 4] = w0b.x; rw[ 5] = w0b.y; rw[ 6] = w0b.z; rw[ 7] = w0b.w; \
+        rw[ 8] = w0c.x; rw[ 9] = w0c.y; rw[10] = w0c.z; rw[11] = w0c.w; \
+        rw[12] = w0d.x; rw[13] = w0d.y; rw[14] = w0d.z; rw[15] = w0d.w; \
+        rw[16] = w1a.x; rw[17] = w1a.y; rw[18] = w1a.z; rw[19] = w1a.w; \
+        rw[20] = w1b.x; rw[21] = w1b.y; rw[22] = w1b.z; rw[23] = w1b.w; \
+        rw[24] = w1c.x; rw[25] = w1c.y; rw[26] = w1c.z; rw[27] = w1c.w; \
+        rw[28] = w1d.x; rw[29] = w1d.y; rw[30] = w1d.z; rw[31] = w1d.w; \
+    }
+
+#define B64_K45_TK64_CHUNK(FMT_V, C_V, D0A, M0A, D0B, M0B, D1A, M1A, D1B, M1B, K_BASE, FAST_M, MODE_A, RUN_M) \
+    { \
+        uint l0a = 0u, l0b = 0u, l1a = 0u, l1b = 0u; \
+        if (kFast || v0) { \
+            device const uint* q0 = reinterpret_cast<device const uint*>(bl0 + QL_BASE + 32u * uint(C_V) + l0); \
+            l0a = q0[0]; l0b = q0[4]; \
+        } \
+        if (kFast || v1) { \
+            device const uint* q1 = reinterpret_cast<device const uint*>(bl1 + QL_BASE + 32u * uint(C_V) + l1); \
+            l1a = q1[0]; l1b = q1[4]; \
+        } \
+        half4 w0a, w0b, w0c, w0d, w1a, w1b, w1c, w1d; \
+        b64_decode_k45_pair<FMT_V, 2 * (C_V)>    (l0a, l0b, h0a, h0b, (D0A), (M0A), w0a, w0b); \
+        b64_decode_k45_pair<FMT_V, 2 * (C_V) + 1>(l0a, l0b, h0a, h0b, (D0B), (M0B), w0c, w0d); \
+        b64_decode_k45_pair<FMT_V, 2 * (C_V)>    (l1a, l1b, h1a, h1b, (D1A), (M1A), w1a, w1b); \
+        b64_decode_k45_pair<FMT_V, 2 * (C_V) + 1>(l1a, l1b, h1a, h1b, (D1B), (M1B), w1c, w1d); \
+        B64_K45_TK64_STORE_RW(MODE_A) \
+        RUN_M((K_BASE), (FAST_M)) \
+    }
+
+#define B64_K45_TK64_LOOP(FMT_V, FAST_FULL, MODE_A, RUN_MACRO) \
+    { \
+        constexpr bool kFast = (FAST_FULL); \
+        constexpr bool kModeA = (MODE_A); \
+        constexpr ulong SB_BYTES = ((FMT_V) == 13) ? 176ul : 144ul; \
+        constexpr uint QL_BASE = ((FMT_V) == 13) ? 48u : 16u; \
+        for (int h_abs = h_start; h_abs < h_end; ++h_abs) { \
+            const ulong sb_off = ulong(h_abs >> 1) * SB_BYTES; \
+            const uint hi = uint(h_abs & 1); \
+            device const uchar* bl0 = wrow0 + sb_off; \
+            device const uchar* bl1 = wrow1 + sb_off; \
+            half4 d0_lo = half4(0.0h), d0_hi = half4(0.0h), nm0_lo = half4(0.0h), nm0_hi = half4(0.0h); \
+            half4 d1_lo = half4(0.0h), d1_hi = half4(0.0h), nm1_lo = half4(0.0h), nm1_hi = half4(0.0h); \
+            uint h0a = 0u, h0b = 0u, h1a = 0u, h1b = 0u; \
+            if (kFast || v0) { \
+                b64_unpack_k45_all_scales(bl0, d0_lo, d0_hi, nm0_lo, nm0_hi); \
+                if constexpr ((FMT_V) == 13) { \
+                    device const uint* qh0 = reinterpret_cast<device const uint*>(bl0 + 16u + l0); \
+                    h0a = qh0[0]; h0b = qh0[4]; \
+                } \
+            } \
+            if (kFast || v1) { \
+                b64_unpack_k45_all_scales(bl1, d1_lo, d1_hi, nm1_lo, nm1_hi); \
+                if constexpr ((FMT_V) == 13) { \
+                    device const uint* qh1 = reinterpret_cast<device const uint*>(bl1 + 16u + l1); \
+                    h1a = qh1[0]; h1b = qh1[4]; \
+                } \
+            } \
+            const int k_half = h_abs << 7; \
+            if (hi == 0u) { \
+                B64_K45_TK64_CHUNK(FMT_V, 0, d0_lo.x, nm0_lo.x, d0_lo.y, nm0_lo.y, d1_lo.x, nm1_lo.x, d1_lo.y, nm1_lo.y, k_half,      kFast, kModeA, RUN_MACRO) \
+                B64_K45_TK64_CHUNK(FMT_V, 1, d0_lo.z, nm0_lo.z, d0_lo.w, nm0_lo.w, d1_lo.z, nm1_lo.z, d1_lo.w, nm1_lo.w, k_half + 64, kFast, kModeA, RUN_MACRO) \
+            } else { \
+                B64_K45_TK64_CHUNK(FMT_V, 2, d0_hi.x, nm0_hi.x, d0_hi.y, nm0_hi.y, d1_hi.x, nm1_hi.x, d1_hi.y, nm1_hi.y, k_half,      kFast, kModeA, RUN_MACRO) \
+                B64_K45_TK64_CHUNK(FMT_V, 3, d0_hi.z, nm0_hi.z, d0_hi.w, nm0_hi.w, d1_hi.z, nm1_hi.z, d1_hi.w, nm1_hi.w, k_half + 64, kFast, kModeA, RUN_MACRO) \
+            } \
+        } \
+    }
+
+#define B64_K45_TK64_MAIN(FMT_V, RUN_MACRO) \
+    { \
+        bool all_k4 = (rw_cap == 32); \
+        if (all_k4) { \
+            for (uint16_t g = 0; g < 8 && all_k4; ++g) { \
+                const auto b = rw.get_multidimensional_index(uint16_t(g * 4)); \
+                all_k4 = ((b[0] & 3) == 0); \
+                for (uint16_t sub = 1; sub < 4 && all_k4; ++sub) { \
+                    const auto e = rw.get_multidimensional_index(uint16_t(g * 4 + sub)); \
+                    all_k4 = (e[0] == b[0] + int(sub)) && (e[1] == b[1]); \
+                } \
+            } \
+        } \
+        bool lane_m1 = false, lane_m2 = false; \
+        if (all_k4) { \
+            const auto i0 = rw.get_multidimensional_index(uint16_t(0)); \
+            const auto i1 = rw.get_multidimensional_index(uint16_t(4)); \
+            const auto i2 = rw.get_multidimensional_index(uint16_t(8)); \
+            const auto i3 = rw.get_multidimensional_index(uint16_t(12)); \
+            const auto i4 = rw.get_multidimensional_index(uint16_t(16)); \
+            const auto i5 = rw.get_multidimensional_index(uint16_t(20)); \
+            const auto i6 = rw.get_multidimensional_index(uint16_t(24)); \
+            const auto i7 = rw.get_multidimensional_index(uint16_t(28)); \
+            lane_m1 = (i0[0] < 16) && (i1[0] < 16) && \
+                      (i2[0] == i0[0] + 16 && i2[1] == i0[1]) && \
+                      (i4[0] == i0[0] + 32 && i4[1] == i0[1]) && \
+                      (i6[0] == i0[0] + 48 && i6[1] == i0[1]) && \
+                      (i3[0] == i1[0] + 16 && i3[1] == i1[1]) && \
+                      (i5[0] == i1[0] + 32 && i5[1] == i1[1]) && \
+                      (i7[0] == i1[0] + 48 && i7[1] == i1[1]); \
+            lane_m2 = (i0[0] < 16) && (i4[0] < 16) && \
+                      (i1[0] == i0[0] + 16 && i1[1] == i0[1]) && \
+                      (i2[0] == i0[0] + 32 && i2[1] == i0[1]) && \
+                      (i3[0] == i0[0] + 48 && i3[1] == i0[1]) && \
+                      (i5[0] == i4[0] + 16 && i5[1] == i4[1]) && \
+                      (i6[0] == i4[0] + 32 && i6[1] == i4[1]) && \
+                      (i7[0] == i4[0] + 48 && i7[1] == i4[1]); \
+        } \
+        const bool is_m1 = simd_all(lane_m1); \
+        const bool is_m2 = (!is_m1) && simd_all(lane_m2); \
+        if (is_m1 || is_m2) { \
+            handled_fast = true; \
+            const auto ix0 = rw.get_multidimensional_index(uint16_t(0)); \
+            const auto ix1 = is_m1 ? rw.get_multidimensional_index(uint16_t(4)) \
+                                   : rw.get_multidimensional_index(uint16_t(16)); \
+            const int ncol0 = n0 + int(ix0[1]); \
+            const int ncol1 = n0 + int(ix1[1]); \
+            const uint l0 = uint(ix0[0]); \
+            const uint l1 = uint(ix1[0]); \
+            const bool v0 = full_n || (ncol0 < cur_no); \
+            const bool v1 = full_n || (ncol1 < cur_no); \
+            device const uchar* wrow0 = v0 ? (w_base + ulong(ncol0) * a.row_bytes) : w_base; \
+            device const uchar* wrow1 = v1 ? (w_base + ulong(ncol1) * a.row_bytes) : w_base; \
+            if (is_m1) { \
+                if (full_n && full_m) { B64_K45_TK64_LOOP(FMT_V, true,  true,  RUN_MACRO) } \
+                else                  { B64_K45_TK64_LOOP(FMT_V, false, true,  RUN_MACRO) } \
+            } else { \
+                if (full_n && full_m) { B64_K45_TK64_LOOP(FMT_V, true,  false, RUN_MACRO) } \
+                else                  { B64_K45_TK64_LOOP(FMT_V, false, false, RUN_MACRO) } \
+            } \
+        } \
+    } \
+    if (!handled_fast) { \
+        B64_K45_FALLBACK_LOOP(FMT_V, 64, RUN_MACRO) \
+    }
+
+template <int FMT, int TM>
+static inline void b64_k45_sg1_body(constant DenseA10B64Args& a,
+                                    device const uchar* w_base,
+                                    device float* y_base,
+                                    int n0, int cur_no, int r0, int rows_rem) {
+    constexpr int TN = 16;
+    constexpr int TK = 64;
+    const int r_cnt0 = min(TM, rows_rem);
+    const int h_start = 0;
+    const int h_end = a.ni >> 7;
+    device half* x_h = a.x_h;
+    constexpr auto desc = matmul2d_descriptor(TM, TN, TK, false, true, false,
+                                              matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d<desc, execution_simdgroup> op;
+    tensor<device half, dextents<int32_t, 2>, tensor_inline> tX(
+        x_h, dextents<int32_t, 2>(a.ni, a.rows));
+    auto rw = op.template get_right_input_cooperative_tensor<half, half, float>();
+    auto mA_ref = tX.slice(0, r0);
+    auto acc0 = B64_MK_ACC(op, mA_ref, rw);
+    const uint16_t acc_cap = acc0.get_capacity();
+    for (uint16_t i = 0; i < acc_cap; ++i) {
+        if (acc0.is_valid_element(i)) acc0[i] = 0.0f;
+    }
+    const uint16_t rw_cap = rw.get_capacity();
+    const bool full_n = (n0 + TN <= cur_no);
+    const bool full_m = (rows_rem >= TM);
+    bool handled_fast = false;
+#define B64_K45_RUN_1ACC(KK, FULL_M) \
+    { auto _mA = tX.slice((KK), r0); op.run(_mA, rw, acc0); }
+    B64_K45_TK64_MAIN(FMT, B64_K45_RUN_1ACC)
+#undef B64_K45_RUN_1ACC
+    tensor<device float, dextents<int32_t, 2>, tensor_inline> tY0(
+        y_base + ulong(r0) * ulong(cur_no), dextents<int32_t, 2>(cur_no, r_cnt0));
+    auto mY0 = tY0.slice(n0, 0);
+    acc0.store(mY0);
+}
+
+template <int FMT, int TM, int TK, int K_SG>
+static inline void b64_k45_ksg_body(constant DenseA10B64Args& a,
+                                    uint3 tg, ushort sg, ushort lane,
+                                    threadgroup float* red_flat) {
+    constexpr int TN = 16;
+    constexpr int STRIDE = TM * TN;
+    B64_MAT_SELECT(TN, TM)
+    const int r_cnt0 = min(TM, rows_rem);
+    const int n_half = a.ni >> 7;
+    const int h_start = (int(sg) * n_half) / K_SG;
+    const int h_end = ((int(sg) + 1) * n_half) / K_SG;
+
+    device const uchar* w_base = static_cast<device const uchar*>(a.w[j]);
+    device half* x_h = a.x_h;
+    constexpr auto desc = matmul2d_descriptor(TM, TN, TK, false, true, false,
+                                              matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d<desc, execution_simdgroup> op;
+    tensor<device half, dextents<int32_t, 2>, tensor_inline> tX(
+        x_h, dextents<int32_t, 2>(a.ni, a.rows));
+    auto rw = op.template get_right_input_cooperative_tensor<half, half, float>();
+    auto mA_ref = tX.slice(0, r0);
+    auto acc0 = B64_MK_ACC(op, mA_ref, rw);
+    const uint16_t acc_cap = acc0.get_capacity();
+    for (uint16_t i = 0; i < acc_cap; ++i) {
+        if (acc0.is_valid_element(i)) acc0[i] = 0.0f;
+    }
+    const uint16_t rw_cap = rw.get_capacity();
+    const bool full_n = (n0 + TN <= cur_no);
+    const bool full_m = (rows_rem >= TM);
+    bool handled_fast = false;
+
+#define B64_K45_RUN_1ACC(KK, FULL_M) \
+    { auto _mA = tX.slice((KK), r0); op.run(_mA, rw, acc0); }
+    if constexpr (TK == 32) {
+        B64_K45_TK32_MAIN(FMT, B64_K45_RUN_1ACC)
+    } else {
+        B64_K45_TK64_MAIN(FMT, B64_K45_RUN_1ACC)
+    }
+#undef B64_K45_RUN_1ACC
+
+    device float* y_base = a.y[j];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    tensor<threadgroup float, dextents<int32_t, 2>, tensor_inline> tRed(
+        red_flat + int(sg) * STRIDE, dextents<int32_t, 2>(TN, TM));
+    acc0.store(tRed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const int tid = int(sg) * 32 + int(lane);
+    const int tot = r_cnt0 * TN;
+    for (int idx = tid; idx < tot; idx += K_SG * 32) {
+        const int r = idx >> 4;
+        const int f = idx & 15;
+        if (n0 + f < cur_no) {
+            float s = 0.0f;
+            if constexpr (K_SG == 8) {
+                s = ((red_flat[0 * STRIDE + idx] + red_flat[1 * STRIDE + idx]) +
+                     (red_flat[2 * STRIDE + idx] + red_flat[3 * STRIDE + idx])) +
+                    ((red_flat[4 * STRIDE + idx] + red_flat[5 * STRIDE + idx]) +
+                     (red_flat[6 * STRIDE + idx] + red_flat[7 * STRIDE + idx]));
+            } else if constexpr (K_SG == 4) {
+                s = (red_flat[0 * STRIDE + idx] + red_flat[1 * STRIDE + idx]) +
+                    (red_flat[2 * STRIDE + idx] + red_flat[3 * STRIDE + idx]);
+            } else {
+                s = red_flat[0 * STRIDE + idx] + red_flat[1 * STRIDE + idx];
+            }
+            y_base[ulong(r0 + r) * ulong(cur_no) + ulong(n0 + f)] = s;
+        }
+    }
+}
+
+template <int FMT>
+kernel void poly_a10_b64_2x32_k8_k45(constant DenseA10B64Args& a [[buffer(0)]],
+                                     uint3 tg [[threadgroup_position_in_grid]],
+                                     ushort sg [[simdgroup_index_in_threadgroup]],
+                                     ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr int TM = 32;
+    constexpr int TN = 16;
+    constexpr int TK = 32;
+    constexpr int K_SG = 8;
+    constexpr int TILE_M = 64;
+
+    B64_MAT_SELECT(TN, TILE_M)
+    const int r_cnt0 = min(TM, rows_rem);
+    const int r_cnt1 = max(0, min(TM, rows_rem - TM));
+
+    alignas(16) threadgroup float red[K_SG][TM * TN];
+    const int n_half = a.ni >> 7;
+    const int h_start = (int(sg) * n_half) / K_SG;
+    const int h_end = ((int(sg) + 1) * n_half) / K_SG;
+
+    device const uchar* w_base = static_cast<device const uchar*>(a.w[j]);
+    device half* x_h = a.x_h;
+
+    constexpr auto desc = matmul2d_descriptor(TM, TN, TK, false, true, false,
+                                              matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d<desc, execution_simdgroup> op;
+    tensor<device half, dextents<int32_t, 2>, tensor_inline> tX(
+        x_h, dextents<int32_t, 2>(a.ni, a.rows));
+    auto rw = op.template get_right_input_cooperative_tensor<half, half, float>();
+    auto mA_ref = tX.slice(0, r0);
+    auto acc0 = B64_MK_ACC(op, mA_ref, rw);
+    auto acc1 = B64_MK_ACC(op, mA_ref, rw);
+
+    const uint16_t acc_cap = acc0.get_capacity();
+    for (uint16_t i = 0; i < acc_cap; ++i) {
+        if (acc0.is_valid_element(i)) {
+            acc0[i] = 0.0f;
+            acc1[i] = 0.0f;
+        }
+    }
+
+    const uint16_t rw_cap = rw.get_capacity();
+    const bool full_n = (n0 + TN <= cur_no);
+    const bool full_m = (rows_rem >= TILE_M);
+    bool handled_fast = false;
+
+#define B64_K45_RUN_2ACC(KK, FULL_M) \
+    { auto _mA = tX.slice((KK), r0); op.run(_mA, rw, acc0); } \
+    if ((FULL_M) || r_cnt1 > 0) { auto _mA = tX.slice((KK), r0 + TM); op.run(_mA, rw, acc1); }
+
+    B64_K45_TK32_MAIN(FMT, B64_K45_RUN_2ACC)
+#undef B64_K45_RUN_2ACC
+
+    device float* y_base = a.y[j];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    tensor<threadgroup float, dextents<int32_t, 2>, tensor_inline> tRed(
+        red[sg], dextents<int32_t, 2>(TN, TM));
+    const int tid = int(sg) * 32 + int(lane);
+
+    acc0.store(tRed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    {
+        const int tot = r_cnt0 * TN;
+        for (int idx = tid; idx < tot; idx += K_SG * 32) {
+            const int r = idx >> 4;
+            const int f = idx & 15;
+            if (n0 + f < cur_no) {
+                const float s = ((red[0][idx] + red[1][idx]) + (red[2][idx] + red[3][idx])) +
+                                ((red[4][idx] + red[5][idx]) + (red[6][idx] + red[7][idx]));
+                y_base[ulong(r0 + r) * ulong(cur_no) + ulong(n0 + f)] = s;
+            }
+        }
+    }
+    if (r_cnt1 > 0) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        acc1.store(tRed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const int tot = r_cnt1 * TN;
+        for (int idx = tid; idx < tot; idx += K_SG * 32) {
+            const int r = idx >> 4;
+            const int f = idx & 15;
+            if (n0 + f < cur_no) {
+                const float s = ((red[0][idx] + red[1][idx]) + (red[2][idx] + red[3][idx])) +
+                                ((red[4][idx] + red[5][idx]) + (red[6][idx] + red[7][idx]));
+                y_base[ulong(r0 + TM + r) * ulong(cur_no) + ulong(n0 + f)] = s;
+            }
+        }
+    }
+}
+
+template <int FMT>
+kernel void poly_a10_b64_1x64_k64_sg1_k45(constant DenseA10B64Args& a [[buffer(0)]],
+                                          uint3 tg [[threadgroup_position_in_grid]],
+                                          ushort sg [[simdgroup_index_in_threadgroup]],
+                                          ushort lane [[thread_index_in_simdgroup]]) {
+    (void) sg;
+    (void) lane;
+    B64_MAT_SELECT(16, 64)
+    b64_k45_sg1_body<FMT, 64>(a, static_cast<device const uchar*>(a.w[j]), a.y[j], n0, cur_no, r0, rows_rem);
+}
+
+template <int FMT>
+kernel void poly_a10_b64_64_or_32_k64_sg1_k45(constant DenseA10B64Args& a [[buffer(0)]],
+                                              uint3 tg [[threadgroup_position_in_grid]],
+                                              ushort sg [[simdgroup_index_in_threadgroup]],
+                                              ushort lane [[thread_index_in_simdgroup]]) {
+    (void) sg;
+    (void) lane;
+    B64_MAT_SELECT(16, 64)
+    if (rows_rem <= 32) {
+        b64_k45_sg1_body<FMT, 32>(a, static_cast<device const uchar*>(a.w[j]), a.y[j], n0, cur_no, r0, rows_rem);
+    } else {
+        b64_k45_sg1_body<FMT, 64>(a, static_cast<device const uchar*>(a.w[j]), a.y[j], n0, cur_no, r0, rows_rem);
+    }
+}
+
+template <int FMT>
+kernel void poly_a10_b64_1x64_k8_k45(constant DenseA10B64Args& a [[buffer(0)]],
+                                     uint3 tg [[threadgroup_position_in_grid]],
+                                     ushort sg [[simdgroup_index_in_threadgroup]],
+                                     ushort lane [[thread_index_in_simdgroup]]) {
+    alignas(16) threadgroup float red[8 * 64 * 16];
+    b64_k45_ksg_body<FMT, 64, 32, 8>(a, tg, sg, lane, red);
+}
+
+template <int FMT>
+kernel void poly_a10_b64_1x32_k64_sg4_k45(constant DenseA10B64Args& a [[buffer(0)]],
+                                          uint3 tg [[threadgroup_position_in_grid]],
+                                          ushort sg [[simdgroup_index_in_threadgroup]],
+                                          ushort lane [[thread_index_in_simdgroup]]) {
+    alignas(16) threadgroup float red[4 * 32 * 16];
+    b64_k45_ksg_body<FMT, 32, 64, 4>(a, tg, sg, lane, red);
+}
+
+template <int FMT>
+kernel void poly_a10_b64_1x64_k64_sg4_k45(constant DenseA10B64Args& a [[buffer(0)]],
+                                          uint3 tg [[threadgroup_position_in_grid]],
+                                          ushort sg [[simdgroup_index_in_threadgroup]],
+                                          ushort lane [[thread_index_in_simdgroup]]) {
+    alignas(16) threadgroup float red[4 * 64 * 16];
+    b64_k45_ksg_body<FMT, 64, 64, 4>(a, tg, sg, lane, red);
+}
+
+template <int FMT>
+kernel void poly_a10_b64_1x64_k2_k45(constant DenseA10B64Args& a [[buffer(0)]],
+                                     uint3 tg [[threadgroup_position_in_grid]],
+                                     ushort sg [[simdgroup_index_in_threadgroup]],
+                                     ushort lane [[thread_index_in_simdgroup]]) {
+    alignas(16) threadgroup float red[2 * 64 * 16];
+    b64_k45_ksg_body<FMT, 64, 32, 2>(a, tg, sg, lane, red);
+}
+
+#define B64_K45_INST(nm, FMT) \
+    template [[host_name("poly_a10_b64_2x32_k8_" #nm)]]         kernel decltype(poly_a10_b64_2x32_k8_k45<FMT>)         poly_a10_b64_2x32_k8_k45<FMT>; \
+    template [[host_name("poly_a10_b64_1x64_k64_sg1_" #nm)]]    kernel decltype(poly_a10_b64_1x64_k64_sg1_k45<FMT>)    poly_a10_b64_1x64_k64_sg1_k45<FMT>; \
+    template [[host_name("poly_a10_b64_64_or_32_k64_sg1_" #nm)]] kernel decltype(poly_a10_b64_64_or_32_k64_sg1_k45<FMT>) poly_a10_b64_64_or_32_k64_sg1_k45<FMT>; \
+    template [[host_name("poly_a10_b64_1x64_k8_" #nm)]]         kernel decltype(poly_a10_b64_1x64_k8_k45<FMT>)         poly_a10_b64_1x64_k8_k45<FMT>; \
+    template [[host_name("poly_a10_b64_1x32_k64_sg4_" #nm)]]    kernel decltype(poly_a10_b64_1x32_k64_sg4_k45<FMT>)    poly_a10_b64_1x32_k64_sg4_k45<FMT>; \
+    template [[host_name("poly_a10_b64_1x64_k64_sg4_" #nm)]]    kernel decltype(poly_a10_b64_1x64_k64_sg4_k45<FMT>)    poly_a10_b64_1x64_k64_sg4_k45<FMT>; \
+    template [[host_name("poly_a10_b64_1x64_k2_" #nm)]]         kernel decltype(poly_a10_b64_1x64_k2_k45<FMT>)         poly_a10_b64_1x64_k2_k45<FMT>;
+
+B64_K45_INST(q4_K, 12)
+B64_K45_INST(q5_K, 13)
+#undef B64_K45_INST
+#undef B64_K45_TK64_MAIN
+#undef B64_K45_TK64_LOOP
+#undef B64_K45_TK64_CHUNK
+#undef B64_K45_TK64_STORE_RW
+#undef B64_K45_TK32_MAIN
+#undef B64_K45_TK32_LOOP
+#undef B64_K45_TK32_CHUNK
+#undef B64_K45_TK32_STEP
+#undef B64_K45_FALLBACK_LOOP
 #undef B64_MK_ACC
 #undef B64_MAT_SELECT
