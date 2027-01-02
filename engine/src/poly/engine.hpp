@@ -1160,6 +1160,8 @@ public:
     }
     virtual int batch_df2_max_rows() const { return 0; }
     virtual int batch_df2_block_size() const { return 0; }
+    /// Maximum speculative draft tokens per sequence safe for active KV/ring geometry (default 63).
+    virtual int batch_df2_max_draft_per_seq() const { return 63; }
     virtual bool batch_df2_slot_ready(int seq) const {
         (void) seq;
         return false;

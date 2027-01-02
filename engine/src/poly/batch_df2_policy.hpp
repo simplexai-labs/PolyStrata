@@ -142,6 +142,36 @@ inline int cuda_batch_df2_wide_ro_rows(int wide_slots) noexcept {
     return std::min(256, std::max(64, wide_slots * 4));
 }
 
+/// Whether native multi-sequence batched DFlash2 (`step_batch()`) may run for a given `kv_ring` size.
+///
+/// Guarantees:
+/// - `kv_ring <= 0`: always allowed (standard full-resident KV cache, byte-identical to baseline).
+/// - `kv_ring > 0`: allowed strictly when shared batch host-KV (`batch_hostkv_on`) AND batched host-KV
+///   segment attention (`batch_hk_seg_on`) are active AND the resident ring has full slack for at least
+///   `max_seq_rows` speculative tokens per sequence (`kv_ring >= 2 * hk_slack + max_seq_rows`).
+///   Under `STRATA_CUDA_AUTOTUNE=0` (or unverified tiers), `batch_hk_seg_on` is false, rolling back cleanly.
+inline bool batch_df2_kv_ring_ok(int kv_ring, bool batch_hostkv_on, bool batch_hk_seg_on,
+                                 int hk_slack, int max_seq_rows = 8) noexcept {
+    if (kv_ring <= 0) return true;
+    return batch_hostkv_on && batch_hk_seg_on && hk_slack > 0 && max_seq_rows >= 2 &&
+           max_seq_rows <= hk_slack && kv_ring >= 2 * hk_slack + max_seq_rows;
+}
+
+/// Maximum speculative draft tokens per sequence (`W`, so `m = 1 + W` rows/seq) safe for the active KV ring.
+/// Under `batch_hostkv_on()` (`kv_ring > 0`), caps `W <= hk_slack - 1` (and `kv_ring - 2 * hk_slack - 1`) so:
+/// 1) rejected speculative rows (`rewound <= W < hk_slack`) never fall into `>= ring_lo` on the next step;
+/// 2) `q4_idx_store_pool_seg` (`kIdxRawRing=32`, `idx_block<=16`) never wraps onto accepted partial-block rows;
+/// 3) indirect graph `ring_ok` (`m <= hk_slack`) always holds, including PromptLookup copy buckets.
+inline int batch_df2_max_draft_per_seq_for_ring(int kv_ring, bool batch_hostkv_on, int hk_slack,
+                                                int default_cap) noexcept {
+    if (default_cap <= 0) return 0;
+    if (kv_ring <= 0 || !batch_hostkv_on) return default_cap;
+    if (hk_slack <= 1) return 0;
+    const int slack_cap = hk_slack - 1;
+    const int ring_cap = kv_ring - 2 * hk_slack - 1;
+    return std::max(0, std::min({default_cap, slack_cap, ring_cap}));
+}
+
 /// Auto per-slot draft depth W(C) policy for Metal MuseGlimmer (block_size=16) bounded by step_windows' 1..8 cap:
 ///   - explicit_w > 0: explicit override always wins.
 ///   - C <= 4: W <= 7 on non-Ultra Apple10 when max_r >= 32 and Q4_K wide is active (R <= 32), else W <= 5.

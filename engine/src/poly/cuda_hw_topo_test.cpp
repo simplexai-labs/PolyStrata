@@ -1690,6 +1690,7 @@ void test_tier_whitelist_matrix() {
             CHECK(d_b2.partial_writing_chunk == 4096);
             CHECK(d_b2.cuda_agg_win_outer == 32768);
             CHECK(d_b2.bulk_pin_cuda_agg_loan);
+            CHECK(!d_b2.cuda_batch_hk_seg);
             CHECK(count_active_cuda_tier_features(d_b2) == 53);
         }
 
@@ -9944,18 +9945,58 @@ void test_sm120_batch_hk_seg_graduation() {
         CHECK(!cuda_tier_defaults(t96, ctx_part, true).cuda_batch_hk_seg);
 
         const CudaTierDefaults d_early =
-            cuda_tier_defaults_early(t96, false, false, true, true, false, false, false, false, -1, -1, /*batch=*/64);
+            cuda_tier_defaults_early(t96, false, false, true, true, false, false, false, false, -1, -1, /*batch=*/64,
+                                     /*kv_block_cache=*/true);
         CHECK(!d_early.cuda_batch_hk_seg);
     }
 
-    // 3. Cross-tier isolation: every other verified & unmeasured tier stays false even with kv_block_cache=true, batch=64.
+    // 3. Verified sm89-24g-linux-resident only: cuda_batch_hk_seg ON; sm89-24g-linux-partial stays strictly OFF.
     {
+        const CudaHwTopo t89 = make_sm89_24g_linux_topo();
         CudaTierContext ctx_part_on = ctx_on;
         ctx_part_on.all_cached = false;
 
-        // sm89-24g-linux (resident & partial)
-        CHECK(!cuda_tier_defaults(make_sm89_24g_linux_topo(), ctx_on, true).cuda_batch_hk_seg);
-        CHECK(!cuda_tier_defaults(make_sm89_24g_linux_topo(), ctx_part_on, true).cuda_batch_hk_seg);
+        // Settled: resident positive, partial negative (zero expert-eviction regression on partial-VRAM).
+        const CudaTierDefaults d89_res = cuda_tier_defaults(t89, ctx_on, true);
+        const CudaTierDefaults d89_part = cuda_tier_defaults(t89, ctx_part_on, true);
+        CHECK(d89_res.cuda_batch_hk_seg);
+        CHECK(d89_res.cuda_batch_df2_wide_slots == 16);
+        CHECK(!d89_part.cuda_batch_hk_seg);
+        CHECK(d89_part.cuda_batch_df2_wide_slots == 0);
+
+        // Early defaults stay consistent at load time (load_drafter / alloc_step_ro_verify).
+        const CudaTierDefaults e89_res =
+            cuda_tier_defaults_early(t89, false, false, true, true, false, false, false, false, -1, -1, /*batch=*/4,
+                                     /*kv_block_cache=*/true);
+        const CudaTierDefaults e89_part =
+            cuda_tier_defaults_early(t89, false, true, true, true, false, false, false, false, -1, -1, /*batch=*/4,
+                                     /*kv_block_cache=*/true);
+        CHECK(e89_res.cuda_batch_hk_seg && e89_res.cuda_batch_df2_wide_slots == 16);
+        CHECK(!e89_part.cuda_batch_hk_seg && e89_part.cuda_batch_df2_wide_slots == 0);
+
+        // Negatives on sm89-24g-linux-resident: batch=0, !kv_block_cache, Muse, dump, split, autotune=false.
+        CudaTierContext ctx_r_b0 = ctx_on;
+        ctx_r_b0.batch = 0;
+        CHECK(!cuda_tier_defaults(t89, ctx_r_b0, true).cuda_batch_hk_seg);
+        CudaTierContext ctx_r_nokv = ctx_on;
+        ctx_r_nokv.kv_block_cache = false;
+        CHECK(!cuda_tier_defaults(t89, ctx_r_nokv, true).cuda_batch_hk_seg);
+        CHECK(!cuda_tier_defaults_early(t89, false, false, true, true, false, false, false, false, -1, -1, /*batch=*/4,
+                                        /*kv_block_cache=*/false)
+                   .cuda_batch_hk_seg);
+        CudaTierContext ctx_r_muse = ctx_on;
+        ctx_r_muse.is_muse_glimmer = true;
+        CHECK(!cuda_tier_defaults(t89, ctx_r_muse, true).cuda_batch_hk_seg);
+        CudaTierContext ctx_r_dump = ctx_on;
+        ctx_r_dump.dump = true;
+        CHECK(!cuda_tier_defaults(t89, ctx_r_dump, true).cuda_batch_hk_seg);
+        CudaTierContext ctx_r_split = ctx_on;
+        ctx_r_split.split = true;
+        CHECK(!cuda_tier_defaults(t89, ctx_r_split, true).cuda_batch_hk_seg);
+        CHECK(!cuda_tier_defaults(t89, ctx_on, false).cuda_batch_hk_seg);
+        CHECK(defaults_equal(cuda_tier_defaults(t89, ctx_on, false), baseline));
+
+        // Cross-tier isolation: every other verified & unmeasured tier stays false even with kv_block_cache=true, batch=64.
         // sm89-16g-wddm-32g
         CHECK(!cuda_tier_defaults(make_sm89_16g_wddm_topo(), ctx_part_on, true).cuda_batch_hk_seg);
         // sm120-8g-wddm-32g & sm120-8g-wddm-16g
@@ -11285,6 +11326,7 @@ void test_sm89_24g_partial_harvest_graduation() {
         CHECK(d_b2.batch_partial_gdn_ro);
         CHECK(d_b2.cuda_agg_win_outer == 32768);
         CHECK(d_b2.bulk_pin_cuda_agg_loan);
+        CHECK(!d_b2.cuda_batch_hk_seg);
         CHECK(count_active_cuda_tier_features(d_b2) == 53);
     }
 

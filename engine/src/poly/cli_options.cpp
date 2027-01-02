@@ -2079,7 +2079,8 @@ int check_batch(Engine& engine, const std::vector<int32_t>& ids, int k, long lon
                            target_p <= max_batch_slots)
                               ? target_p
                               : n_live;
-            const int block_cap = std::max(0, engine.batch_df2_block_size() - 1);
+            const int seq_draft_cap = std::max(0, engine.batch_df2_max_draft_per_seq());
+            const int block_cap = std::min(seq_draft_cap, std::max(0, engine.batch_df2_block_size() - 1));
             const int max_rows = engine.batch_df2_max_rows();
             const int W = strata::poly::poly_df2_bucket_extra(df2_cfg, P, block_cap, block_cap, block_cap, max_rows);
             if (W > 0) {

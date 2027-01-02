@@ -3302,9 +3302,17 @@ void Qwen4::load_block_drafter() {
         return;
     }
 #else
+    const bool batch_df2_ring_ok = poly::batch_df2_kv_ring_ok(
+        kv_ring(), batch_hostkv_on(),
+#if !defined(STRATA_GPU_SYCL)
+        q4_batch_hk_seg_enabled(),
+#else
+        false,
+#endif
+        kHkSlack);
     const bool want_batch_df2 =
-        opt_.batch > 0 && poly_batch_df2_enabled() && !split_ && !next_ && !pass_ && !basinkv_on() && kv_ring() == 0 &&
-        !loop_on() && effective_batch_mtp_mode() != BatchMtpMode::kOn;
+        opt_.batch > 0 && poly_batch_df2_enabled() && !split_ && !next_ && !pass_ && !basinkv_on() &&
+        batch_df2_ring_ok && !loop_on() && effective_batch_mtp_mode() != BatchMtpMode::kOn;
     if (!split_dflash2_stage_ok(split_, end_ >= 0, split_dflash2_enabled(), opt_.batch, hybrid_df2_enabled(),
                                 want_batch_df2)) {
         std::fprintf(stderr, "strata-poly: DFlash2 drafter disabled (%s)\n",
@@ -21538,7 +21546,8 @@ bool Qwen4::supports_batch_df2() const {
 #if defined(STRATA_GPU_METAL)
     return metal_win_batch_df2_active();
 #elif !defined(STRATA_GPU_SYCL)
-    return batch_df2_on_ && df2_ != nullptr && !split_ && !next_ && !pass_ && !basinkv_on() && kv_ring() == 0 &&
+    const bool ring_ok = poly::batch_df2_kv_ring_ok(kv_ring(), batch_hostkv_on(), q4_batch_hk_seg_enabled(), kHkSlack);
+    return batch_df2_on_ && df2_ != nullptr && !split_ && !next_ && !pass_ && !basinkv_on() && ring_ok &&
            !loop_on() && s_dim_ == 128 && n_gdn_slots_ > 0;
 #else
     return false;
@@ -21737,6 +21746,10 @@ int Qwen4::batch_df2_max_rows() const {
 
 int Qwen4::batch_df2_block_size() const {
     return (supports_batch_df2() && df2_) ? df2_->block_size() : 0;
+}
+
+int Qwen4::batch_df2_max_draft_per_seq() const {
+    return poly::batch_df2_max_draft_per_seq_for_ring(kv_ring(), batch_hostkv_on(), kHkSlack, 63);
 }
 
 bool Qwen4::batch_df2_slot_ready(int seq) const {

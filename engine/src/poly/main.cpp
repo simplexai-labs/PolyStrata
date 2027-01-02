@@ -6229,9 +6229,10 @@ int serve(Session& ss) {
                            target_p <= max_batch_slots)
                               ? target_p
                               : n_act;
-            const int block_cap = std::max(0, engine.batch_df2_block_size() - 1);
+            const int seq_draft_cap = std::max(0, engine.batch_df2_max_draft_per_seq());
+            const int block_cap = std::min(seq_draft_cap, std::max(0, engine.batch_df2_block_size() - 1));
             const int max_rows = engine.batch_df2_max_rows();
-            const int row_w_cap = (P > 0 && max_rows > P) ? (max_rows / P - 1) : 0;
+            const int row_w_cap = std::min(seq_draft_cap, (P > 0 && max_rows > P) ? (max_rows / P - 1) : 0);
             int room_min = row_w_cap;
             for (size_t b : which) {
                 const int64_t room = engine.max_context() - (int64_t) slots[b].held.size() - 2;

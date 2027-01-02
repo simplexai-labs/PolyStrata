@@ -1252,6 +1252,9 @@ inline CudaTierDefaults cuda_tier_defaults(const CudaHwTopo& topo, const CudaTie
             d.cuda_qsa_decoupled_prefill = true;
             d.cuda_qsa_score_l2_cap_mib = 56;
             d.cuda_batch_df2_wide_slots = (ctx.batch >= 4) ? 16 : 0;
+            if (ctx.kv_block_cache && ctx.batch > 0) {
+                d.cuda_batch_hk_seg = true;
+            }
             d.cuda_qsa_pair_q8_f16pv = true;
             d.cuda_qsa_pair_nvfp4_f16pv = true;
             d.cuda_qsa_bscores_f16acc = true;
@@ -1695,6 +1698,9 @@ inline CudaTierDefaults cuda_tier_defaults_early(const CudaHwTopo& topo, bool sp
             if (!is_muse_glimmer && !dump) {
                 d.shared_hn_scratch = true;
                 d.cuda_batch_df2_wide_slots = (batch >= 4) ? 16 : 0;
+                if (kv_block_cache && batch > 0) {
+                    d.cuda_batch_hk_seg = true;
+                }
             }
             if (is_muse_glimmer && !dump) {
                 d.muse_nvfp4_d128 = true;

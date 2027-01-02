@@ -201,6 +201,7 @@ protected:
     int batch_df2_max_slots() const override;
     int batch_df2_max_rows() const override;
     int batch_df2_block_size() const override;
+    int batch_df2_max_draft_per_seq() const override;
     bool batch_df2_slot_ready(int seq) const override;
     bool draft_batch_df2(const int* seqs, const int32_t* anchors, const int64_t* pos0, const int* n_new, int n,
                          int max_drafts, int32_t* out_drafts, float* out_probs, bool use_step_taps = false,

@@ -5696,8 +5696,16 @@ void Engine::load_shape() {
         const MetaValue* arch = gg_->get("general.architecture");
         const bool is_qwen4 = arch && arch->s == "qwen4exp";
         const bool kv_ring_active = opt_.kv_resident > 0 && opt_.kv_resident < opt_.max_context;
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+        const bool batch_hk_seg_ok = cuda_detail::resolve_cuda_batch_hk_seg_enabled(
+            -1, env::env_tri("STRATA_POLY_BATCH_HK_SEG"), STRATA_CUDA_TIER_BOOL("cuda_batch_hk_seg"));
+#else
+        const bool batch_hk_seg_ok = false;
+#endif
+        const bool kv_ring_df2_ok = poly::batch_df2_kv_ring_ok(
+            kv_ring_active ? opt_.kv_resident : 0, opt_.kv_block_cache > 0, batch_hk_seg_ok, 16);
         native_batch_df2 = ext_block_drafter && is_qwen4 && opt_.batch > 0 && !split_ &&
-                           poly_batch_df2_enabled() && !opt_.basinkv && !kv_ring_active &&
+                           poly_batch_df2_enabled() && !opt_.basinkv && kv_ring_df2_ok &&
                            opt_.loop_adapter.empty() && effective_batch_mtp_mode() != BatchMtpMode::kOn;
         const char* env_dmtp = std::getenv("STRATA_POLY_DMTP_DIR");
         const bool dmtp_req = !opt_.dmtp_dir.empty() || (env_dmtp && *env_dmtp);
@@ -28718,12 +28726,13 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
     int max_r = std::min({rows_, two_scratch_ ? rows_ : buf_rows_, batch_df2_max_rows()});
     if (wlogits_rows_ > 0) max_r = std::min(max_r, wlogits_rows_);
     if (picks && d_picks_rows_ > 0) max_r = std::min(max_r, d_picks_rows_);
+    const int max_m = std::min(max_r, 1 + std::max(0, batch_df2_max_draft_per_seq()));
     int R = 0;
     for (int i = 0; i < n; ++i) {
         if (seqs[i] < 0 || seqs[i] >= sequences() || std::count(seqs, seqs + i, seqs[i]))
             throw std::logic_error("step_batch: invalid or duplicate sequence");
         const int m = row_counts[i];
-        if (m < 1 || m > max_r) throw std::logic_error("step_batch: row_counts[i] out of range");
+        if (m < 1 || m > max_m) throw std::logic_error("step_batch: row_counts[i] out of range");
         const int64_t s_pos = (seqs[i] == bound_) ? pos_ : seqs_[(size_t) seqs[i]].pos;
         if (s_pos + m > opt_.max_context)
             throw std::runtime_error("the context is full (" + std::to_string(opt_.max_context) + " tokens)");

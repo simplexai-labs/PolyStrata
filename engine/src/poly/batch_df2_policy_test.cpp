@@ -598,6 +598,38 @@ void test_cuda_batch_df2_wide_policy() {
         strata::poly::cuda_detail::reset_active_cuda_tier_defaults();
         CHECK(cuda_batch_df2_wide_slots() == 0);
     }
+
+    // Batch host-KV ring admission & per-sequence draft cap (batch_df2_kv_ring_ok / max_draft_per_seq_for_ring).
+    {
+        using strata::poly::batch_df2_kv_ring_ok;
+        using strata::poly::batch_df2_max_draft_per_seq_for_ring;
+
+        // kv_ring <= 0: always allowed (standard full-resident KV path, byte-identical to baseline).
+        CHECK(batch_df2_kv_ring_ok(0, false, false, 16));
+        CHECK(batch_df2_kv_ring_ok(-1, false, false, 0));
+
+        // kv_ring > 0: strictly requires batch_hostkv_on && batch_hk_seg_on && ring >= 2 * slack + max_seq_rows.
+        CHECK(!batch_df2_kv_ring_ok(1024, false, true, 16));
+        CHECK(!batch_df2_kv_ring_ok(1024, true, false, 16));
+        CHECK(!batch_df2_kv_ring_ok(1024, true, true, 0));
+        CHECK(!batch_df2_kv_ring_ok(39, true, true, 16, 8));
+        CHECK(batch_df2_kv_ring_ok(40, true, true, 16, 8));
+        CHECK(batch_df2_kv_ring_ok(128, true, true, 16, 8));
+        CHECK(batch_df2_kv_ring_ok(1024, true, true, 16, 8));
+        CHECK(!batch_df2_kv_ring_ok(1024, true, true, 16, 17));  // max_seq_rows > hk_slack rejected
+        CHECK(!batch_df2_kv_ring_ok(1024, true, true, 16, 1));   // max_seq_rows < 2 rejected
+
+        // Per-sequence draft cap: untouched when kv_ring == 0 or !batch_hostkv_on; capped to <= hk_slack - 1 under ring.
+        CHECK(batch_df2_max_draft_per_seq_for_ring(0, false, 16, 63) == 63);
+        CHECK(batch_df2_max_draft_per_seq_for_ring(1024, false, 16, 63) == 63);
+        CHECK(batch_df2_max_draft_per_seq_for_ring(1024, true, 16, 63) == 15);   // caps PromptLookup 31/23 -> 15
+        CHECK(batch_df2_max_draft_per_seq_for_ring(1024, true, 16, 7) == 7);     // respects smaller caller cap
+        CHECK(batch_df2_max_draft_per_seq_for_ring(40, true, 16, 63) == 7);      // 40 - 32 - 1 = 7
+        CHECK(batch_df2_max_draft_per_seq_for_ring(33, true, 16, 63) == 0);
+        CHECK(batch_df2_max_draft_per_seq_for_ring(32, true, 16, 63) == 0);
+        CHECK(batch_df2_max_draft_per_seq_for_ring(1024, true, 1, 63) == 0);
+        CHECK(batch_df2_max_draft_per_seq_for_ring(0, false, 16, 0) == 0);
+    }
 }
 
 void test_dense_vs_moe_cost_prior() {
