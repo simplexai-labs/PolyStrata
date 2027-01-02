@@ -701,6 +701,21 @@ bool test_tts_sampler_and_synthetic_parity() {
             const double cos3 = min_logits_cos(rc3, rg3);
             CHECK(cos3 >= 0.9999, "hd64_graph_lifecycle step3 cosine < 0.9999");
 
+            // Return to a short request on the recaptured graph. Both the input
+            // and the position must come from this request, even after growth.
+            g_hd.reset();
+            strata_omni::TtsStepResult replay;
+            CHECK(g_hd.step(tids4.data(), hid4.data(), 4, 12, sp, replay, cerr, true),
+                  ("hd64_graph_lifecycle short replay: " + cerr).c_str());
+            CHECK(replay.codes == rg1.codes && replay.hit_eos == rg1.hit_eos &&
+                  replay.step_logits.size() == rg1.step_logits.size(),
+                  "hd64_graph_lifecycle short replay mismatch after scratch growth");
+            for (size_t i = 0; i < replay.step_logits.size(); ++i) {
+                CHECK(max_abs_diff(replay.step_logits[i].data(), rg1.step_logits[i].data(),
+                                   hd64_cfg.audio_vocab) < 1e-5f,
+                      "hd64_graph_lifecycle stale logits after scratch growth");
+            }
+
             std::printf("[INFO] tts_cuda hd64_graph_lifecycle: cos1=%.6f cos2=%.6f cos_bos=%.6f cos3=%.6f alloc=%zu B\n",
                         cos1, cos2, cos_bos, cos3, g_hd.gpu_alloc_bytes());
             std::fflush(stdout);
