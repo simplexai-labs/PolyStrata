@@ -29,7 +29,7 @@ inline bool parse_gr_q8_down_inject_pair_env(const char* val) noexcept {
 /// Process-level toggle for fused Q8_0 gated-residual down + inject prefill GEMM
 /// (explicit env overrides CudaTierDefaults).
 inline bool gr_q8_down_inject_pair_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     static const int env = []() noexcept {
         const char* v = strata::poly::env::env_nonempty_str("STRATA_POLY_GR_Q8_DOWN_INJECT_PAIR");

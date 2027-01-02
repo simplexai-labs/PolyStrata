@@ -1,0 +1,257 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer W { uint w[]; };
+layout(set = 0, binding = 1) buffer X { uint x[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
+#include "vk_weights.glsl"
+float q8_1_value(uint byte_off, int i) {
+    int nb = i / 32, j = i - nb * 32;
+    uint b = byte_off + uint(nb) * 36u;
+    return f16_at(x, b, 0u) * float(i8_at(x, b + 4u, uint(j)));
+}
+int pack_w(uint off) {
+    return pack4_u8(u8_at(w, off, 0u), u8_at(w, off, 1u), u8_at(w, off, 2u), u8_at(w, off, 3u));
+}
+int pack_x(uint off) {
+    return pack4_u8(u8_at(x, off, 0u), u8_at(x, off, 1u), u8_at(x, off, 2u), u8_at(x, off, 3u));
+}
+layout(push_constant) uniform PC {
+    uint bw, bx, by;
+    int type, n_in, n_out, ncols;
+} pc;
+void main() {
+    uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint total = uint(pc.ncols * pc.n_out);
+    if (gid >= total) return;
+    int col = int(gid) / pc.n_out;
+    int o = int(gid) - col * pc.n_out;
+    uint tid = gl_LocalInvocationID.x;
+    uint rb = row_bytes(pc.type, pc.n_in);
+    uint row_off = pc.bw + uint(o) * rb;
+    uint xoff = pc.bx + uint(col) * uint(pc.n_in / 32) * 36u;
+    float acc = 0.0;
+    if (pc.type == 8) {
+        int nblk = pc.n_in / 32;
+        for (int b = int(tid >> 3); b < nblk; b += 4) {
+            uint wb = row_off + uint(b) * 34u;
+            uint xb = xoff + uint(b) * 36u;
+            uint s = tid & 7u;
+            int idot = 0;
+            if (s < 8u) {
+                uint k = s * 4u;
+                idot = dotPacked4x8EXT(pack_w(wb + 2u + k), pack_x(xb + 4u + k));
+            }
+            acc += f16_at(w, wb, 0u) * f16_at(x, xb, 0u) * float(idot);
+        }
+    } else if (pc.type == 12 || pc.type == 13) {
+        int nsb = pc.n_in / 256;
+        for (int sb = 0; sb < nsb; ++sb) {
+            uint b = row_off + uint(sb) * (pc.type == 12 ? 144u : 176u);
+            float d = f16_at(w, b, 0u), dmin = f16_at(w, b, 1u);
+            uint qs_off = pc.type == 12 ? b + 16u : b + 48u;
+            uint qh_off = b + 16u;
+            if (tid < 16u) {
+                int p = int(tid) / 4, qt = int(tid) & 3;
+                float sd = 0.0, sm = 0.0;
+                for (int h = 0; h < 2; ++h) {
+                    uint sc, m;
+                    get_scale_min_k4(b + 4u, 2 * p + h, sc, m);
+                    uint qbase = qs_off + uint(32 * p + 8 * qt);
+                    int v0 = pack_w(qbase), v1 = pack_w(qbase + 4u);
+                    int a0 = (v0 >> (4 * h)) & 0x0F0F0F0F;
+                    int a1 = (v1 >> (4 * h)) & 0x0F0F0F0F;
+                    if (pc.type == 13) {
+                        int h0 = pack_w(qh_off + uint(8 * qt));
+                        int h1 = pack_w(qh_off + uint(8 * qt + 4));
+                        int j = 2 * p + h;
+                        a0 |= ((h0 >> j) & 0x01010101) << 4;
+                        a1 |= ((h1 >> j) & 0x01010101) << 4;
+                    }
+                    uint xb = xoff + uint(sb * 8 + 2 * p + h) * 36u;
+                    int x0 = pack_x(xb + 4u + uint(8 * qt));
+                    int x1 = pack_x(xb + 8u + uint(8 * qt));
+                    float d8 = f16_at(x, xb, 0u);
+                    sd += d8 * float((dotPacked4x8EXT(a0, x0) + dotPacked4x8EXT(a1, x1)) * int(sc));
+                    sm += d8 * float((dotPacked4x8EXT(0x01010101, x0) + dotPacked4x8EXT(0x01010101, x1)) * int(m));
+                }
+                acc += d * sd - dmin * sm;
+            }
+        }
+    } else if (pc.type == 14) {
+        int nsb = pc.n_in / 256;
+        for (int sb = 0; sb < nsb; ++sb) {
+            uint b = row_off + uint(sb) * 210u;
+            float d = f16_at(w, b + 208u, 0u);
+            if (tid < 16u) {
+                int hf = int(tid) / 8, l = 4 * (int(tid) & 7);
+                int lo0 = pack_w(b + uint(64 * hf + l));
+                int lo1 = pack_w(b + uint(64 * hf + 32 + l));
+                int hi = pack_w(b + 128u + uint(32 * hf + l));
+                float sum = 0.0;
+                for (int g = 0; g < 4; ++g) {
+                    int lo = ((g & 1) != 0 ? lo1 : lo0) >> (4 * (g >> 1));
+                    int v = (lo & 0x0F0F0F0F) | (((hi >> (2 * g)) & 0x03030303) << 4);
+                    int c = int(((uint(v) | 0x80808080u) - 0x20202020u) ^ 0x80808080u);
+                    int sc = i8_at(w, b + 192u + uint(8 * hf + 2 * g + l / 16), 0u);
+                    uint xb = xoff + uint(sb * 8 + 4 * hf + g) * 36u;
+                    int xq = pack_x(xb + 4u + uint(l));
+                    sum += f16_at(x, xb, 0u) * float(dotPacked4x8EXT(c, xq) * sc);
+                }
+                acc += d * sum;
+            }
+        }
+    } else if (pc.type == 2) {
+        int nblk = pc.n_in / 32;
+        for (int b = int(tid >> 3); b < nblk; b += 4) {
+            uint wb = row_off + uint(b) * 18u;
+            uint xb = xoff + uint(b) * 36u;
+            uint s = tid & 7u;
+            int packed = 0;
+            for (int k = 0; k < 4; ++k) {
+                int j = int(s) * 4 + k;
+                uint qs = u8_at(w, wb + 2u, uint(j & 15));
+                int qv = ((j < 16) ? int(qs & 15u) : int(qs >> 4)) - 8;
+                packed |= (qv & 255) << (8 * k);
+            }
+            int idot = dotPacked4x8EXT(packed, pack_x(xb + 4u + s * 4u));
+            acc += f16_at(w, wb, 0u) * f16_at(x, xb, 0u) * float(idot);
+        }
+    } else if (pc.type == 6) {
+        int nblk = pc.n_in / 32;
+        for (int b = int(tid >> 3); b < nblk; b += 4) {
+            uint wb = row_off + uint(b) * 22u;
+            uint xb = xoff + uint(b) * 36u;
+            uint s = tid & 7u;
+            uint qh = u8_at(w, wb + 2u, 0u) | (u8_at(w, wb + 2u, 1u) << 8) | (u8_at(w, wb + 2u, 2u) << 16) |
+                      (u8_at(w, wb + 2u, 3u) << 24);
+            int packed = 0;
+            for (int k = 0; k < 4; ++k) {
+                int j = int(s) * 4 + k;
+                uint qs = u8_at(w, wb + 6u, uint(j & 15));
+                int qv = (j < 16) ? int((qs & 15u) | (((qh >> uint(j)) << 4) & 16u)) - 16
+                                  : int((qs >> 4) | ((qh >> uint(j + 12)) & 16u)) - 16;
+                packed |= (qv & 255) << (8 * k);
+            }
+            int idot = dotPacked4x8EXT(packed, pack_x(xb + 4u + s * 4u));
+            acc += f16_at(w, wb, 0u) * f16_at(x, xb, 0u) * float(idot);
+        }
+    } else if (pc.type == 20) {
+        int nblk = pc.n_in / 32;
+        for (int b = int(tid >> 3); b < nblk; b += 4) {
+            uint wb = row_off + uint(b) * 18u;
+            uint xb = xoff + uint(b) * 36u;
+            uint s = tid & 7u;
+            int packed = 0;
+            for (int k = 0; k < 4; ++k) {
+                int j = int(s) * 4 + k;
+                uint qs = u8_at(w, wb + 2u, uint(j & 15));
+                int q = (j < 16) ? iq4nl_value(qs & 15u) : iq4nl_value(qs >> 4);
+                packed |= (q & 255) << (8 * k);
+            }
+            int idot = dotPacked4x8EXT(packed, pack_x(xb + 4u + s * 4u));
+            acc += f16_at(w, wb, 0u) * f16_at(x, xb, 0u) * float(idot);
+        }
+    } else if (pc.type == 10) {
+        int nsb = pc.n_in / 256;
+        for (int sb = 0; sb < nsb; ++sb) {
+            uint b = row_off + uint(sb) * 84u;
+            float d = f16_at(w, b + 80u, 0u), dmin = f16_at(w, b + 82u, 0u);
+            if (tid < 16u) {
+                int n128 = int(tid) / 8;
+                int within = int(tid) - n128 * 8;
+                int grp = within / 2;
+                int sub = within & 1;
+                uint sc = u8_at(w, b, uint(n128 * 8 + grp * 2 + sub));
+                float dl = d * float(sc & 15u), ml = dmin * float(sc >> 4);
+                uint xb = xoff + uint(sb * 8 + n128 * 4 + grp) * 36u;
+                int xbase = sub * 16;
+                int idot = 0, xsum = 0;
+                for (int t = 0; t < 4; ++t) {
+                    int packed = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        int l = t * 4 + k;
+                        uint q = u8_at(w, b + 16u, uint(n128 * 32 + sub * 16 + l));
+                        packed |= (int((q >> uint(grp * 2)) & 3u) & 255) << (8 * k);
+                        xsum += i8_at(x, xb + 4u, uint(xbase + l));
+                    }
+                    idot += dotPacked4x8EXT(packed, pack_x(xb + 4u + uint(xbase + t * 4)));
+                }
+                acc += f16_at(x, xb, 0u) * (dl * float(idot) - ml * float(xsum));
+            }
+        }
+    } else if (pc.type == 11) {
+        int nsb = pc.n_in / 256;
+        for (int sb = 0; sb < nsb; ++sb) {
+            uint b = row_off + uint(sb) * 110u;
+            float d = f16_at(w, b + 108u, 0u);
+            uint scales_off = b + 96u;
+            uint aux0 = u8_at(w, scales_off, 0u) | (u8_at(w, scales_off, 1u) << 8) | (u8_at(w, scales_off, 2u) << 16) |
+                        (u8_at(w, scales_off, 3u) << 24);
+            uint aux1 = u8_at(w, scales_off, 4u) | (u8_at(w, scales_off, 5u) << 8) | (u8_at(w, scales_off, 6u) << 16) |
+                        (u8_at(w, scales_off, 7u) << 24);
+            uint tmp = u8_at(w, scales_off, 8u) | (u8_at(w, scales_off, 9u) << 8) | (u8_at(w, scales_off, 10u) << 16) |
+                       (u8_at(w, scales_off, 11u) << 24);
+            uint kmask1 = 0x03030303u, kmask2 = 0x0f0f0f0fu;
+            uint a2 = ((aux0 >> 4) & kmask2) | (((tmp >> 4) & kmask1) << 4);
+            uint a3 = ((aux1 >> 4) & kmask2) | (((tmp >> 6) & kmask1) << 4);
+            uint a0 = (aux0 & kmask2) | (((tmp >> 0) & kmask1) << 4);
+            uint a1 = (aux1 & kmask2) | (((tmp >> 2) & kmask1) << 4);
+            if (tid < 16u) {
+                int is = int(tid);
+                uint scw = is < 4 ? a0 : is < 8 ? a1 : is < 12 ? a2 : a3;
+                int sc = int((scw >> (8 * (is & 3))) & 255u) - 32;
+                int j0 = is * 16;
+                int idot = 0;
+                for (int t = 0; t < 4; ++t) {
+                    int packed = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        int j = j0 + t * 4 + k;
+                        int n128 = j / 128;
+                        int rem = j - n128 * 128;
+                        int shift = (rem / 32) * 2;
+                        int l = rem & 31;
+                        uint qs = u8_at(w, b + 32u, uint(n128 * 32 + l));
+                        int q2 = int((qs >> uint(shift)) & 3u);
+                        uint hm = u8_at(w, b, uint(l));
+                        int q = q2 - (((hm & (1u << uint(n128 * 4 + rem / 32))) != 0u) ? 0 : 4);
+                        packed |= (q & 255) << (8 * k);
+                    }
+                    uint xb = xoff + uint(sb * 8 + (j0 + t * 4) / 32) * 36u;
+                    idot += dotPacked4x8EXT(packed, pack_x(xb + 4u + uint((j0 + t * 4) & 31)));
+                }
+                uint xb0 = xoff + uint(sb * 8 + j0 / 32) * 36u;
+                acc += d * float(sc) * f16_at(x, xb0, 0u) * float(idot);
+            }
+        }
+    } else if (pc.type == 23) {
+        int nsb = pc.n_in / 256;
+        for (int sb = 0; sb < nsb; ++sb) {
+            uint b = row_off + uint(sb) * 136u;
+            float d = f16_at(w, b, 0u);
+            uint scales_h = u16_at(w, b + 2u, 0u);
+            for (int ib = int(tid >> 3); ib < 8; ib += 4) {
+                uint sl = u8_at(w, b + 4u, uint(ib / 2));
+                int ls = int((sl >> (4 * (ib % 2))) & 15u) | int(((scales_h >> (2 * ib)) & 3u) << 4);
+                float dl = d * float(ls - 32);
+                uint s = tid & 7u;
+                int packed = 0;
+                for (int k = 0; k < 4; ++k) {
+                    int jj = int(s) * 4 + k;
+                    uint qs = u8_at(w, b + 8u, uint(ib * 16 + (jj & 15)));
+                    int q = (jj < 16) ? iq4nl_value(qs & 15u) : iq4nl_value(qs >> 4);
+                    packed |= (q & 255) << (8 * k);
+                }
+                uint xb = xoff + uint(sb * 8 + ib) * 36u;
+                int idot = dotPacked4x8EXT(packed, pack_x(xb + 4u + s * 4u));
+                acc += dl * f16_at(x, xb, 0u) * float(idot);
+            }
+        }
+    } else {
+        for (int i = int(tid); i < pc.n_in; i += 32)
+            acc += dequant_at(row_off, pc.type, pc.n_in, i) * q8_1_value(xoff, i);
+    }
+    acc = subgroup_sum(acc);
+    if (tid == 0u) y[(pc.by >> 2) + gid] = acc;
+}

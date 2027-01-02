@@ -21,7 +21,7 @@ inline bool cuda_bf16_wide_gemv_fit(const void* w1, const void* w2, const float*
     return (bits & std::uintptr_t(15)) == 0;
 }
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIP_PLATFORM_AMD__)
 inline bool cuda_bf16_wide_gemv_enabled() noexcept { return false; }
 inline void cuda_bf16_wide_gemv_override(int) noexcept {}
 inline bool cuda_fuse_sh_gate_wide_enabled() noexcept { return false; }

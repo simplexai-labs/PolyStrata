@@ -37,7 +37,7 @@ public:
     /// True when STRATA_POLY_NVFP4_FAST=1 opt-in Blackwell NVFP4 prefill fast path is active.
     static bool nvfp4_fast();
     /// True when Blackwell sm_120a 128x128 planar-activation two-term NVFP4 prefill path is active.
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     static bool nvfp4_sm120_active() { return false; }
 #else
     static bool nvfp4_sm120_active();
@@ -57,7 +57,7 @@ public:
                          int64_t rows, void* stream);
     /// Direct BF16-input quantization for NVFP4 x2 on CUDA SM120+ (returns false on unsupported paths so caller
     /// converts BF16 -> FP32 and falls back to quantize()).
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     static bool quantize_bf16(const uint16_t*, const int32_t*, void*, int, int64_t, int64_t, int64_t, void*) {
         return false;
     }
@@ -119,7 +119,7 @@ public:
 
     /// GPU MoE routing grouper + flattened tile-plan builder for all-cached NVFP4 prefill (Blackwell sm_120).
     /// Returns false when unsupported on this backend or with invalid arguments.
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     static bool nvfp4_group_route(const int32_t*, const float*, const float*, int, int, int, int32_t*, int32_t*,
                                   int32_t*, float*, int32_t*, uint32_t*, int32_t*, int, void*) {
         return false;
@@ -246,7 +246,7 @@ public:
                                  const int32_t* from = nullptr, bool at_aligned16 = false) const;
 #endif
 
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     /// mul_swiglu() takes a gate_up matrix of ggml_type [w_rows, w_cols] (gate rows, then as many up rows).
     static bool swiglu_fits(int ggml_type, int64_t w_rows, int64_t w_cols);
     /// mul() of such a matrix (ids as mul()'s, no `from`) whose products go straight through swiglu_clamp_i8_rows() with

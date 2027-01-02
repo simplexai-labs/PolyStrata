@@ -10,7 +10,7 @@
 
 namespace strata::poly::attn_flash_dec128_q8 {
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(__HIPCC__) || defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
 
 inline bool enabled() noexcept { return false; }

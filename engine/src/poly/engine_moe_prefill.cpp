@@ -11,7 +11,7 @@
 #include "vram_physical.hpp"
 #include "strata/poly/cold_budget.hpp"
 #include "strata/poly/kernels.hpp"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include "cuda_agg_route_scatter.hpp"
 #include "cuda_hw_topo.hpp"
 #include "moe_mxfp8.hpp"
@@ -88,7 +88,7 @@ int Engine::moe_stage_min_rows() const {
     if (in_step_ && all_cached()) {
         return 65;
     }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     // Opt-in CUDA R=32..64 all-cached single-GPU decode (STRATA_POLY_CUDA_STEP_R64=1): keep step() on moe_card()
     // + whole-step CUDA Graph up to cuda_step_r64_cap(), avoiding any CPU-MoE dead zone above cap.
     if (in_step_ && cuda_step_r64_active()) {
@@ -207,7 +207,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     // Routed on the card, a batch hands the host its picks: the host took longer to route a batch of 1,024 tokens
     // than the card took for its experts.
     const bool on_card = route_card(il, n, d_ids_, d_wts_);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     {
         const int gt = (int) L.gu_type, dt = (int) L.d_type;
         const int64_t ff = n_ff_exp_, ff2 = 2 * ff;
@@ -1225,7 +1225,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     bool by_at = metal_mul_at_ && d_slot_at_ && h_slot_at_ && (metal_slab_at || (exp_ && exp_at_ > 0)) &&
                  n_cached > 0 && !L.mixed() && mm_rows_active(n_embd_) && mm_rows_active(ff);
 #else
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const bool iq3s_tc_on = moe_iq3s_tc::enabled() && moe_iq3s_tc::device_supported();
     const bool iq3s_tc_gu_layer = iq3s_tc_on && !L.mixed() && L.u_bytes == L.gu_bytes && fused && by_token &&
                                   !es.gate && !es.up && !es.ids && rc > 0 && gt == 21 && ut == 21;
@@ -1366,7 +1366,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
 #endif
     // STRATA_SYCL_MOE_HALF=1: the down products' sums as halves into dx_ and moe_sum_half() over them (a change of bits,
     // half of dx_'s bytes written and read), where every row is the card's
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     const bool dxh = !by_at && !L.mixed() && n_cpu == 0 && !guard && Mmq::half_fits(dt, n_embd_, ff);
 #endif
     // the cached experts lie class after class in group_: a launch for each class with rows, over all of its experts
@@ -1412,7 +1412,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
         if (n_cpu > 0 || prefill_pruned > 0)
 #endif
             ck(cudaMemsetAsync(dx_, 0, (size_t) rr * n_embd_ * sizeof(float), cs(st_)), "expert rows");
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         const bool mxfp8_cached =
             L.mxfp8_slots && n_cached > 0 && n_cached <= moe_mxfp8::kMaxExperts && !(situ_beta_ > 0) &&
             mxfp8_blk_off_ != nullptr && mxfp8_blobs_ != nullptr && h_mxfp8_blobs_ != nullptr;
@@ -1528,13 +1528,13 @@ void Engine::moe_rows(Layer& L, int il, int n) {
         }
         // SYCL: gate_up's products go through swiglu in its kernel, its halves into mq2_ as swiglu_clamp_i8_rows()
         // writes them (the same bits), where every row is the card's and there are no expert scales
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         const bool swi = fused && !by_at && !L.mixed() && !tok_of && n_cpu == 0 && rc == rg && rc > 0 && !es.gate &&
                          !es.up && Mmq::swiglu_fits(gt, gu_rows, n_embd_);
 #else
         constexpr bool swi = false;
 #endif
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         bool iq3s_tc_gu_done = false;
         bool iq3s_tc_dn_done = false;
         moe_iq3s_tc::Args iq3s_tc_args{};
@@ -1677,7 +1677,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             });
         } else {
             for (const Run& r : runs_) {
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
                 if (swi) {
                     mmq_->mul_swiglu(slot_of(r.j), gt, gu_rows, n_embd_, L.slot_bytes, r.m, mq_,
                                      d_cb + (size_t) r.c * cb_row + r.j, iota_, q_rows, r.most, mq2_, rc, limit, st_);
@@ -1713,7 +1713,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             }
         }
         if (by_at) {
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (iq3s_tc_dn_layer) {
                 // Prefer direct fused weighted scatter into fo_ when resident with zero CPU rows/pruning;
                 // otherwise reuse GroupDesc (or replan) into dx_ for moe_sum().
@@ -1778,7 +1778,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             }
         } else {
             for (const Run& r : runs_) {
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
                 if (dxh) {
                     mmq_->mul_half(slot_of(r.j) + gu2, dt, n_embd_, ff, L.slot_bytes, r.m, mq2_,
                                    d_cb + (size_t) r.c * cb_row + r.j, d_place, rc, r.most, dx_, n_embd_, st_);
@@ -2115,7 +2115,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             each_class([&](int k, int top) {
                 const int32_t* b = (n_tile == 1 ? d_rel + (g0 - n_cached + r)
                                                 : d_tb + (size_t) (n_tile + k) * tile_row + (size_t) (g0 - n_cached + r));
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
                 if (dxh) {
                     mmq_->mul_half(sb + down_at, dt, n_embd_, ff, L.d_bytes, m, mq2_, b, d_place + r0, rows, top, dx_,
                                    n_embd_, st_);
@@ -2255,7 +2255,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             share_[size] = std::clamp(0.5 * share_[size] + 0.5 * g / (c + g), 0.05, 0.95);
         }
     }
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     if (dxh) moe_sum_half(dx_, d_w, fo_, n_embd_, n_used_, n, st_);
     else moe_sum(dx_, d_w, fo_, n_embd_, n_used_, n, st_);
 #elif defined(STRATA_POLY_HIP_F16_WMMA)
@@ -4077,7 +4077,7 @@ void Engine::moe_rows_agg(Layer& L, int il, int n, int next_moe_il, int mid_toke
     ring_il_ = -1;
     ck(cudaEventRecord((cudaEvent_t) ev_free_, cs(st_)), "expert staging");
 }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 namespace engine_detail {
 
 int resolve_cuda_agg_win_outer_cap(int ring_stage, bool* env_explicit) noexcept {
@@ -4944,7 +4944,7 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
     const bool nvfp4_down = nvfp4_fuse_on && !guard && Mmq::nvfp4(dt, ff);
     const bool use_nvfp4_scatter =
         nvfp4_down_scatter_eligible(nvfp4_down_scatter_enabled(), Mmq::nvfp4(dt, ff), n_embd_, ff, 1);
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const int ut = (int) L.u_type;
     const bool gt_i8 = Mmq::int8(gt, n_embd_);
     const bool iq3s_tc_on =
@@ -5011,7 +5011,7 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
                                     : 0u;
     const int tab_rr_cap = cuda_agg_max_rr_cap_for_tab_slot(tab_slot_bytes, n_expert_, win_tokens, (size_t) Mmq::kIdsTail);
     const auto q8_ff = [&](int r) noexcept { return Mmq::q8_bytes(r, ff); };
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const bool tc_common_ok = !guard && dt_i8 && (n_embd_ % 256) == 0 && (ff % 256) == 0 &&
                               gu_ && ((uintptr_t) gu_ & 3u) == 0 && win_tokens > 0;
     const bool iq3s_gu_layer_ok = iq3s_tc_on && tc_common_ok && !L.mixed() && !need_ex && gt_i8 && gt == 21 &&
@@ -5131,7 +5131,7 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
                 dn_at_ok = (w_dn != nullptr) && (((uintptr_t) w_dn % 16) == 0) && ((stage_dn_step % 16) == 0);
             }
 
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if ((alias_mode == 1 || alias_mode == 3) && cudaPeekAtLastError() != cudaSuccess)
                 ck(cudaGetLastError(), "cuda_moe_rows_agg");
             const bool hq_a16 = agg_hq_buf != nullptr && ((uintptr_t) agg_hq_buf & 15u) == 0;
@@ -5397,7 +5397,7 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
                 ck(cudaMemcpyAsync(d_base, h_base, pos, cudaMemcpyHostToDevice, cs(st_)), "cuda_agg tab h2d");
             }
 
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             auto fill_tc_args = [&](auto& a, bool is_dn) {
                 a.slot0 = (is_dn && !is_cached) ? w_dn : w_gu;
                 a.slot_at = (is_dn && !is_cached) ? d_sub_at_dn : d_sub_at_gu;
@@ -5475,7 +5475,7 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
             }
 
             if (nvfp4_q64_gu_done) {
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 if (!nvfp4_ada::mul_at_scatter_flat_q64(w_dn, d_sub_at_dn, n_embd_, ff, agg_hq_buf, d_sub_bounds,
                                                         d_sub_tiles, d_sub_ntiles, n_tiles_q64, d_sub_tok, d_sub_w,
                                                         sub_rows, cuda_agg_fo_, n_embd_, st_, nullptr,
@@ -5502,14 +5502,14 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
                     }
                 }
             } else if (sub_use_iq3s_scatter) {
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 moe_iq3s_tc::Args dn_args{}; fill_tc_args(dn_args, true);
                 if (!moe_iq3s_tc::run_dn_scatter(dn_args, st_, /*plan_groups=*/!iq3s_tc_gu_done)) {
                     throw std::logic_error("cuda_moe_rows_agg: run_dn_scatter rejected eligible IQ3_S down");
                 }
 #endif
             } else if (sub_use_kquant_scatter) {
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 moe_kquant_tc::Args dn_args{}; fill_tc_args(dn_args, true);
                 const bool dn_plan_groups = !kquant_tc_gu_done || moe_kquant_tc::uses_128_tile(m_sub, sub_rows);
                 if (!moe_kquant_tc::run_dn_scatter(dn_args, st_, dn_plan_groups)) {
@@ -5517,7 +5517,7 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
                 }
 #endif
             } else if (sub_use_iq2_scatter) {
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 moe_iq2_tc::Args dn_args{}; fill_tc_args(dn_args, true);
                 const bool dn_plan_groups = !iq2_tc_gu_done || moe_iq2_tc::uses_128_tile(m_sub, sub_rows);
                 if (!moe_iq2_tc::run_dn_scatter(dn_args, st_, dn_plan_groups)) {
@@ -5525,7 +5525,7 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
                 }
 #endif
             } else if (sub_use_q6k_q80_scatter) {
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 moe_q6k_q80_tc::Args dn_args{}; fill_tc_args(dn_args, true);
                 if (!moe_q6k_q80_tc::run_dn_scatter(dn_args, st_, /*plan_groups=*/!q6k_q80_tc_gu_done)) {
                     throw std::logic_error("cuda_moe_rows_agg: run_dn_scatter rejected eligible Q8_0 down");

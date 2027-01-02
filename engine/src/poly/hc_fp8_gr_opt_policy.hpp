@@ -41,7 +41,7 @@ constexpr bool parse_hc_fp8_gr_opt_env(const char* val) noexcept {
 /// Process-level switch for STRATA_POLY_HC_FP8_GR_OPT (CUDA only; explicit env overrides CudaTierDefaults;
 /// always false on Metal/SYCL/HIP).
 inline bool hc_fp8_gr_opt_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_HIP_GFX906) && !defined(__HIPCC__)
     static const int env = []() noexcept {
         const char* v = strata::poly::env::env_nonempty_str("STRATA_POLY_HC_FP8_GR_OPT");

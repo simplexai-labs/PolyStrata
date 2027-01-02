@@ -12,7 +12,7 @@
 namespace strata::poly {
 
 #if defined(STRATA_NO_GPU) || defined(STRATA_POLY_NO_SM80_CUDA) || \
-    defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+    defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 
 inline bool q4_qsa_score_f16acc_ada_enabled() noexcept { return false; }

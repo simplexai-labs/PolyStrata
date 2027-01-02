@@ -76,7 +76,7 @@ inline const char* compile_time_backend_name() noexcept {
     return "metal";
 #elif defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     return "hip";
-#elif defined(STRATA_GPU_SYCL)
+#elif (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     return "sycl";
 #elif defined(STRATA_NO_GPU)
     return "cpu";

@@ -30,7 +30,7 @@ bool Qwen4::pick_guess(Likeliest* out) {
 #else
 
 void Qwen4::curated_head(float* logits, int rows, bool fast_tc) {
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906)
     if (!mtp_head_sub_) {
         if (fast_tc) {
             q4_draft_head_indexed_gemv_fast(output_.p, output_.type, mtp_dvocab_, xn_, xq_, logits, n_embd_,
@@ -53,7 +53,7 @@ void Qwen4::curated_head(float* logits, int rows, bool fast_tc) {
 
 void Qwen4::curated_head_slice(int row_off, int row_count, float* logits) {
     if (row_off < 0 || row_count <= 0 || row_off + row_count > mtp_head_rows_ || !logits) return;
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906)
     if (!mtp_head_sub_ && mtp_dvocab_) {
         q4_draft_head_indexed_gemv(output_.p, output_.type, mtp_dvocab_ + row_off, xn_, xq_, logits, n_embd_,
                                    row_count, 1, st_);
@@ -69,7 +69,7 @@ void Qwen4::curated_head_slice(int row_off, int row_count, float* logits) {
 bool Qwen4::pick_guess(Likeliest* out) {
     const int tier0 = mtp_tier0_active_rows_;
     mtp_tier0_active_rows_ = 0;
-#if defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906) || \
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906) || \
     defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     (void) tier0;
 #endif
@@ -103,7 +103,7 @@ bool Qwen4::pick_guess(Likeliest* out) {
     }
     if (want_stoch) {
         ensure_mtp_leviathan_scratch();
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
         if (mtp_dvocab_ && !mtp_head_sub_ && tier0 > 0 && tier0 < mtp_head_rows_) {
             curated_head_slice(tier0, mtp_head_rows_ - tier0, logits_ + tier0);
@@ -122,7 +122,7 @@ bool Qwen4::pick_guess(Likeliest* out) {
         return true;
     }
     if (mtp_dvocab_) {
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
         if (!mtp_head_sub_ && tier0 > 0 && tier0 < mtp_head_rows_) {
             if (out == h_guess_) {

@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer Y { uint y[]; };
+layout(push_constant) uniform PC {
+    uint bx, by;
+    int n;
+} pc;
+void main() {
+    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 256u + gl_LocalInvocationID.x;
+    if (i >= uint(pc.n)) return;
+    uint bits = packHalf2x16(vec2(clamp(x[(pc.bx >> 2) + i], -65504.0, 65504.0), 0.0)) & 65535u;
+    store_u16(y, pc.by, i, bits);
+}

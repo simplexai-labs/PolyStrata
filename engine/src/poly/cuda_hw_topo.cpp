@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_CUDA_HW_TOPO_NO_CUDA)
 #define STRATA_CUDA_HW_TOPO_HAS_CUDA 1
 #include <cuda_runtime.h>

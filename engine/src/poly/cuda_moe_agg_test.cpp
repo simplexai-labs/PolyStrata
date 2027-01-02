@@ -128,7 +128,7 @@ void test_flag_parser() {
     const char* orig_raw = std::getenv(bcast_key.c_str());
     const bool had_orig = (orig_raw != nullptr);
     const std::string orig_val = had_orig ? std::string(orig_raw) : std::string();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     constexpr bool kExpectCudaHipBcast = true;
 #else
     constexpr bool kExpectCudaHipBcast = false;
@@ -242,7 +242,7 @@ void test_flag_parser() {
     const char* orig_bco_raw = std::getenv(bco_key.c_str());
     const bool had_orig_bco = (orig_bco_raw != nullptr);
     const std::string orig_bco_val = had_orig_bco ? std::string(orig_bco_raw) : std::string();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     constexpr bool kExpectCudaOnlyTier = true;
 #else

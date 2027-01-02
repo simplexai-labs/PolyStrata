@@ -1,7 +1,7 @@
 // src/poly/cuda_window_graph.cpp - Pillar D1: CUDA single-graph window(t) capture & replay
 // (`Engine::try_cuda_window_full_graph`).
 #include "engine_internal.hpp"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 #include "cuda_sm120_solo_decode_policy.hpp"
 #include "gpu_topk.hpp"
@@ -24,7 +24,7 @@ namespace strata::poly {
 bool Engine::try_cuda_window_full_graph(const int32_t* tokens, int t, bool picks, bool want_fuse,
                                         const PolyTreeSpec* tree, bool keep_logits, const PolyTreeSpec16* tree16,
                                         bool topk) {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     (void) tokens;
     (void) t;

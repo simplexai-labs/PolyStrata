@@ -1977,7 +1977,7 @@ inline bool resolve_cuda_idx_pool_fp16_enabled(const char* fp16_env, const char*
 /// Dynamically reads STRATA_POLY_IDX_POOL_FP16_TC and STRATA_POLY_CUDA_KV_COW (never static-cached) so
 /// multi-Engine sessions and ScopedEnv tests observe live overrides without stale poisoning.
 inline bool resolve_cuda_idx_pool_fp16_auto_env(bool tier_default) noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     static constexpr const char* kTcEnv = "STRATA_POLY_IDX_POOL_FP16_TC";
     static constexpr const char* kKvCowEnv = "STRATA_POLY_CUDA_KV_COW";
@@ -3255,7 +3255,7 @@ inline CudaTierDefaults active_cuda_tier_defaults() noexcept {
 /// Compiles to an identity no-op on non-CUDA builds (Metal, HIP, SYCL).
 inline int resolve_cuda_auto_reserve_mib(int default_mib, bool explicit_reserve,
                                          bool partial_expected = true) noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return resolve_cuda_default_reserve_mib(default_mib, active_cuda_tier_defaults().vram_reserve_cap_mib,
                                             explicit_reserve, cuda_autotune_enabled(), partial_expected);
@@ -3269,7 +3269,7 @@ inline int resolve_cuda_auto_reserve_mib(int default_mib, bool explicit_reserve,
 /// Cross-backend runtime helper for tier-enabled GDN read-only verify under --batch > 0 on partial cache.
 /// Always returns false on non-CUDA builds (Metal, HIP, SYCL).
 inline bool cuda_batch_partial_gdn_ro_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return active_cuda_tier_defaults().batch_partial_gdn_ro;
 #else
@@ -3299,7 +3299,7 @@ inline constexpr bool resolve_cuda_hk_regslab_ple_mlock_enabled(int test_overrid
 /// Cross-backend runtime gate for Linux CUDA NUMA-interleaved registered host-KV slabs and bounded PLE mlock.
 /// Strictly false on non-Linux, Metal, SYCL, HIP, non-whitelisted tiers, and STRATA_CUDA_AUTOTUNE=0.
 inline bool cuda_hk_regslab_ple_mlock_enabled() noexcept {
-#if defined(__linux__) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && \
+#if defined(__linux__) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && \
     !defined(__HIPCC__)
     const int ov = detail::cuda_hk_regslab_ple_mlock_override_ref().load(std::memory_order_acquire);
@@ -3316,7 +3316,7 @@ inline bool cuda_hk_regslab_ple_mlock_enabled() noexcept {
 inline size_t cuda_batch_ro_verify_reserve_margin(size_t min_margin, size_t res_bytes,
                                                   size_t post_cache, bool all_cached,
                                                   bool explicit_reserve) noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return resolve_cuda_batch_ro_verify_reserve_margin(min_margin, res_bytes, post_cache, all_cached,
                                                        explicit_reserve, cuda_batch_partial_gdn_ro_enabled());

@@ -54,7 +54,7 @@ constexpr bool resolve_cuda_hk_flat_prefill_enabled(int test_override, bool auto
 /// Runtime gate for batch host-KV ephemeral flat NVFP4 prefill (strictly OFF when STRATA_CUDA_AUTOTUNE=0
 /// and strictly OFF on non-whitelisted tiers, Metal, SYCL, and HIP).
 inline bool cuda_hk_flat_prefill_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int ov = detail::cuda_hk_flat_prefill_override_ref().load(std::memory_order_acquire);
     return resolve_cuda_hk_flat_prefill_enabled(
@@ -262,7 +262,7 @@ private:
     int64_t cap_rows_ = 0;
 };
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 
 /// Empty no-op stub on Metal and SYCL builds (zero CUDA symbols or extra TUs required).
 class CudaHkFlatStore {

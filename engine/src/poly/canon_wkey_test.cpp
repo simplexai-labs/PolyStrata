@@ -147,7 +147,7 @@ void test_env_parser() {
 }
 
 void test_enabled_guard() {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     CHECK(!strata::poly::cuda_canon_wkey_enabled());
 #else
     const bool expected = parse_cuda_canon_wkey_env(std::getenv("STRATA_POLY_CUDA_CANON_WKEY"));
@@ -334,7 +334,7 @@ void test_indirect_env_and_wkey() {
     CHECK(!parse_cuda_indirect_graph_env("1 "));
     CHECK(parse_cuda_indirect_graph_env("1"));
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
     CHECK(!strata::poly::cuda_indirect_graph_enabled());
 #else
     const bool expected = parse_cuda_indirect_graph_env(std::getenv("STRATA_POLY_CUDA_INDIRECT_GRAPH"));
@@ -524,7 +524,7 @@ void test_indirect_draft_rows_env_and_gkey() {
     CHECK(!resolve_cuda_draft_rows_graph_enabled(nullptr, /*indirect_graph_on=*/true, /*tier_default=*/false));
     CHECK(resolve_cuda_draft_rows_graph_enabled("1", /*indirect_graph_on=*/true, /*tier_default=*/false));
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIPCC__) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
     {
         strata::poly::cuda_detail::CudaTierDefaults d{};
@@ -662,7 +662,7 @@ void test_gdn_zero_copy_snap_env_and_ro_refresh() {
     CHECK(!parse_cuda_gdn_zero_copy_snap_env("yes"));
     CHECK(parse_cuda_gdn_zero_copy_snap_env("1"));
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     CHECK(!cuda_gdn_zero_copy_snap_enabled());
     cuda_gdn_zero_copy_snap_override(1);

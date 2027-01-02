@@ -168,7 +168,7 @@ void warmup_wide_tc(int dev) noexcept;
 
 /// Pre-warms SMEM opt-in and per-(device, stream) 1 MiB scratch for opt-in Split-K=4 shared-expert SwiGLU
 /// (`STRATA_POLY_CUDA_LOW_CTA_OCC=1`). No-op (0 B VRAM) when OFF or on non-CUDA builds; capture-safe.
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 inline void warm_shexp_splitk(void*) noexcept {}
 inline void release_shexp_splitk(void* = nullptr) noexcept {}
 #else

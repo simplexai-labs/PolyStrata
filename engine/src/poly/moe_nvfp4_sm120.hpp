@@ -66,7 +66,7 @@ struct MoeNvfp4Sm120Args {
     int route_bias_from_rank = 0;
 };
 
-#if !defined(STRATA_POLY_MOE_NVFP4_SM120) || defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || \
+#if !defined(STRATA_POLY_MOE_NVFP4_SM120) || defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || \
     defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 
 inline bool moe_nvfp4_sm120_enabled() noexcept { return false; }

@@ -90,7 +90,7 @@ inline int poly_df2_bucket_extra(const PolyDf2BucketConfig& cfg, int eff_slots, 
 
 /// Default policy for native multi-concurrency batched DFlash2 on CUDA & HIP (0 env vars required; =0 disables).
 inline bool poly_batch_df2_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static const bool on =
         strata::poly::env::env_flag_default("STRATA_POLY_BATCH_DF2", true, strata::poly::env::BoolParse::NonZeroFirst);
 #else
@@ -102,7 +102,7 @@ inline bool poly_batch_df2_enabled() noexcept {
 
 /// Default policy for fixed-graph {2,4,6,8} prefix bucketing in batch DFlash2 (0 env vars required; =0 disables).
 inline bool poly_batch_fixed_graph_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static const bool on = strata::poly::env::env_flag_default("STRATA_POLY_BATCH_FIXED_GRAPH", true,
                                                                strata::poly::env::BoolParse::NonZeroFirst);
 #else

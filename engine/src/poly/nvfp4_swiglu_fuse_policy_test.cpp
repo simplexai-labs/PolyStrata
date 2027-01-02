@@ -92,7 +92,7 @@ int main() {
     check(!nvfp4_swiglu_fuse_eligible(true, true, 512, 16, false, std::numeric_limits<float>::quiet_NaN()), "situ_beta=NaN");
 
     // 5. Backend guard & process-cached env lookup.
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(GGML_USE_HIP) || defined(__HIPCC__)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(GGML_USE_HIP) || defined(__HIPCC__)
     set_env_var(kEnvVar, "1");
     check(!nvfp4_swiglu_fuse_enabled(), "must be false on Metal/SYCL/HIP even with env=1");
 #else

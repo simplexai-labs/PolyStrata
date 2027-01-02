@@ -18,7 +18,7 @@
 #include <malloc.h>
 #endif
 
-#if !defined(STRATA_DENSE_VMM_HOST_ONLY) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_DENSE_VMM_HOST_ONLY) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_NO_GPU) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 #define STRATA_DENSE_VMM_CUDA 1

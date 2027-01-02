@@ -1,0 +1,43 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) buffer QG { float qkv_gate[]; };
+layout(set = 0, binding = 1) buffer ON { float o_norm[]; };
+layout(set = 0, binding = 2) buffer O { float outv[]; };
+layout(set = 0, binding = 3) buffer Z { float zz[]; };
+layout(push_constant) uniform PC {
+    uint bqg, bon, bo, bz;
+    int s_dim, v_heads, conv_dim, rows, packed_z;
+    float eps;
+    int silu_gate;
+} pc;
+shared float part[128];
+void main() {
+    uint bh = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (bh >= uint(pc.rows * pc.v_heads)) return;
+    uint tid = gl_LocalInvocationID.x;
+    int t = int(bh) / pc.v_heads;
+    int h = int(bh) - t * pc.v_heads;
+    uint o = (pc.bo >> 2) + uint((t * pc.v_heads + h) * pc.s_dim);
+    float ss = 0.0;
+    if (int(tid) < pc.s_dim) {
+        float v = outv[o + tid];
+        ss = v * v;
+    }
+    part[tid] = ss;
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1) {
+        if (tid < s) part[tid] += part[tid + s];
+        barrier();
+    }
+    float inv = 1.0 / sqrt(part[0] / float(pc.s_dim) + pc.eps);
+    int qg_stride = pc.conv_dim + pc.v_heads * pc.s_dim;
+    if (int(tid) < pc.s_dim) {
+        float z = pc.packed_z != 0
+                      ? qkv_gate[(pc.bqg >> 2) + uint(t * qg_stride + pc.conv_dim + h * pc.s_dim) + tid]
+                      : zz[(pc.bz >> 2) + uint((t * pc.v_heads + h) * pc.s_dim) + tid];
+        const float g = pc.silu_gate != 0 ? silu(z) : sigmoid(z);
+        outv[o + tid] = outv[o + tid] * inv * o_norm[(pc.bon >> 2) + tid] * g;
+    }
+}

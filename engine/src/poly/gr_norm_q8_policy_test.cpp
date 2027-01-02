@@ -48,7 +48,7 @@ int main() {
 
     // 2. Backend gating on gr_norm_q8_fused_enabled()
     constexpr const char* kEnvName = "STRATA_POLY_GR_NORM_Q8_FUSED";
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
     set_test_env(kEnvName, "1");
     check(!gr_norm_q8_fused_enabled(), "must be false on Metal/SYCL/HIP even when env=1");
 #else
@@ -252,7 +252,7 @@ int main() {
     }
 
     // 7. Test override isolates cached STRATA_POLY_GR_NORM_Q8_FUSED env across modes 0/1/2/-1.
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     {
         set_gr_norm_q8_fused_override_for_test(0);

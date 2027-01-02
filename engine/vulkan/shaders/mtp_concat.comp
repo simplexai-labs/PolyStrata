@@ -1,0 +1,48 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer E { float e[]; };
+layout(set = 0, binding = 1) buffer H { float h[]; };
+layout(set = 0, binding = 2) buffer WE { float w_enorm[]; };
+layout(set = 0, binding = 3) buffer WH { float w_hnorm[]; };
+layout(set = 0, binding = 4) buffer O { float eh[]; };
+layout(push_constant) uniform PC {
+    uint be, bh, bwe, bwh, bo;
+    int n_embd, hc, rows;
+    float eps;
+} pc;
+shared float part[256];
+float reduce_sum(float v, uint tid) {
+    part[tid] = v;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) part[tid] += part[tid + s];
+        barrier();
+    }
+    float r = part[0];
+    barrier();
+    return r;
+}
+void main() {
+    uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (gid >= uint(pc.rows * pc.hc)) return;
+    uint tid = gl_LocalInvocationID.x;
+    int t = int(gid) / pc.hc;
+    int s = int(gid) - t * pc.hc;
+    float ss_e = 0.0, ss_h = 0.0;
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        float ev = e[(pc.be >> 2) + uint(t * pc.n_embd + d)];
+        float hv = h[(pc.bh >> 2) + uint((t * pc.hc + s) * pc.n_embd + d)];
+        ss_e += ev * ev;
+        ss_h += hv * hv;
+    }
+    float inv_e = inversesqrt(reduce_sum(ss_e, tid) / float(pc.n_embd) + pc.eps);
+    float inv_h = inversesqrt(reduce_sum(ss_h, tid) / float(pc.n_embd) + pc.eps);
+    uint dst = (pc.bo >> 2) + uint((t * pc.hc + s) * 2 * pc.n_embd);
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        eh[dst + uint(d)] = e[(pc.be >> 2) + uint(t * pc.n_embd + d)] * inv_e * w_enorm[(pc.bwe >> 2) + uint(d)];
+        eh[dst + uint(pc.n_embd + d)] =
+            h[(pc.bh >> 2) + uint((t * pc.hc + s) * pc.n_embd + d)] * inv_h * w_hnorm[(pc.bwh >> 2) + uint(s * pc.n_embd + d)];
+    }
+}

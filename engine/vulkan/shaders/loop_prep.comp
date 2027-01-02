@@ -1,0 +1,66 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer AN { float anchor[]; };
+layout(set = 0, binding = 1) buffer SP { float s_prev[]; };
+layout(set = 0, binding = 2) buffer WS { float w_norm_s[]; };
+layout(set = 0, binding = 3) buffer WA { float w_norm_a[]; };
+layout(set = 0, binding = 4) buffer CAT { float cat_in[]; };
+layout(set = 0, binding = 5) buffer ST { float stats[]; };
+layout(push_constant) uniform PC {
+    uint ban, bsp, bws, bwa, bcat, bst;
+    int n_embd, hc, rows, mul_ref;
+    float eps;
+} pc;
+shared float part[32];
+shared float red;
+float block_sum(float v, uint tid) {
+    v = subgroup_sum(v);
+    if (subgroupElect()) part[gl_SubgroupID] = v;
+    barrier();
+    float t = (gl_SubgroupID == 0u && gl_SubgroupInvocationID < gl_NumSubgroups) ? part[gl_SubgroupInvocationID] : 0.0;
+    if (gl_SubgroupID == 0u) t = subgroup_sum(t);
+    if (tid == 0u) red = t;
+    barrier();
+    float r = red;
+    barrier();
+    return r;
+}
+void main() {
+    uint b = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (b >= uint(pc.rows * pc.hc)) return;
+    uint tid = gl_LocalInvocationID.x;
+    int t = int(b) / pc.hc;
+    int c = int(b) - t * pc.hc;
+    uint hc_dim = uint(pc.hc * pc.n_embd);
+    uint row_off = (pc.ban >> 2) + uint(t) * hc_dim + uint(c * pc.n_embd);
+    uint s_off = (pc.bsp >> 2) + uint(t) * hc_dim + uint(c * pc.n_embd);
+    uint w_off = uint(c * pc.n_embd);
+    uint ns_out = (pc.bcat >> 2) + uint(t) * (2u * hc_dim) + uint(c * pc.n_embd);
+    uint na_out = ns_out + hc_dim;
+    float ss_s = 0.0, ss_a = 0.0;
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        float sv = s_prev[s_off + uint(d)];
+        float av = anchor[row_off + uint(d)];
+        ss_s += sv * sv;
+        ss_a += av * av;
+    }
+    float rms_s = sqrt(block_sum(ss_s, tid) / float(pc.n_embd) + pc.eps);
+    float rms_a = sqrt(block_sum(ss_a, tid) / float(pc.n_embd) + pc.eps);
+    float inv_s = 1.0 / rms_s;
+    float inv_a = 1.0 / rms_a;
+    float ss_ns = 0.0;
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        float ns = s_prev[s_off + uint(d)] * inv_s * w_norm_s[(pc.bws >> 2) + w_off + uint(d)];
+        float na = anchor[row_off + uint(d)] * inv_a * w_norm_a[(pc.bwa >> 2) + w_off + uint(d)];
+        cat_in[ns_out + uint(d)] = ns;
+        cat_in[na_out + uint(d)] = na;
+        ss_ns += ns * ns;
+    }
+    float rms_ns = sqrt(block_sum(ss_ns, tid) / float(pc.n_embd) + pc.eps);
+    if (tid == 0u) {
+        stats[(pc.bst >> 2) + b * 2u] = rms_a;
+        stats[(pc.bst >> 2) + b * 2u + 1u] = pc.mul_ref != 0 ? rms_a : (rms_a / rms_ns);
+    }
+}

@@ -1,7 +1,7 @@
 // src/poly/engine_state_io.cpp - Engine state/row snapshot I/O, pinned park & row ring,
 // host RAM locking/trimming/reclaim, and uncached GGUF file reads.
 #include "engine_internal.hpp"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 #include "canon_wkey.hpp"
 #endif
@@ -253,7 +253,7 @@ void Engine::save_state(uint8_t* dst) {
     OnCard here(device_, split_);
     discard_solo_tree16_presubmit();
     flush_pending_arch_state();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     prof_scope.attach_stream(cs(st_));
 #endif
     heal_draft_gap();
@@ -319,7 +319,7 @@ void Engine::load_state(const uint8_t* src, int64_t pos) {
     OnCard here(device_, split_);
     discard_solo_tree16_presubmit();
     flush_pending_arch_state();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     prof_scope.attach_stream(cs(st_));
 #endif
     sync_st("load state");
@@ -434,7 +434,7 @@ void Engine::load_state(const uint8_t* src, int64_t pos) {
 }
 
 bool Engine::save_state_pinned_async(uint8_t* pinned_dst, size_t dst_bytes, void* cuda_event) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (split_ || next_ != nullptr || state_n_ == 0 || extra_bytes() > 0 ||
         compact_gdn_state_bf16() || checkpoint_packed()) {
@@ -469,7 +469,7 @@ bool Engine::save_state_pinned_async(uint8_t* pinned_dst, size_t dst_bytes, void
 }
 
 bool Engine::load_state_pinned(const uint8_t* pinned_src, size_t src_bytes, int64_t pos) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (split_ || next_ != nullptr || state_n_ == 0 || extra_bytes() > 0 ||
         compact_gdn_state_bf16() || checkpoint_packed()) {
@@ -514,7 +514,7 @@ bool Engine::load_state_pinned(const uint8_t* pinned_src, size_t src_bytes, int6
 }
 
 bool Engine::duplex_snap_save_fast(int slot_idx, size_t bytes) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (slot_idx < 0 || slot_idx >= 16) return false;
     if (split_ || next_ != nullptr || state_n_ == 0 || extra_bytes() > 0 ||
@@ -574,7 +574,7 @@ bool Engine::duplex_snap_save_fast(int slot_idx, size_t bytes) {
 }
 
 bool Engine::duplex_snap_load_fast(int slot_idx, int64_t pos) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (slot_idx < 0 || static_cast<size_t>(slot_idx) >= duplex_fast_snaps_.size()) return false;
     DuplexFastSnapSlot& slot = duplex_fast_snaps_[static_cast<size_t>(slot_idx)];
@@ -593,7 +593,7 @@ bool Engine::duplex_snap_load_fast(int slot_idx, int64_t pos) {
 }
 
 void Engine::duplex_snap_release_all() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (duplex_fast_snaps_.empty()) return;
     OnCard here(device_, split_);
@@ -688,7 +688,7 @@ bool Engine::parse_cuda_opt_in_bool_env(const char* raw) noexcept {
 }
 
 bool Engine::cuda_pinned_park_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (const char* v = strata::poly::env::env_nonempty_str("STRATA_POLY_CUDA_PINNED_PARK")) {
         return parse_cuda_opt_in_bool_env(v);
@@ -719,7 +719,7 @@ int64_t Engine::parse_cuda_pinned_park_mib_env(const char* raw) noexcept {
     return std::min<int64_t>(static_cast<int64_t>(val), 131072);
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 struct Engine::PinnedParkPool {
     struct Interval {
@@ -934,7 +934,7 @@ struct Engine::PinnedParkPool {
 void Engine::set_pinned_park_budget_mib(int64_t park_mib) noexcept {
     const int64_t clamped = park_mib > 0 ? park_mib : 0;
     pinned_park_budget_mib_.store(clamped, std::memory_order_relaxed);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const bool eligible = !next_ && cuda_pinned_park_enabled() && supports_pinned_park();
     std::shared_ptr<PinnedParkPool> pool;
@@ -975,7 +975,7 @@ void Engine::set_pinned_park_budget_mib(int64_t park_mib) noexcept {
 }
 
 Engine::PinnedParkAlloc Engine::alloc_cuda_pinned_park_buffer(size_t bytes) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (next_ || bytes == 0 || !cuda_pinned_park_enabled() || !supports_pinned_park()) return {};
     std::shared_ptr<PinnedParkPool> pool;
@@ -1024,7 +1024,7 @@ size_t Engine::parse_pinned_row_ring_env(const char* raw) noexcept {
 }
 
 size_t Engine::pinned_row_ring_bytes() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     if (const char* raw = strata::poly::env::env_nonempty_str("STRATA_POLY_PINNED_ROW_RING")) return parse_pinned_row_ring_env(raw);
     const int mib = cuda_detail::active_cuda_tier_defaults().pinned_row_ring_mib;
@@ -1037,7 +1037,7 @@ size_t Engine::pinned_row_ring_bytes() noexcept {
 }
 
 void Engine::free_row_ring() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     for (int i = 0; i < 2; ++i) {
         if (row_ring_[i]) {
@@ -1050,7 +1050,7 @@ void Engine::free_row_ring() noexcept {
 }
 
 bool Engine::ensure_row_ring(size_t want_bytes) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (want_bytes == 0 || want_bytes > (SIZE_MAX / 4u) || row_ring_failed_) return false;
     if (row_ring_[0] && row_ring_[1] && row_ring_bytes_ >= want_bytes) return true;
@@ -1082,7 +1082,7 @@ bool Engine::ensure_row_ring(size_t want_bytes) {
 #endif
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 namespace {
 
@@ -1186,7 +1186,7 @@ void for_each_coalesced_run(const std::vector<RowRingOp>& ops, const RowRingChun
 
 bool Engine::save_spans_pinned(const std::vector<RowCopySpan>& spans, uint8_t* dst, size_t total_bytes,
                                size_t stage_override) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const size_t eff_override = stage_override > 0 ? stage_override : row_ring_stage_override_;
     const size_t cfg_bytes = pinned_row_ring_bytes();
@@ -1249,7 +1249,7 @@ bool Engine::save_spans_pinned(const std::vector<RowCopySpan>& spans, uint8_t* d
 
 bool Engine::load_spans_pinned(const std::vector<RowCopySpan>& spans, const uint8_t* src, size_t total_bytes,
                                size_t stage_override) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const size_t eff_override = stage_override > 0 ? stage_override : row_ring_stage_override_;
     const size_t cfg_bytes = pinned_row_ring_bytes();
@@ -1316,7 +1316,7 @@ bool Engine::save_q8_interleaved_pinned(const void* base_codes, const void* base
                                         size_t stage_override,
                                         int64_t total_n,
                                         int64_t dst_row_offset) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const size_t eff_override = stage_override > 0 ? stage_override : row_ring_stage_override_;
     const size_t cfg_bytes = pinned_row_ring_bytes();
@@ -1462,7 +1462,7 @@ bool Engine::load_q8_interleaved_pinned(void* base_codes, void* base_scales,
                                         int64_t first, int64_t n,
                                         size_t stage_override,
                                         int64_t dev_row_base) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const size_t eff_override = stage_override > 0 ? stage_override : row_ring_stage_override_;
     const size_t cfg_bytes = pinned_row_ring_bytes();
@@ -2266,7 +2266,7 @@ size_t Engine::trim_soft_budget(uint64_t target_free, uint64_t hot_target_free) 
         trim_mapped_experts(false, target_free == UINT64_MAX ? 0 : target_free);
     }
     if (hot_target_free == UINT64_MAX) {
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
         const uint64_t post_cold = static_cast<uint64_t>(ram_available_phys());
         const uint64_t hot_goal = win_soft_budget_emergency_hot_goal(
@@ -2788,7 +2788,7 @@ void Engine::save_snap(void* dst, const float* src, size_t n) {
         ck(cudaMemcpyAsync(dst, src, n * sizeof(float), cudaMemcpyDeviceToDevice, cs(st_)), "snapshot save");
         return;
     }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (snap_dtype_ == SnapDtype::kFP16) {
         f32_to_f16_snap(src, static_cast<uint16_t*>(dst), n, d_snap_ovf_, st_);
     } else {
@@ -2843,7 +2843,7 @@ void Engine::restore_snap_guarded(float* dst, const void* src, size_t n, int slo
 }
 
 void Engine::check_step_snap_overflow_before_keep(const int* kept) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const bool zero_copy_swap_active =
         step_snap_zero_copy_ && supports_step_indirect_meta() && poly::cuda_indirect_graph_enabled();
@@ -2942,7 +2942,7 @@ bool Engine::has_draft_moe_layer() const noexcept {
 
 namespace {
 constexpr bool kEngineIsCudaNative =
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     true;
 #else
@@ -2981,7 +2981,7 @@ void Engine::ensure_swaps_or_ranker() {
 }
 
 bool Engine::nvfp4_ada_prompt_trim_eligible() const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     nvfp4_ada::Nvfp4AdaPromptTrimInputs in{};
     in.custom_moe = custom_moe_in_head();
@@ -3008,7 +3008,7 @@ bool Engine::nvfp4_ada_prompt_trim_eligible() const noexcept {
 }
 
 int Engine::shared_scratch_r_halves() const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const bool autotune_on = cuda_detail::cuda_autotune_enabled() && !scratch_reserve_untrimmed_;
 #else
@@ -3188,7 +3188,7 @@ void Engine::ensure_untrimmed_prompt_buffers() {
 }
 
 void Engine::reclaim_nvfp4_ada_trimmed_prompt_vram(int cap_rows) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (!prompt_lends_ || prompt_lent_ || !prompt_map_.base || !nvfp4_ada_prompt_trim_eligible()) return;
     const int cap = cap_rows > 0 ? cap_rows : (prompt_cap_rows_ > 0 ? prompt_cap_rows_ : rows_);
@@ -3267,7 +3267,7 @@ uint64_t Engine::estimate_solo_kv_vram_bytes(int max_ctx) const {
 }
 
 void Engine::maybe_promote_nvfp4_ada_solo_prompt_batch() {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (opt_.dump || opt_.prompt_batch_explicit || opt_.prompt_batch >= 4096 || opt_.max_context < 2048 ||
         opt_.batch != 0 || opt_.window >= kStageRows || opt_.all_logits || opt_.moe_agg || opt_.basinkv ||
@@ -3452,7 +3452,7 @@ float* Engine::acquire_hr_pingpong_slot(int n, void*& out_ev) {
 }
 
 bool Engine::check_run_cuda_1s_pingpong_embed(const int32_t* tokens, int n) const {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (pass_ || streams() < 2 || n < kStageRows || n > rows_ || n > buf_rows_ || !cur_ || !h_r_) return false;
     for (int t = 0; t < n; ++t) {
@@ -3469,7 +3469,7 @@ bool Engine::check_run_cuda_1s_pingpong_embed(const int32_t* tokens, int n) cons
 }
 
 bool Engine::try_run_cuda_1s_pingpong_embed(const int32_t* tokens, int n) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     void* ev_slot = nullptr;
     float* const h_slot = acquire_hr_pingpong_slot(n, ev_slot);

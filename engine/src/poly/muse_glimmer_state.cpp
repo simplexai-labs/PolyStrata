@@ -182,7 +182,7 @@ void MuseGlimmer::assign_scratch() {
     gate_ = fbuf(heads);
     att_ = fbuf(heads);
     score_n_ = (size_t) chunk_ * (size_t) n_head_ * (size_t) opt_.max_context;
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     score_n_ = std::max(score_n_, attend_split_floats(chunk_, n_head_, opt_.max_context, head_dim_));
 #endif
 #if STRATA_POLY_MUSE_CUDA_KERNELS
@@ -858,7 +858,7 @@ bool MuseGlimmer::df2_needs_seed() const {
 
 void MuseGlimmer::init_df2_tap_ring() {
     if (!df2_ || d_df2_ring_ || h_df2_ring_) return;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     const size_t tap_floats = (size_t) df2_->n_taps() * (size_t) n_embd_;
     if (df2_gpu_ring_enabled()) {
         const int cap = df2_->config().use_sliding_window

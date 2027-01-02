@@ -198,7 +198,7 @@ void test_fit_boundaries() {
 }
 
 void test_non_cuda_stubs() {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     alignas(16) uint16_t w1[16]{};
     alignas(16) uint16_t w2[16]{};

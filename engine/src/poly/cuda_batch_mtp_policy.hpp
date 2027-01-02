@@ -101,7 +101,7 @@ inline constexpr bool resolve_cuda_batch_mtp_wide_enabled(const char* raw_env,
     return tier_default;
 }
 
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || \
     defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 
 inline void cuda_batch_mtp_wide_override(int mode) noexcept { (void) mode; }

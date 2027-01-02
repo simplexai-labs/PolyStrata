@@ -10,7 +10,7 @@
 #include "poly_env.hpp"
 
 #include <atomic>
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include <cstdlib>
 #endif
 
@@ -27,7 +27,7 @@ inline std::atomic<int>& split_whole_step_override_slot() noexcept {
 
 /// True on backends that support opt-in layer-split whole-step optimizations (CUDA and HIP only).
 inline constexpr bool split_whole_step_backend_supported() noexcept {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     return false;
 #else
     return true;
@@ -51,7 +51,7 @@ inline void split_whole_step_override(int mode) noexcept {
 inline bool split_whole_step_enabled() noexcept {
     const int ov = detail::split_whole_step_override_slot().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     return false;
 #else
     static const bool env_on = parse_split_whole_step_env(strata::poly::env::env_str("STRATA_POLY_SPLIT_WHOLE_STEP"));

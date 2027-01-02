@@ -87,7 +87,7 @@ struct Qwen4RoVerifyTestAccess {
         e.bound_ = saved;
         return threw;
     }
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static bool tree_verify_supported(const Qwen4& e) { return e.tree_verify_supported(); }
     static bool tree_verify_active(const Qwen4& e, int t) { return e.tree_verify_active(t); }
     static bool has_d_tree(const Qwen4& e) { return e.d_tree_ != nullptr; }
@@ -182,7 +182,7 @@ struct Qwen4RoVerifyTestAccess {
         return true;
     }
 #endif
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     static int8_t gr_up_scratch_latched(const Qwen4& e) noexcept { return e.gr_up_scratch_latched_; }
     static bool has_gr_up_scratch(const Qwen4& e) noexcept {
         return e.gr_inv_ != nullptr || e.gr_lob_ != nullptr || e.gr_wup_ != nullptr;
@@ -265,7 +265,7 @@ struct MetalElasticReserveTestAccess {
 };
 }
 
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_METAL)
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_GPU_METAL)
 namespace strata::poly {
 struct WarmPinTestAccess {
     static bool packed(Engine& engine, int expected) {
@@ -296,7 +296,7 @@ struct WarmPinTestAccess {
 }
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 namespace strata::poly {
 struct PinnedRowRingTestAccess {
@@ -1093,7 +1093,7 @@ struct StageNextTestAccess {
 
             {
                 test::ScopedEnv kick_off("STRATA_POLY_WDDM_PREFILL_KICK_MS", "0");
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 e.refresh_wddm_prefill_kick_env();
 #else
                 e.wddm_prefill_kick_env_ = 0;
@@ -1104,7 +1104,7 @@ struct StageNextTestAccess {
             }
             {
                 test::ScopedEnv kick_12("STRATA_POLY_WDDM_PREFILL_KICK_MS", "12");
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 e.refresh_wddm_prefill_kick_env();
 #else
                 e.wddm_prefill_kick_env_ = 12;
@@ -1771,7 +1771,7 @@ struct StageNextTestAccess {
     //      followed by record() must quiesce swap_st_ before cudaStreamBeginCapture without mutating L.slot
     //      mid-pass, preserving both graph capture isolation and #573 WAR safety.
     static bool test_follow_and_mirror_give_graph_capture_isolation(Engine& e) {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         (void) e;
         return true;
 #else
@@ -2098,7 +2098,7 @@ struct Qwen4RaceTestAccess {
 };
 }  // namespace strata::poly
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 namespace {
 
@@ -2583,7 +2583,7 @@ void test_cuda_pinned_row_ring_parity(const fs::path& qwen4_s128_path) {
 #endif
 
 #if defined(STRATA_POLY_HAS_KV_COW) && !defined(STRATA_GPU_METAL)
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 namespace {
 
 void test_cuda_cow_pinned_ring_and_pinned_park(const fs::path& tmp_dir) {
@@ -3407,7 +3407,7 @@ void test_cuda_kv_cow_prefix_sharing(const fs::path& tmp_dir) {
     };
 
     bool cow_sm80_ok = false;
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     {
         int cow_dev = 0, cow_major = 0;
         cow_sm80_ok =
@@ -4017,7 +4017,7 @@ void test_cuda_kv_cow_prefix_sharing(const fs::path& tmp_dir) {
 }  // namespace
 #endif
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 namespace {
 
 // End-to-end regression suite for opt-in Qwen4 asymmetric KV cache (--kv k8v4: K=Q8_0, V=Q4_0;
@@ -5481,7 +5481,7 @@ int main(int argc, char** argv) {
         const fs::path qwen4_wide_path = tmp.path / "qwen4_wide.gguf";
         write_synthetic_qwen4_nvfp4(qwen4_wide_path, 512);   // every block of the context is read a step: a rewound conversation's cached blocks are read again
 
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_METAL)
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_GPU_METAL)
         {
             ScopedEnv cap("STRATA_GPU_EXPERTS", "1"), pin("STRATA_POLY_WARM_PIN_MIB", "1");
             Options o;
@@ -5553,7 +5553,7 @@ int main(int argc, char** argv) {
         if (is_cuda_sm80) {
 #else
         bool is_cuda_sm80 = false;
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         int dev = 0, major = 0;
         if (cudaGetDevice(&dev) == cudaSuccess &&
             cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major >= 8) {
@@ -5877,7 +5877,7 @@ int main(int argc, char** argv) {
                 // checks roll the default-on switches back: the plain path's fused gate and quantize epilogue rounds differently
                 // from the cut path's (separate) gate, which is a property of that switch, not of the cache (qwen4_test's
                 // hk_translate_bits checks the cache's kernels against the same kernels with the switch on).
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 q4_qsa_v3_override(0);
 #endif
                 for (const HkFmt& F : {HkFmt{KvFmt::kQ8_0, "q8_0"}, HkFmt{KvFmt::kFp16, "fp16"}, HkFmt{KvFmt::kNvfp4, "nvfp4"}, HkFmt{KvFmt::kQ4_0, "q4_0"}}) {
@@ -6057,12 +6057,12 @@ int main(int argc, char** argv) {
                 if (!rewind_ok) std::fprintf(stderr, "  rewind: max |dlogit| %g\n", d_rewind);
                 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 q4_qsa_v3_override(-1);
 #endif
             }
         }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         // 8e. Opt-in CUDA/HIP native FP16 QSA indexer idx_pool (STRATA_POLY_IDX_POOL_FP16=1, idx_dim=128):
         //     solo --kv nvfp4 (SM80+) / q8_0 --kv-block-cache (prefill + decode + park/restore card-row round-trip +
         //     FP32->FP16 cross-restore) and --batch 2 concurrent step (both multi-seg QsaSegSlot and MULTI_SEG_ATTN=0
@@ -6236,7 +6236,7 @@ int main(int argc, char** argv) {
             expect(batch_ok, "QSA idx_pool FP16: --batch 2 concurrent step matches solo FP16 logits");
         }
 #endif
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         // 8d. Multi-sequence shared host-KV (--batch 2 --kv-block-cache 1024 --batch-mtp, pos > kBatchBlockRing):
         //     greedy parity + close logits vs whole-VRAM baseline across NVFP4 & Q8_0 for staggered decode,
         //     copy_seq + diverge + reset + reuse, park/restore (save_rows/load_rows), in-place load_state rewind
@@ -6873,7 +6873,7 @@ int main(int argc, char** argv) {
             Options o = base_q4_opts();
             o.draft_vocab_file = vocab_cur.string();
             auto eng = Engine::open(o);
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             expect(DraftHeadTestAccess::indexed(static_cast<const Qwen4&>(*eng)),
                    "CUDA curated MTP allocates only the vocabulary index");
 #endif
@@ -6916,7 +6916,7 @@ int main(int argc, char** argv) {
         }
 
         // All three poly.12 Qwen4 features stacked (--kv nvfp4 + --draft-vocab-file + --draft-head-q4 + CUDA graphs)
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         {
             int dev = 0, major = 0;
             if (cudaGetDevice(&dev) == cudaSuccess &&
@@ -6958,7 +6958,7 @@ int main(int argc, char** argv) {
 
         // --batch-mtp + --draft-vocab-file + --draft-head-q4: multi-slot draft_many remaps both slots to high-ID 411
         // while keeping target step() logits bit-exact with base_logits.
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         {
             Options o = base_q4_opts();
             o.batch = 2;
@@ -7999,7 +7999,7 @@ int main(int argc, char** argv) {
             return o;
         };
 
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_METAL)
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_GPU_METAL)
         {
             // The 47 cold experts fill the 1 MiB LUT budget to within less than one raw expert.
             ScopedEnv cap("STRATA_GPU_EXPERTS", "1"), pin("STRATA_POLY_WARM_PIN_MIB", "1");
@@ -8269,7 +8269,7 @@ int main(int argc, char** argv) {
                            max_abs_diff(ref8, t8) < 1e-4f,
                        "P2-B vram/lru/async: Qwen4 TRIM_STACK + PASS_GRAPHS=2 + ASYNC_RETURN matches baseline");
             }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             // 13e. #688: Qwen4 STRATA_POLY_BELL_THREAD=1 (bell_serve_aside()) bitwise parity across inline, pool_, defer
             {
                 {
@@ -9192,7 +9192,7 @@ int main(int argc, char** argv) {
 
         verify_arch_batch("Inkling2", inkling_path, "wht_int4", false, false);
 
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         // 14b. Paged shared BasinKV cold-block pool (--basinkv-paged) + CoW prefix capture/mount
         //      + concurrent diverging step() on KV-sensitive Qwen4-s128 (Quest/FP16 & Sphere/Q8Hot), Qwen4-QSA,
         //      and Qwen35, plus tight-capacity --batch-mtp pressure, basinkv_prepare_import() atomicity, and
@@ -9916,7 +9916,7 @@ int main(int argc, char** argv) {
         const fs::path ink_iq3s_path = tmp.path / "inkling2_nonzero_iq3s.gguf";
         write_synthetic_inkling2_nonzero_iq3s(ink_iq3s_path);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #if !defined(STRATA_USE_HIP)
         // 13a-c. With STRATA_POLY_INKLING_BELL_MULTI=1 the shared test requires
         // multi_bell_serves to advance on every decode step, including replays.
@@ -10122,7 +10122,7 @@ int main(int argc, char** argv) {
                        "#507/#573: finish_async_loan_return sets slots_table_dirty_ and refreshes d_slots_");
             }
         }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         {
             // Exercise q4_qsa_gather_slots + q4_qsa_cache_add_kernel with 8 query rows sharing duplicate cell IDs,
             // wrap-around eviction (mc.rows = 12 < 48 unique old cells), and cache hit readback on a second call.
@@ -10291,7 +10291,7 @@ int main(int argc, char** argv) {
                        "poly: grow_cache() lazily starts swaps after full eviction (cached_ == 0) into partial cache");
             }
             const std::string pci = eng->gpu_pci_bus_ids();
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
             expect(pci.empty(), "poly: gpu_pci_bus_ids() returns empty string on Metal/SYCL");
 #else
             bool pci_ok = !pci.empty();
@@ -11373,7 +11373,7 @@ int main(int argc, char** argv) {
         }
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         // 25d. Tree Verify + DFlash2 tree_mode sync under --batch 2:
         //      - all_cached() + STRATA_POLY_TREE=1: tree_verify_supported/active true on BOTH bound_==0 and bound_==1,
         //        df2->tree_mode() true, branching non-linear window(tree)+keep(path) with per-seq KV compaction
@@ -12296,7 +12296,7 @@ int main(int argc, char** argv) {
         expect(capture_1066_ok, "#1066: follow()/mirror_give() respect st_ capture and record() quiesces swap_st_ cleanly");
     }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     // 27. Opt-in CUDA double-buffered pinned staging ring for save_rows() / load_rows() (STRATA_POLY_PINNED_ROW_RING).
     if (!only_26) {
@@ -12308,7 +12308,7 @@ int main(int argc, char** argv) {
 #if defined(STRATA_POLY_HAS_KV_COW) && !defined(STRATA_GPU_METAL)
     // 27. CUDA VMM zero-copy 2-segment KV CoW prefix sharing (STRATA_POLY_CUDA_KV_COW=1, Q8_0 & NVFP4).
     test_cuda_kv_cow_prefix_sharing(tmp.path);
-#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     // 27b. Opt-in CUDA CoW pinned row ring (STRATA_POLY_CUDA_COW_PINNED_RING=1) & flat pinned park (STRATA_POLY_CUDA_PINNED_PARK=1).
     if (!only_26) {
         test_cuda_cow_pinned_ring_and_pinned_park(tmp.path);
@@ -12316,7 +12316,7 @@ int main(int argc, char** argv) {
 #endif
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     // 28. CUDA/HIP moe_gather_add kernel parity: float4 fast path (n_embd=2048), scalar fallback (n_embd=259),
     //     unaligned pointer fallback, empty range (p0 == p1), single/multi-row, non-contiguous tok_ids, zero-work.
     if (!only_26) {
@@ -12430,7 +12430,7 @@ int main(int argc, char** argv) {
     }
 #endif
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     // 29. Opt-in Qwen4 asymmetric KV cache (--kv k8v4): whole-cache, --batch 2 (multi-seg + fallback),
     //     full/sub-slice checkpoints, CUDA/HIP single & batch --kv-block-cache + --kv-block-stage-above, Metal fail-closed.
     if (!only_26) {
@@ -12469,7 +12469,7 @@ int main(int argc, char** argv) {
                    "early partial-cache: STRATA_GPU_EXPERTS=16 == 16 predicts all_cached");
         }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
         // Verify Qwen4::assign_scratch() latches gr_up_scratch_latched_ at Engine::alloc() so an
         // early=false -> final=true transition never grows prompt scratch past prompt_map_.reserved.
         {

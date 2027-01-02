@@ -1,0 +1,31 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer GU { float gate_up[]; };
+layout(set = 0, binding = 1) buffer O { float outv[]; };
+layout(set = 0, binding = 2) buffer IDS { int ids[]; };
+layout(set = 0, binding = 3) buffer SG { float sgate[]; };
+layout(set = 0, binding = 4) buffer SU { float sup[]; };
+layout(push_constant) uniform PC {
+    uint bgu, bo, bi, bsg, bsu;
+    int n, rows, has_ids, has_gate, has_up;
+    float limit;
+} pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    uint total = uint(pc.rows * pc.n);
+    if (i >= total) return;
+    int r = int(i) / pc.n;
+    int j = int(i) - r * pc.n;
+    float sg = 1.0, su = 1.0;
+    if (pc.has_ids != 0) {
+        int e = ids[(pc.bi >> 2) + uint(r)];
+        if (pc.has_gate != 0) sg = sgate[(pc.bsg >> 2) + uint(e)];
+        if (pc.has_up != 0) su = sup[(pc.bsu >> 2) + uint(e)];
+    }
+    uint base = (pc.bgu >> 2) + uint(r * 2 * pc.n);
+    float g = min(gate_up[base + uint(j)] * sg, pc.limit);
+    float u = clamp(gate_up[base + uint(pc.n + j)] * su, -pc.limit, pc.limit);
+    outv[(pc.bo >> 2) + i] = silu(g) * u;
+}

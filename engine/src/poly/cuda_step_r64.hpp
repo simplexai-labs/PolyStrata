@@ -157,7 +157,7 @@ inline void cuda_gpu_embed_override(int mode) noexcept {
 /// True when STRATA_POLY_CUDA_STEP_R64 is enabled on CUDA (explicit env overrides CudaTierDefaults;
 /// auto mode fails closed if any wide-row companion env was explicitly set to 0; always false on HIP/Metal/SYCL).
 inline bool cuda_step_r64_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int ov = detail::cuda_step_r64_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
@@ -178,7 +178,7 @@ inline bool cuda_step_r64_enabled() noexcept {
 /// True when STRATA_POLY_CUDA_GPU_EMBED is enabled on CUDA (explicit env overrides CudaTierDefaults;
 /// always false on HIP/Metal/SYCL).
 inline bool cuda_gpu_embed_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int ov = detail::cuda_gpu_embed_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
@@ -212,7 +212,7 @@ inline void cuda_step_rmax_reset_env_cache_for_test() noexcept {
 /// Wide step row ceiling (STRATA_POLY_CUDA_STEP_RMAX, 64 baseline / 256 on verified sm120-96g-linux;
 /// forced to 64 when STRATA_CUDA_AUTOTUNE=0; explicit env overrides tier default; always 64 on HIP/Metal/SYCL).
 inline int cuda_step_rmax_limit() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int ov = detail::cuda_step_rmax_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) {
@@ -237,7 +237,7 @@ inline int cuda_step_rmax_limit() noexcept {
 /// True when all 3 companion wide-R CUDA switches are enabled (explicit env overrides CudaTierDefaults;
 /// always false on HIP/Metal/SYCL).
 inline bool cuda_step_r64_companions_ready() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int ov = detail::cuda_step_r64_companions_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
@@ -311,7 +311,7 @@ inline void cuda_bmtp_r64_override(int mode) noexcept {
 /// True when STRATA_POLY_CUDA_STEP_R64=bmtp|2|0,bmtp on CUDA, or auto-promoted by
 /// active_cuda_tier_defaults().cuda_bmtp_r64 when unset/"1" (default OFF on all tiers; always false on HIP/Metal/SYCL).
 inline bool cuda_bmtp_r64_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const int ov = detail::cuda_bmtp_r64_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;

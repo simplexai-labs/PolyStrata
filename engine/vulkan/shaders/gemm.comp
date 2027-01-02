@@ -1,0 +1,42 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) buffer W { uint w[]; };
+layout(set = 0, binding = 1) buffer X { float x[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
+#include "vk_weights.glsl"
+layout(push_constant) uniform PC {
+    uint bw, bx, by;
+    int type, n_in, n_out, rows_per_x, rows;
+} pc;
+shared float tile_w[8][8];
+void main() {
+    int o = int(gl_WorkGroupID.x) * 8 + int(gl_LocalInvocationID.x);
+    int t = int(gl_WorkGroupID.y) * 8 + int(gl_LocalInvocationID.y);
+    int lx = int(gl_LocalInvocationID.x);
+    int ly = int(gl_LocalInvocationID.y);
+    int rpx = pc.rows_per_x > 0 ? pc.rows_per_x : pc.n_out;
+    int xin = pc.n_in * pc.n_out / rpx;
+    uint rb = row_bytes(pc.type, pc.n_in);
+    uint xbase = (pc.bx >> 2) + uint(max(t, 0)) * uint(xin) + uint((o < pc.n_out ? o : 0) / rpx) * uint(pc.n_in);
+    float acc = 0.0;
+    for (int k0 = 0; k0 < pc.n_in; k0 += 8) {
+        int ko = k0 + ly;
+        int oo = int(gl_WorkGroupID.x) * 8 + lx;
+        if (oo < pc.n_out && ko < pc.n_in)
+            tile_w[ly][lx] = dequant_at(pc.bw + uint(oo) * rb, pc.type, pc.n_in, ko);
+        else
+            tile_w[ly][lx] = 0.0;
+        barrier();
+        if (o < pc.n_out && t < pc.rows) {
+            for (int k = 0; k < 8; ++k) {
+                int kk = k0 + k;
+                if (kk < pc.n_in) acc += tile_w[k][lx] * x[xbase + uint(kk)];
+            }
+        }
+        barrier();
+    }
+    if (o < pc.n_out && t < pc.rows)
+        y[(pc.by >> 2) + uint(t * pc.n_out + o)] = acc;
+}

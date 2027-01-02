@@ -24,7 +24,7 @@
 #include "strata/poly/cpu_topology.hpp"
 #if defined(STRATA_GPU_METAL)
 #include "../../metal/src/poly/hw_topo.hpp"
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_NO_GPU)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_NO_GPU)
 #include <cuda_runtime.h>
 #if defined(STRATA_USE_HIP)
 #include "device_pick.hpp"
@@ -336,8 +336,13 @@ void usage() {
                  "                         Direct n-gram row reader the Flash Next engine uses (unbuffered reads / F_NOCACHE\n"
                  "                         on macOS, a ~100 MB row cache sized by STRATA_PLE_CACHE_ROWS, SSD keep-alive) in\n"
                  "                         place of a host map of its file (also STRATA_PLE_DIRECT=1)\n"
+#if defined(STRATA_GPU_VULKAN)
+                 "  --ple-mmap             map the qwen4exp PLE table on host (the default, except on Vulkan, where\n"
+                 "                         --ple-direct is; also STRATA_PLE_DIRECT=0).\n"
+#else
                  "  --ple-mmap             map the qwen4exp PLE table on host (the default, except on SYCL, where\n"
                  "                         --ple-direct is; also STRATA_PLE_DIRECT=0).\n"
+#endif
                  "                         STRATA_PLE_DIRECT=auto: the direct reader when host RAM is under the\n"
                  "                         table plus 8 GiB, else the map.  A flag overrides the variable\n"
                  "  --ple-gguf PATH        opt-in: take a qwen4exp PLE n-gram table (per_layer_token_embd.weight) from\n"
@@ -569,7 +574,7 @@ void usage() {
 bool load_control_vectors(const Options& o, std::string& err, uint64_t* out_fingerprint) {
     if (out_fingerprint) *out_fingerprint = 0;
     if (o.cvec_files.empty()) return true;
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     err = "--control-vector is supported on CUDA and HIP builds only";
     return false;
 #else
@@ -739,7 +744,7 @@ int parse_cli_options(int argc, char** argv, CliConfig& out) {
 #if defined(STRATA_GPU_METAL) && defined(__APPLE__) && defined(__aarch64__)
     // Set the default before option parsing so an explicit floor, including zero, always wins.
     cache.min_free_mib = strata::poly::poly_default_conversation_min_free_mib(Engine::metal_system_ram_bytes(), true);
-#elif defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#elif defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     // Set the low-RAM default before option parsing so an explicit floor, including zero, always wins.
     cache.min_free_mib = strata::poly::cuda_win8g_low_ram_default_min_free_mib(
@@ -1703,7 +1708,7 @@ int apply_cli_auto_profile(CliConfig& cli) {
     if (const std::optional<uint64_t> avail = strata::core::available_host_bytes(); avail.has_value()) {
         host.avail_ram_bytes = *avail;
     }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_NO_GPU)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_NO_GPU)
     {
 #if defined(STRATA_USE_HIP)
         // Skip integrated Ryzen iGPUs listed ahead of discrete cards (mirrors engine.cpp::device_ids()).
@@ -1905,7 +1910,7 @@ void finalize_post_load_config(const Engine& engine, CliConfig& cfg) {
 #if defined(STRATA_GPU_METAL)
     const bool align_cache_every_default =
         strata::poly::metal_detail::metal_tier_defaults_now().align_cache_every;
-#elif !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906) && \
+#elif !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const bool align_cache_every_default =
         strata::poly::cuda_detail::active_cuda_tier_defaults().align_cache_every ||
@@ -2038,7 +2043,7 @@ int check_batch(Engine& engine, const std::vector<int32_t>& ids, int k, long lon
         const char* env_v = strata::poly::env::env_nonempty_str("STRATA_POLY_BATCH_DF2_BUCKETS");
 #if defined(STRATA_USE_HIP)
         if (!env_v) env_v = "7,7,5,4,3,3,2,2";
-#elif !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#elif !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (!env_v && engine.batch_df2_max_rows() > 31) env_v = "5,5,4,4,3,3,3,3";
 #endif
         return strata::poly::parse_poly_df2_buckets(env_v, /*default_on=*/true);

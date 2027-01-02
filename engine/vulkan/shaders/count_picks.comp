@@ -1,0 +1,14 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer IDS { int ids[]; };
+layout(set = 0, binding = 1) buffer USES { int uses[]; };
+layout(push_constant) uniform PC {
+    uint bids, buses;
+    int rr, n_expert;
+} pc;
+void main() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= uint(pc.rr)) return;
+    int e = ids[(pc.bids >> 2) + k];
+    if (e >= 0 && e < pc.n_expert) atomicAdd(uses[(pc.buses >> 2) + uint(e)], 1);
+}

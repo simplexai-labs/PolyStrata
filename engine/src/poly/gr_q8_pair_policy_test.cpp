@@ -32,7 +32,7 @@ int main() {
     // Default toggle consistency with process environment (default OFF when unset; always OFF on non-CUDA).
     const char* env_name = "STRATA_POLY_GR_Q8_DOWN_INJECT_PAIR";
     const char* env_raw = std::getenv(env_name);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     check(gr_q8_down_inject_pair_enabled() == parse_gr_q8_down_inject_pair_env(env_raw),
           "cached toggle matches env parser");
     if (!env_raw) {

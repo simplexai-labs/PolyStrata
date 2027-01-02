@@ -45,7 +45,7 @@ inline void cuda_cpasync_ca_override(int mode) noexcept {
 /// True when cuda_cpasync_ca is active on CUDA (override -> STRATA_POLY_Q8P_WIDE_TC token ->
 /// active_cuda_tier_defaults().cuda_cpasync_ca; default OFF, always false on HIP/Metal/SYCL).
 inline bool cuda_cpasync_ca_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIPCC__) && !defined(__HIP_PLATFORM_AMD__)
     const int ov = detail::cuda_cpasync_ca_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;

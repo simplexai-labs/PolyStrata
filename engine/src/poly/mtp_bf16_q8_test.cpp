@@ -94,7 +94,7 @@ void test_env_flag_parsing() {
     cuda_detail::CudaTierDefaults d{};
     d.mtp_bf16_to_q8 = true;
     cuda_detail::set_active_cuda_tier_defaults(d);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     CHECK(mtp_bf16_to_q8_enabled());
     set_test_env(env_key, "0");

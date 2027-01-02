@@ -24,7 +24,7 @@ void check(bool ok, const char* what, int line) {
 #define CHECK(x) check((x), #x, __LINE__)
 
 void test_backend_support() {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     CHECK(!split_whole_step_backend_supported());
 #else
     CHECK(split_whole_step_backend_supported());
@@ -51,7 +51,7 @@ void test_override_semantics() {
     constexpr const char* kEnvVar = "STRATA_POLY_SPLIT_WHOLE_STEP";
     split_whole_step_override(-1);
     const char* raw_env = std::getenv(kEnvVar);
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     const bool expected_env = false;
     (void) raw_env;
 #else

@@ -194,7 +194,7 @@ inline void ck(cudaError_t e, const char* what) {
     cudaGetLastError();
     if (is_fatal_gpu_error_text(err)) {
         int dev = -1;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (cudaGetDevice(&dev) != cudaSuccess || dev < 0) {
             (void) cudaGetLastError();
             dev = -1;

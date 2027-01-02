@@ -9,7 +9,7 @@
 namespace strata::poly {
 
 #if defined(STRATA_USE_HIP) || defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__) || defined(STRATA_GPU_METAL) || \
-    defined(STRATA_GPU_SYCL) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
+    (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_HIP_GFX906) || defined(STRATA_NO_GPU)
 
 inline bool q4_gr_up_overlap_ada_enabled() noexcept { return false; }
 inline void q4_gr_up_overlap_ada_override(int) noexcept {}

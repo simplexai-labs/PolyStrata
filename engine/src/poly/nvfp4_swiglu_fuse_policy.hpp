@@ -37,7 +37,7 @@ inline constexpr bool parse_nvfp4_swiglu_fuse_env(const char* val) noexcept {
 /// Process-cached opt-in flag reading STRATA_POLY_NVFP4_SWIGLU_FUSE
 /// (default OFF; always false on Metal/SYCL/HIP; explicit env overrides CudaTierDefaults).
 inline bool nvfp4_swiglu_fuse_enabled() noexcept {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(GGML_USE_HIP) || \
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(GGML_USE_HIP) || \
     defined(__HIPCC__) || defined(STRATA_HIP_GFX906) || defined(__HIP_PLATFORM_AMD__)
     return false;
 #else

@@ -60,7 +60,7 @@ inline bool mtp_draft_tier0_needs_fallback(float tier0_prob,
 /// Active CUDA tier default for 2-tier curated MTP draft vocabulary Tier-0 rows.
 /// Returns `0` unconditionally on Metal, HIP, and SYCL, and on unpromoted/rolled-back CUDA tiers.
 inline int mtp_draft_tier0_default_rows() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::active_cuda_tier_defaults().mtp_draft_tier0_rows;
 #else

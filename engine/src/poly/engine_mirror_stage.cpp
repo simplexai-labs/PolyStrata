@@ -239,7 +239,7 @@ size_t estimate_pre_pinned_host_bytes(const std::vector<std::pair<void*, uint64_
 #endif
 
 [[maybe_unused]] bool win_tiered_cold_cache_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     return cuda_detail::cuda_autotune_enabled() &&
            cuda_detail::active_cuda_tier_defaults().win_tiered_cold_cache;
@@ -251,7 +251,7 @@ size_t estimate_pre_pinned_host_bytes(const std::vector<std::pair<void*, uint64_
 }  // namespace
 
 void Engine::clear_bulk_pin_mirror() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     free_bulk_pin_slabs(bulk_pin_.slabs);
     bulk_pin_.clear_metadata();
     hybrid_cold_ready_ = false;
@@ -424,7 +424,7 @@ void Engine::stage(const Layer& L, const int32_t* experts, int m, void* stream, 
     if (!stage_) ensure_stage();
 #endif
     const size_t step = L.gu_step, down_at = pad((size_t) m * step);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_VMM_RELEASE_WITH_ADDRESSES)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(STRATA_VMM_RELEASE_WITH_ADDRESSES)
     if (stage_decode_lent_) {
         const size_t need = at + down_at + (size_t) m * L.d_bytes + kTail;
         if (stage_needs_restore_for_bytes(stage_decode_lent_, stage_bytes_, need, 256 + kTail)) {
@@ -491,7 +491,7 @@ void Engine::stage(const Layer& L, const int32_t* experts, int m, void* stream, 
         return;
     }
 #else
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!bulk_pin_.empty()) {
         const int il = (int) (&L - layers_.data());
         coalesce_bulk_pin_runs(experts, m, step, bulk_pin_.gu_layer(il), n_expert_, bulk_pin_gu_runs_, &stage_rest_);
@@ -599,13 +599,13 @@ void Engine::stage(const Layer& L, const int32_t* experts, int m, void* stream, 
     stage_pins();
     const int per = (int) (chunk_bytes_ / (step + L.d_bytes));
     const int il = (int) (&L - layers_.data());
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const bool win_pvm_stage = (win_pvm_stage_mode() & 1) != 0 && !pool_ && !stage_uncached_ && !L.exp_owned_mem;
 #endif
     for (int j0 = 0; j0 < m; j0 += per) {
         const size_t c = (size_t) std::min(per, m - j0);
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
         if (win_pvm_stage && c > 0) {
             try {
@@ -702,7 +702,7 @@ void Engine::stage_rest(const Layer& L, const int32_t* experts, const std::vecto
         for (int idx : which) clear_host_dropped(il, (size_t) experts[idx]);
     }
     stage_pins();
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     const bool win_pvm_stage = (win_pvm_stage_mode() & 1) != 0 && !L.exp_owned_mem;
     const auto pvm_prefetch_chunk = [&](size_t i0, size_t c) noexcept {
@@ -739,7 +739,7 @@ void Engine::stage_rest(const Layer& L, const int32_t* experts, const std::vecto
                         throw std::logic_error("stage_rest: coalesced run slot index out of range");
                     }
                 }
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
                 // Hint before waiting on ev_stage_ so OS read-ahead overlaps the previous chunk's H2D DMA.
                 pvm_prefetch_chunk(i0, c);
@@ -777,7 +777,7 @@ void Engine::stage_rest(const Layer& L, const int32_t* experts, const std::vecto
     const int per = (int) std::max<size_t>(chunk_bytes_ / one, 1);
     for (size_t i0 = 0; i0 < which.size(); i0 += (size_t) per) {
         const size_t c = std::min((size_t) per, which.size() - i0);
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
         pvm_prefetch_chunk(i0, c);
 #endif
@@ -1180,7 +1180,7 @@ void Engine::build_mirror() {
         }
         wddm_info.is_uma = (integrated != 0);
         int tcc = 0;
-#if defined(_WIN32) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if defined(_WIN32) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
         if (!wddm_info.is_uma && cudaDeviceGetAttribute(&tcc, cudaDevAttrTccDriver, device_) != cudaSuccess) {
             (void) cudaGetLastError();
             tcc = 0;
@@ -1195,7 +1195,7 @@ void Engine::build_mirror() {
         }
         return wddm_info;
     };
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     // NemoChonk's CPU and prompt expert paths read the mapped GGUF directly (its opt-in host cache locks those pages
     // with mlock) and never consult mirror_of_.  On CUDA a pinned mirror is a second full copy of the cold experts:
     // 41 GiB of unevictable RAM on a 62 GiB host, which pushed the OS into swap and cut decode to about 1 tok/s.
@@ -1210,7 +1210,7 @@ void Engine::build_mirror() {
     }
 #endif
     bool auto_win_persist = false;
-#if defined(_WIN32) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && \
+#if defined(_WIN32) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && \
     !defined(__HIPCC__)
     {
         const MirrorEnvMode mirror_mode_pre = parse_mirror_env(strata::poly::env::env_nonempty_str("STRATA_POLY_MIRROR"));
@@ -1232,7 +1232,7 @@ void Engine::build_mirror() {
         }
     }
 #endif
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const auto build_bulk_pin_mirror = [&](bool force_hot_rank, bool allow_win_direct_fill,
                                            bool is_partial_fallback,
                                            const char* active_mode_tag) -> bool {
@@ -1284,7 +1284,7 @@ void Engine::build_mirror() {
             in.d_bytes = L.d_bytes;
             for (int e = 0; e < n_expert_; ++e)
                 if (!L.slot[(size_t) e]) in.cold_experts.push_back(e);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
             if (force_hot_rank || cuda_detail::active_cuda_tier_defaults().bulk_pin_hot_rank) {
                 sort_bulk_pin_cold_experts_by_hotness(in.cold_experts, il, n_expert_, recent_, prior_, use_);
@@ -1304,7 +1304,7 @@ void Engine::build_mirror() {
                     ? (prompt_lends_ ? prompt_bytes_ + work_bytes_ : 0) +
                           (stage_wide_ > stage_narrow_ ? stage_wide_ - stage_narrow_ : 0)
                     : 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
             if (lent_on && cuda_detail::active_cuda_tier_defaults().bulk_pin_cuda_agg_loan &&
                 cuda_moe_agg_enabled_ && vmm_ && supports_moe_agg() && !all_cached() && !split_ &&
@@ -1750,7 +1750,7 @@ void Engine::build_mirror() {
     const bool mirror_explicit_on = mirror_env_explicit_on(mirror_mode);
     const bool mirror_env_off = (mirror_mode == MirrorEnvMode::kOff);
     const bool tier_default_off =
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
         (mirror_mode == MirrorEnvMode::kAuto && !auto_win_persist &&
          cuda_detail::active_cuda_tier_defaults().win_mirror_default == 0);
@@ -1765,7 +1765,7 @@ void Engine::build_mirror() {
 #else
     const bool win_direct = false;
 #endif
-#if defined(_WIN32) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const bool bulk_pin_env_off = bulk_pin_mirror_explicit_env_off();
     const auto make_win_fallback_input = [&](size_t avail_bytes, bool full_fit_failed) noexcept {
         WinMirrorFallbackInput in{};
@@ -1822,7 +1822,7 @@ void Engine::build_mirror() {
             if (ram_experts_cap_asked_) {
                 skip_reason = "explicit_ram_experts_mib";
             } else {
-#if defined(_WIN32) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 if (soft_mmap_ && cold_lut_active()) skip_reason = "cold_lut_active";
                 else if (soft_mmap_ && bulk_pin_env_off) skip_reason = "bulk_pin_env_off";
                 else if (soft_mmap_ && !mirror_explicit_on && !opt_.lock_experts && !win_direct)
@@ -1957,7 +1957,7 @@ void Engine::build_mirror() {
 #else
     constexpr bool kPersistIsWindows = false;
 #endif
-#ifdef STRATA_GPU_SYCL
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     constexpr bool kPersistIsSycl = true;
 #else
     constexpr bool kPersistIsSycl = false;
@@ -1979,7 +1979,7 @@ void Engine::build_mirror() {
     }
     if (!avail || exceeds_full_ram() ||
         win_wddm_mirror_exceeds_cap(total, auto_win_persist, win_mirror_cap)) {
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (auto_win_persist && bulk_pin_mirror_enabled()) {
             const size_t eff_cap = (win_mirror_cap != std::numeric_limits<size_t>::max())
                                        ? win_mirror_cap
@@ -2040,7 +2040,7 @@ void Engine::build_mirror() {
             }
         }
         const char* skip_reason = "insufficient_ram_headroom";
-#if defined(_WIN32) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (avail > 0 && bulk_pin_env_off && !cold_lut_active()) skip_reason = "bulk_pin_env_off";
 #endif
         log_mirror_skip(skip_reason, avail, avail_commit);
@@ -2181,7 +2181,7 @@ void Engine::build_mirror() {
 #else
     const bool use_direct_batch = win_direct_enabled() && (pool_uncached_ || win_direct_env_mode() == 1) && !views_.empty();
 #endif
-#if defined(_WIN32) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && \
+#if defined(_WIN32) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && \
     !defined(__HIPCC__)
     const bool use_fast_win_slab = auto_win_persist && use_direct_batch;
 #else
@@ -2224,7 +2224,7 @@ void Engine::build_mirror() {
             for (const Layer& L : layers_)
                 if (L.moe_cache && !L.exp_owned_mem)
                     expert_runs(L, n_expert_, [&](int e) { return !L.slot[(size_t) e]; }, drop_pages);
-#if defined(_WIN32) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && \
+#if defined(_WIN32) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && \
     !defined(__HIPCC__)
             if (use_fast_win_slab) {
                 const Clock::time_point t_alloc_pin = Clock::now();
@@ -2559,7 +2559,7 @@ void Engine::build_mirror() {
             persist_extra_spares = 0;
             continue;
         }
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (auto_win_persist && bulk_pin_mirror_enabled()) {
             std::fprintf(stderr,
                          "strata-poly: auto persistent mirror pinning failed; falling back to bulk pinned mirror\n");
@@ -2785,7 +2785,7 @@ void Engine::build_mirror() {
 #endif
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 void Engine::init_hybrid_cold_split() {
     hybrid_cold_ready_ = false;
     hybrid_cold_pre_rung_ = false;
@@ -3992,7 +3992,7 @@ void Engine::sort_plan_ahead_experts(Layer& L, int il, bool uncapped, bool bulk_
             sort_experts_by_mirror_ptr(L.ahead.data(), L.ahead.data() + L.ahead.size(), layer_ptrs, n_expert_);
         }
     }
-#if defined(_WIN32) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906) && \
+#if defined(_WIN32) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     else if ((win_pvm_stage_mode() & 1) != 0) {
         // Preserve which experts are prioritized into Half 0 vs Half 1, while sorting each staged chunk

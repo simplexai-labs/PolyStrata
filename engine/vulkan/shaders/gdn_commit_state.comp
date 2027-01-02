@@ -1,0 +1,56 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) buffer QKV { float qkv[]; };
+layout(set = 0, binding = 1) buffer DEC { float decay[]; };
+layout(set = 0, binding = 2) buffer SH { float share[]; };
+layout(set = 0, binding = 3) buffer S { float state[]; };
+layout(push_constant) uniform PC {
+    uint bq, bd, bs, bst;
+    int dim, n_head, k_heads, n_keep, has_path;
+    int p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15;
+} pc;
+shared float part[128];
+shared float col[128];
+int path_row(int step) {
+    if (pc.has_path == 0) return step;
+    int p[16] = int[16](pc.p0, pc.p1, pc.p2, pc.p3, pc.p4, pc.p5, pc.p6, pc.p7,
+                        pc.p8, pc.p9, pc.p10, pc.p11, pc.p12, pc.p13, pc.p14, pc.p15);
+    return p[step];
+}
+void main() {
+    uint hj = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint total = uint(pc.n_head * pc.dim);
+    if (hj >= total) return;
+    uint tid = gl_LocalInvocationID.x;
+    int h = int(hj) / pc.dim;
+    int j = int(hj) - h * pc.dim;
+    int hk = h % pc.k_heads;
+    int keys = pc.dim * pc.k_heads;
+    int d_inner = pc.dim * pc.n_head;
+    int rn = 2 * keys + d_inner;
+    uint col_base = (pc.bst >> 2) + uint((h * pc.dim + j) * pc.dim);
+    if (int(tid) < pc.dim) col[tid] = state[col_base + tid];
+    barrier();
+    for (int step = 0; step < pc.n_keep; ++step) {
+        int row = path_row(step);
+        uint x = (pc.bq >> 2) + uint(row * rn);
+        float k = int(tid) < pc.dim ? qkv[x + uint(keys + hk * pc.dim) + tid] : 0.0;
+        float da = decay[(pc.bd >> 2) + uint(row * pc.n_head + h)];
+        float sa = share[(pc.bs >> 2) + uint(row * pc.n_head + h)];
+        float v = qkv[x + uint(2 * keys + h * pc.dim + j)];
+        float p = (int(tid) < pc.dim) ? da * col[tid] * k : 0.0;
+        part[tid] = p;
+        barrier();
+        for (uint s = 64u; s > 0u; s >>= 1) {
+            if (tid < s) part[tid] += part[tid + s];
+            barrier();
+        }
+        float delta = (v - part[0]) * sa;
+        barrier();
+        if (int(tid) < pc.dim) col[tid] = da * col[tid] + k * delta;
+        barrier();
+    }
+    if (int(tid) < pc.dim) state[col_base + tid] = col[tid];
+}

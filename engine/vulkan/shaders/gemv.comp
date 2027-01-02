@@ -1,0 +1,30 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer W { uint w[]; };
+layout(set = 0, binding = 1) buffer X { float x[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
+#include "vk_weights.glsl"
+layout(push_constant) uniform PC {
+    uint bw, bx, by;
+    int type, n_in, n_out, rows_per_x, rows;
+} pc;
+void main() {
+    uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint total = uint(pc.rows * pc.n_out);
+    if (gid >= total) return;
+    int t = int(gid) / pc.n_out;
+    int o = int(gid) - t * pc.n_out;
+    uint tid = gl_LocalInvocationID.x;
+    uint rb = row_bytes(pc.type, pc.n_in);
+    uint row_off = pc.bw + uint(o) * rb;
+    int rpx = pc.rows_per_x > 0 ? pc.rows_per_x : pc.n_out;
+    int xin = pc.n_in * pc.n_out / rpx;
+    uint xbase = (pc.bx >> 2) + uint(t) * uint(xin) + uint(o / rpx) * uint(pc.n_in);
+    float acc = 0.0;
+    for (int i = int(tid); i < pc.n_in; i += 32)
+        acc += dequant_at(row_off, pc.type, pc.n_in, i) * x[xbase + uint(i)];
+    acc = subgroup_sum(acc);
+    if (tid == 0u) y[(pc.by >> 2) + gid] = acc;
+}

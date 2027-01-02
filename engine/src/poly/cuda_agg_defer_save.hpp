@@ -50,7 +50,7 @@ constexpr bool parse_cuda_agg_defer_save_env(const char* val) noexcept {
 /// Process-level switch for deferred save_layer() D2H via D2D snapshot + dedicated save_st_ stream.
 /// Compiles to false on Metal, SYCL, and HIP; explicit env overrides CudaTierDefaults on CUDA.
 inline bool cuda_agg_defer_save_enabled() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     static const int env = []() noexcept {
         const char* v = strata::poly::env::env_nonempty_str("STRATA_POLY_CUDA_AGG_DEFER_SAVE");

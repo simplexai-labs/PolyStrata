@@ -22,7 +22,7 @@ struct TopKRow {
 constexpr uint32_t kTopKOverflow  = 1u << 0;
 constexpr uint32_t kTopKNonFinite = 1u << 1;
 
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 inline bool gpu_topk_enabled() noexcept { return false; }
 inline void gpu_topk_set_override(int) noexcept {}
 inline size_t gpu_topk_part_bytes(int) noexcept { return 0; }

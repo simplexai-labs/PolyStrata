@@ -100,7 +100,7 @@ void test_env_parser() {
 
 void test_default_and_backend_policy() {
     const std::string env = defer_save_env_name();
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP)
     // Non-CUDA builds must compile cuda_agg_defer_save_enabled() to false even when env=1.
     set_env_var(env.c_str(), "1");
     check(!strata::poly::cuda_agg_defer_save_enabled(),

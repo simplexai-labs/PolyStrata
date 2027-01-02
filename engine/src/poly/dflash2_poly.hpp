@@ -39,7 +39,7 @@ struct Nvfp4Matrix;
 class DFlash2Drafter {
 public:
     static constexpr int kMaxRows = 8;      ///< legacy Qwen4 max block size (anchor + up to 7 mask rows; DO NOT CHANGE)
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static constexpr int kLandingRows = 16; ///< landing tap rows (covers M<=15 RO burst verify & block_size=16)
     static constexpr int kMaxBlockRows = 16;   ///< max supported block_size (e.g. Muse-Glimmer B=16)
     static constexpr int kMaxBlockDrafts = 15; ///< max supported drafted tokens per round (B - 1)
@@ -53,7 +53,7 @@ public:
     static constexpr int kMaxBatchSlots = 65;    ///< max independent per-sequence KV ring slots (slot 0 + lazy 1..64)
     static constexpr int kMaxBatchReqs = 64;     ///< max simultaneous sequences per draft_batch() call (R256 opt-in; 16 for R64; 8 when off)
     static constexpr int kBatchLandingRows = 256; ///< device tap landing rows for batch verify (R256 opt-in; 64 for R64; 32 when off)
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
     !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     static constexpr int kMaxBatchSlots = 65;    ///< compile-time max slots on CUDA (runtime cap 8 when OFF, up to 64 when wide opt-in ON)
     static constexpr int kMaxBatchReqs = 64;     ///< max simultaneous sequences per draft_slots() call when wide opt-in ON
@@ -70,7 +70,7 @@ public:
     /// Runtime limit on simultaneous active batch slots (8 on CUDA when STRATA_POLY_CUDA_BATCH_DF2_WIDE is OFF;
     /// 8..64 when ON; compile-time kMaxBatchSlots on Metal/HIP/SYCL).
     static int effective_max_batch_slots() noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
         const int wide = cuda_batch_df2_wide_slots();
         return wide > 0 ? std::min(kMaxBatchReqs, wide) : 8;
@@ -78,7 +78,7 @@ public:
         return kMaxBatchSlots;
 #endif
     }
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     int max_batch_slots() const noexcept { return kMaxBatchSlots; }
     bool wide_batch_supported() const noexcept { return false; }
 #else
@@ -180,7 +180,7 @@ public:
     bool bind_head(const void* head_w_dev, uint32_t head_type, int64_t head_rows,
                    const std::vector<int32_t>& draft_vocab, std::string& err, float head_scale = 1.0f);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     /// Bind target model's persistent cuBLASLt NVFP4 LM head (non-owning). Bypasses 2-bit DraftHeadScreen
     /// and executes 1-pass cuBLASLt NVFP4 + topk directly inside solo & batched CUDA Graphs.
     bool bind_nvfp4_head(const muse_nvfp4_dense::Nvfp4Matrix& head, std::string& err);
@@ -240,7 +240,7 @@ public:
     /// deadlocks when commit_after() launches beside a live doorbell window; Basalt #1734). Resets the ring after.
     bool warm_commit(std::string& err);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     /// Pre-warm cuBLAS handle, scratch, and BF16 TC kernels for large-context prefill (STRATA_POLY_DF2_CTX_CUBLAS=1).
     void warm_ctx_cublas() noexcept;
@@ -481,7 +481,7 @@ public:
     }
     int batch_work_cap_slots() const { return 0; }
     size_t batch_work_vram_bytes() const { return 0; }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     bool init_slot_rings(int, std::string& err) { err = "dflash2_poly: multi-slot rings Metal-only"; return false; }
     int n_slot_rings() const { return num_slot_rings(); }
     int slot_ring_limit() const noexcept { return kMaxSlotRings; }
@@ -534,7 +534,14 @@ public:
     int batch_work_cap_slots() const;
     size_t batch_work_vram_bytes() const;
 #else
-    bool init_slot_rings(int, std::string& err) { err = "dflash2_poly: multi-slot rings not implemented on SYCL"; return false; }
+    bool init_slot_rings(int, std::string& err) {
+#if defined(STRATA_GPU_VULKAN)
+        err = "dflash2_poly: multi-slot rings not implemented on Vulkan";
+#else
+        err = "dflash2_poly: multi-slot rings not implemented on SYCL";
+#endif
+        return false;
+    }
     int n_slot_rings() const { return 1; }
     bool copy_slot(int, int, std::string& err) {
         err = "dflash2_poly: multi-slot batch draft not implemented on this backend";
@@ -585,7 +592,11 @@ public:
     }
     bool has_tree_step_a1_ready(const float*) const noexcept { return false; }
     bool draft_slots(const SlotDraftItem*, int, int, std::string& err) {
+#if defined(STRATA_GPU_VULKAN)
+        err = "dflash2_poly: draft_slots not implemented on Vulkan";
+#else
         err = "dflash2_poly: draft_slots not implemented on SYCL";
+#endif
         return false;
     }
     bool ensure_slot_rings(int, std::string& err) {
@@ -636,7 +647,7 @@ public:
     bool last_batch_selector_view(Df2BatchSelectorView&) const { return false; }
 #endif
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     /// Self-speculative 2nd-block extension (Wave 2A): immediately after a Block 1 draft at `pos_blk1` produced
     /// `anchor_blk2 = drafts1[B-2]`, runs a captured Block 2 at `pos_blk2 = pos_blk1 + (B - 1)` attending over
     /// real committed ring KV + Block 1's 70 KB speculative KV scratch (`spec_k`/`spec_v`, zero ring pollution!).
@@ -672,7 +683,7 @@ public:
     void set_max_drafts(int n);
     int max_drafts() const;
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     /// Opt-in B<=8 Lattice-DDTree best-first speculative tree selector (STRATA_POLY_TREE=1; greedy T=0).
     void set_tree_mode(bool on, float temp = 1.0f, float depth_decay = 0.96f, int max_width = 4);
     bool tree_mode() const;
@@ -920,7 +931,7 @@ void dispatch_df2_select_tree_test(
 }  // namespace metal_detail
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 /// True when opt-in CUDA cuBLAS BF16 TC DFlash2 context projection is enabled (STRATA_POLY_DF2_CTX_CUBLAS=1).
 bool df2_ctx_cublas_enabled() noexcept;
@@ -944,7 +955,7 @@ inline bool df2_ctx_batch_tc_enabled() noexcept { return false; }
 inline void set_df2_ctx_batch_tc_for_test(int) noexcept {}
 #endif
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 namespace cuda_df2_test {
 

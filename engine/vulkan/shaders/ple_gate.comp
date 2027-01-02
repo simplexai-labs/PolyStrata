@@ -1,0 +1,69 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer K { float ple_k[]; };
+layout(set = 0, binding = 1) buffer V { float ple_v[]; };
+layout(set = 0, binding = 2) buffer H { float hidden[]; };
+layout(set = 0, binding = 3) buffer WK { float w_key[]; };
+layout(set = 0, binding = 4) buffer WQ { float w_query[]; };
+layout(set = 0, binding = 5) buffer WC { float w_conv[]; };
+layout(set = 0, binding = 6) buffer G { float gated[]; };
+layout(set = 0, binding = 7) buffer C { float conv_in[]; };
+layout(push_constant) uniform PC {
+    uint bk, bv, bh, bwk, bwq, bwc, bg, bc;
+    int n_embd, hc, rows;
+    float eps;
+} pc;
+shared float part[256];
+float reduce_sum(float v, uint tid) {
+    part[tid] = v;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) part[tid] += part[tid + s];
+        barrier();
+    }
+    float r = part[0];
+    barrier();
+    return r;
+}
+void main() {
+    uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (gid >= uint(pc.rows * pc.hc)) return;
+    uint tid = gl_LocalInvocationID.x;
+    int t = int(gid) / pc.hc;
+    int s = int(gid) - t * pc.hc;
+    uint row = uint((t * pc.hc + s) * pc.n_embd);
+    uint woff = uint(s * pc.n_embd);
+    float ss_k = 0.0, ss_q = 0.0;
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        float kv = ple_k[(pc.bk >> 2) + row + uint(d)];
+        float qv = hidden[(pc.bh >> 2) + row + uint(d)];
+        ss_k += kv * kv;
+        ss_q += qv * qv;
+    }
+    float inv_k = inversesqrt(reduce_sum(ss_k, tid) / float(pc.n_embd) + pc.eps);
+    float inv_q = inversesqrt(reduce_sum(ss_q, tid) / float(pc.n_embd) + pc.eps);
+    float dot = 0.0;
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        float kn = ple_k[(pc.bk >> 2) + row + uint(d)] * inv_k * w_key[(pc.bwk >> 2) + woff + uint(d)];
+        float qn = hidden[(pc.bh >> 2) + row + uint(d)] * inv_q * w_query[(pc.bwq >> 2) + woff + uint(d)];
+        dot += kn * qn;
+    }
+    float sc = reduce_sum(dot, tid) / sqrt(float(pc.n_embd));
+    float mag = sqrt(max(abs(sc), 1e-6));
+    float sgn = sc > 0.0 ? 1.0 : (sc < 0.0 ? -1.0 : 0.0);
+    float g = sigmoid(sgn * mag);
+    for (int d = int(tid); d < pc.n_embd; d += 256)
+        gated[(pc.bg >> 2) + row + uint(d)] = ple_v[(pc.bv >> 2) + uint(t * pc.n_embd + d)] * g;
+    barrier();
+    float ss_g = 0.0;
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        float gv = gated[(pc.bg >> 2) + row + uint(d)];
+        ss_g += gv * gv;
+    }
+    float inv_g = inversesqrt(reduce_sum(ss_g, tid) / float(pc.n_embd) + pc.eps);
+    for (int d = int(tid); d < pc.n_embd; d += 256)
+        conv_in[(pc.bc >> 2) + row + uint(d)] =
+            gated[(pc.bg >> 2) + row + uint(d)] * inv_g * w_conv[(pc.bwc >> 2) + woff + uint(d)];
+}

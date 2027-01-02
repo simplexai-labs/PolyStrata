@@ -20,7 +20,7 @@
 #include "../../metal/src/poly/muse_attn_batch_a10.hpp"
 #include "../../metal/src/poly/quantized.hpp"
 #include "../../metal/src/poly/repack.hpp"
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #if !defined(STRATA_USE_HIP)
 #include "attn_flash128_v2.hpp"
 #include "dense_tc.hpp"
@@ -86,7 +86,7 @@ void MuseGlimmer::project_qkv_gate(const Block& B, int n, const float*& q_in, co
         v_out = v_;
         return;
     }
-#if defined(STRATA_POLY_NVFP4_ADA) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && \
+#if defined(STRATA_POLY_NVFP4_ADA) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (nvfp4_ada_dense_active() && can_use_nvfp4_ada_scratch(n, n_embd_)) {
         auto is_ada_proj = [&](const Dev& d) noexcept {
@@ -208,7 +208,7 @@ void MuseGlimmer::project_qkv_gate(const Block& B, int n, const float*& q_in, co
         }
         return;
     }
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     if (q8_req_gsize > 0 && !recording_ && !opt_.dump && !draft_graph_rec_ &&
         !(in_step_ && cuda_step_r64_active() && n <= cuda_step_r64_cap()) &&
         dense_tc_ != nullptr) {
@@ -373,7 +373,7 @@ void MuseGlimmer::project_wo(const Block& B, int n) {
         nvfp4_ctx_.matmul(B.nv4_wo, att_, ao_, n, st_);
         return;
     }
-#if defined(STRATA_POLY_NVFP4_ADA) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && \
+#if defined(STRATA_POLY_NVFP4_ADA) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (nvfp4_ada_dense_active() && B.wo.p && B.wo.type == kTypeNVFP4) {
         const int q_dim = n_head_ * head_dim_;
@@ -384,7 +384,7 @@ void MuseGlimmer::project_wo(const Block& B, int n) {
         }
     }
 #endif
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     const bool step_wide_nv4_wo =
         in_step_ && ((cuda_step_r64_active() && n <= cuda_step_r64_cap()) || (ro_step_verify_ && n <= 64));
     const bool wo_r64_nv4 =
@@ -433,7 +433,7 @@ void MuseGlimmer::project_ffn(const Block& B, int n, const void* ffn_xq, bool ff
         nvfp4_ctx_.matmul(B.nv4_ffn_down, h_, fo_, n, st_);
         return;
     }
-#if defined(STRATA_POLY_NVFP4_ADA) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && \
+#if defined(STRATA_POLY_NVFP4_ADA) && !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
     if (nvfp4_ada_dense_active() && g_ != nullptr && u_ != nullptr && h_ != nullptr) {
         auto is_ada_ffn = [&](const Dev& d, int expect_in) noexcept {
@@ -631,7 +631,7 @@ void MuseGlimmer::run_single_attn(const Block& B, const float* q_ptr, float* att
         }
 #else
         if (n >= kStageRows && !at) {
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (!fattn_nvfp4(q_ptr, B.k_nvfp4, B.v_nvfp4, pos, n, att_ptr, head_dim_, n_head_, n_kv_, attn_scale_,
                              score_, score_n_, st_)) {
                 q4_attend_nvfp4(q_ptr, B.k_nvfp4, B.v_nvfp4, pos, n, att_ptr, score_, score_n_, head_dim_, n_head_,
@@ -643,7 +643,7 @@ void MuseGlimmer::run_single_attn(const Block& B, const float* q_ptr, float* att
 #endif
         } else {
             const int sized = !at ? 0 : room(n);
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (!fdec_nvfp4(q_ptr, B.k_nvfp4, B.v_nvfp4, pos, n, at, sized, att_ptr, head_dim_, n_head_, n_kv_,
                             attn_scale_, score_, score_n_, st_)) {
                 q4_attend_nvfp4(q_ptr, B.k_nvfp4, B.v_nvfp4, pos, n, att_ptr, score_, score_n_, head_dim_, n_head_,
@@ -840,7 +840,7 @@ void MuseGlimmer::attn_rows(Block& B, int n, const void* xq_in, bool xq_is_half,
         head_norm_rope(k_in, head_dim_, fp(B.k_norm), k_, head_dim_, n_kv_, 0, 1.f, 0, n, rms_eps_, st_);
         hoisted_rope = true;
     }
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     else if (!B.rope_freqs.p) {
         head_norm_rope_rows(q_in, head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, -n_rot_, theta_scale_, n, rms_eps_,
                             st_, 1, at_ + 1);
@@ -1387,7 +1387,7 @@ void MuseGlimmer::attn_rows(Block& B, int n, const void* xq_in, bool xq_is_half,
         return;
     }
 #endif
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!is_nvfp4 && hoisted_rope) {
         struct ChunkPlan {
             int c0 = 0;
@@ -1553,7 +1553,7 @@ void MuseGlimmer::attn_rows(Block& B, int n, const void* xq_in, bool xq_is_half,
                 q4_attend_nvfp4(q_ + (size_t) i * hq, knv, vnv, r.pos, m, att_ + (size_t) i * hq, score_, score_n_,
                                 head_dim_, n_head_, n_kv_, attn_scale_, st_, false, ai, sized, 0, nullptr);
             }
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (!fdec_nvfp4(q_ + (size_t) i * hq, knv, vnv, r.pos, m, ai, sized, att_ + (size_t) i * hq, head_dim_,
                             n_head_, n_kv_, attn_scale_, score_, score_n_, st_)) {
                 q4_attend_nvfp4(q_ + (size_t) i * hq, knv, vnv, r.pos, m, att_ + (size_t) i * hq, score_, score_n_,
@@ -1639,7 +1639,7 @@ void MuseGlimmer::layer_head(Layer& L, int il, int n) {
     }
 
     bool defer_tap_this = false;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     const bool sm121_pf_fast =
         nv4_sm121_pf_ready_ && !recording_ && !rows_of_ && !in_step_ && !opt_.dump && n > 256 &&
         nv4_qkvg_buf_ != nullptr && nv4_gu_buf_ != nullptr && qraw_ != nullptr;
@@ -1720,7 +1720,7 @@ void MuseGlimmer::layer_head(Layer& L, int il, int n) {
             mqx_fuse = mqx_;
         }
     }
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     const bool fuse_norm = fuse_norm_enabled();
     const bool ada_nv4_all =
         nvfp4_ada_dense_active() && all_blocks_nvfp4_ &&
@@ -1774,7 +1774,7 @@ void MuseGlimmer::layer_head(Layer& L, int il, int n) {
             attn_xq = mqx_fuse;
             attn_half = true;
         } else
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
         const bool can_fuse_attn_nv4 = [&] {
             if (!fuse_post_pre_pf || opt_.dump || nvfp4_prefill::nvfp4_mode() <= 0) return false;
             if (B.wqkv.p) {
@@ -1884,7 +1884,7 @@ void MuseGlimmer::layer_head(Layer& L, int il, int n) {
             ffn_xq = mqx_fuse;
             ffn_half = true;
         } else
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
         const bool can_fuse_ffn_nv4 = [&] {
             if (!fuse_post_pre_pf || opt_.dump || nvfp4_prefill::nvfp4_mode() <= 0) return false;
             const int n_ff = B.ffn_down.n_in;

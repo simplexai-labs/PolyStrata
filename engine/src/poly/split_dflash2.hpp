@@ -40,7 +40,7 @@ inline void split_dflash2_override(int mode) noexcept {
 inline bool split_dflash2_enabled() noexcept {
     const int ov = detail::split_dflash2_override_ref().load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     static const bool env_on = []() noexcept {
         const char* raw = strata::poly::env::env_str("STRATA_POLY_SPLIT_DFLASH2");
         return raw && raw[0] == '1' && parse_split_dflash2_env(raw);

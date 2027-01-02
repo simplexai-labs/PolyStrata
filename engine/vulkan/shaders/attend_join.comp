@@ -1,0 +1,49 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer PART { float part_in[]; };
+layout(set = 0, binding = 1) buffer O { float o[]; };
+layout(set = 0, binding = 2) buffer SK { float sinks[]; };
+layout(set = 0, binding = 3) buffer ML { float ml[]; };
+layout(push_constant) uniform PC {
+    uint bp, bo, bsk, bml;
+    int dim, n_head, rows, n_runs, has_sinks, has_ml;
+} pc;
+void main() {
+    uint bh = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (bh >= uint(pc.rows * pc.n_head)) return;
+    uint lane = gl_LocalInvocationID.x;
+    int t = int(bh) / pc.n_head;
+    int h = int(bh) - t * pc.n_head;
+    float mx = pc.has_sinks != 0 ? sinks[(pc.bsk >> 2) + uint(h)] : -3.402823e38;
+    float sum = pc.has_sinks != 0 ? 1.0 : 0.0;
+    float acc[8];
+    for (int i = 0; i < 8; ++i) acc[i] = 0.0;
+    for (int run = 0; run < pc.n_runs; ++run) {
+        uint base = (pc.bp >> 2) + uint(((t * pc.n_head + h) * pc.n_runs + run) * (pc.dim + 2));
+        float m1 = part_in[base + uint(pc.dim)];
+        float l1 = part_in[base + uint(pc.dim) + 1u];
+        if (l1 <= 0.0) continue;
+        float mx2 = max(mx, m1);
+        float a0 = exp(mx - mx2);
+        float a1 = exp(m1 - mx2);
+        sum = sum * a0 + l1 * a1;
+        for (int i = 0; i < 8; ++i) {
+            int d = int(lane) + i * 32;
+            if (d < pc.dim) acc[i] = acc[i] * a0 + part_in[base + uint(d)] * a1;
+        }
+        mx = mx2;
+    }
+    float inv = sum > 0.0 ? 1.0 / sum : 0.0;
+    for (int i = 0; i < 8; ++i) {
+        int d = int(lane) + i * 32;
+        if (d < pc.dim)
+            o[(pc.bo >> 2) + uint((t * pc.n_head + h) * pc.dim) + uint(d)] = acc[i] * inv;
+    }
+    if (pc.has_ml != 0 && lane == 0u) {
+        uint mo = (pc.bml >> 2) + 2u * bh;
+        ml[mo] = mx;
+        ml[mo + 1u] = sum;
+    }
+}

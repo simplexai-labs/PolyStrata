@@ -1,0 +1,38 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer ST { float state[]; };
+layout(set = 0, binding = 2) buffer W { float w[]; };
+layout(set = 0, binding = 3) buffer O { float outv[]; };
+layout(set = 0, binding = 4) buffer SN { float snap[]; };
+layout(push_constant) uniform PC {
+    uint bx, bs, bw, bo, bsn;
+    int channels, rows, has_snap, stride, snaps;
+} pc;
+void main() {
+    uint c = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    if (c >= uint(pc.channels)) return;
+    uint wc = (pc.bw >> 2) + c * 4u;
+    uint st = (pc.bs >> 2) + c * 3u;
+    float s0 = state[st], s1 = state[st + 1u], s2 = state[st + 2u];
+    for (int row = 0; row < pc.rows; ++row) {
+        float v = x[(pc.bx >> 2) + uint(row * pc.channels) + c];
+        float y = s0 * w[wc] + s1 * w[wc + 1u] + s2 * w[wc + 2u] + v * w[wc + 3u];
+        s0 = s1;
+        s1 = s2;
+        s2 = v;
+        outv[(pc.bo >> 2) + uint(row * pc.channels) + c] = silu(y);
+        if (pc.has_snap != 0 && row < 32 && (uint(pc.snaps) & (1u << row)) != 0u) {
+            int bit = bitCount(uint(pc.snaps) & ((1u << row) - 1u));
+            uint m = (pc.bsn >> 2) + uint(bit * pc.stride) + c * 3u;
+            snap[m] = s0;
+            snap[m + 1u] = s1;
+            snap[m + 2u] = s2;
+        }
+    }
+    state[st] = s0;
+    state[st + 1u] = s1;
+    state[st + 2u] = s2;
+}

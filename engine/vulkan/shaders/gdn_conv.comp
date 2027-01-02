@@ -1,0 +1,42 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer QG { float qkv_gate[]; };
+layout(set = 0, binding = 1) buffer CW { float conv_w[]; };
+layout(set = 0, binding = 2) buffer PAST { float past[]; };
+layout(set = 0, binding = 3) buffer OUT { float qkv_tmp[]; };
+layout(set = 0, binding = 4) buffer RAW { float ro_raw[]; };
+layout(set = 0, binding = 5) buffer SN { float snap[]; };
+layout(push_constant) uniform PC {
+    uint bqg, bcw, bp, bo, br, bsn;
+    int conv_dim, rows, qg_stride, read_only, has_raw, has_snap, stride, snaps;
+} pc;
+void main() {
+    uint ch = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    if (ch >= uint(pc.conv_dim)) return;
+    uint wc = (pc.bcw >> 2) + ch * 4u;
+    uint st = (pc.bp >> 2) + ch * 3u;
+    float s0 = past[st], s1 = past[st + 1u], s2 = past[st + 2u];
+    for (int t = 0; t < pc.rows; ++t) {
+        float v = qkv_gate[(pc.bqg >> 2) + uint(t * pc.qg_stride) + ch];
+        if (pc.has_raw != 0) ro_raw[(pc.br >> 2) + uint(t * pc.conv_dim) + ch] = v;
+        float sum = s0 * conv_w[wc] + s1 * conv_w[wc + 1u] + s2 * conv_w[wc + 2u] + v * conv_w[wc + 3u];
+        s0 = s1;
+        s1 = s2;
+        s2 = v;
+        qkv_tmp[(pc.bo >> 2) + uint(t * pc.conv_dim) + ch] = silu(sum);
+        if (pc.has_snap != 0 && t < 32 && (uint(pc.snaps) & (1u << t)) != 0u) {
+            int bit = bitCount(uint(pc.snaps) & ((1u << t) - 1u));
+            uint m = (pc.bsn >> 2) + uint(bit * pc.stride) + ch * 3u;
+            snap[m] = s0;
+            snap[m + 1u] = s1;
+            snap[m + 2u] = s2;
+        }
+    }
+    if (pc.read_only == 0) {
+        past[st] = s0;
+        past[st + 1u] = s1;
+        past[st + 2u] = s2;
+    }
+}

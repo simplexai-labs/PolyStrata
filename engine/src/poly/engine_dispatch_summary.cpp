@@ -7,7 +7,7 @@
 #include "poly_env.hpp"
 #include "runtime.hpp"
 #include "ttrace.hpp"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include "canon_wkey.hpp"
 #include "dense_tc.hpp"
 #include "hc_fp8.hpp"
@@ -41,7 +41,7 @@ namespace strata::poly {
 
 void Engine::collect_arch_dispatch_paths(std::vector<DispatchPathState>& paths) const {
     GrNormQ8DispatchInputs in{};
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && !defined(__HIPCC__)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(__HIPCC__)
     in.is_cuda = true;
     in.enabled_by_env = gr_norm_q8_fused_enabled();
     in.is_qwen4 = false;
@@ -73,7 +73,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
     }
     ds.autotune_enabled = false;
     ds.autotune_tier = "default";
-#elif defined(STRATA_GPU_SYCL)
+#elif (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     ds.backend = "sycl";
     {
         cudaDeviceProp prop{};
@@ -195,7 +195,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
             else if (bell1) st.detail = "solo";
             else st.detail = "batch";
         } else {
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
             st.reason = "unsupported_backend";
 #elif defined(STRATA_GPU_METAL)
             const bool bell_env_off = metal_detail::parse_optional_bool_env("STRATA_METAL_BELL") == 0;
@@ -265,7 +265,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
         if (tree16_ov) join_detail(st.detail, "tree16_overlap");
         st.active = batch_ov || qsa_ov || tree16_ov;
         st.reason = st.active ? "ok" : "disabled_by_env";
-#elif defined(STRATA_GPU_SYCL)
+#elif (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         st.reason = "unsupported_backend";
 #else
 #if defined(STRATA_POLY_HIP_F16_WMMA)
@@ -388,7 +388,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
                     st.reason = "disabled_by_env";
                 }
             }
-#elif defined(STRATA_USE_HIP) || defined(STRATA_GPU_SYCL)
+#elif defined(STRATA_USE_HIP) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
             st.reason = "unsupported_backend";
 #else
             const char* park = strata::poly::env::env_str("STRATA_PARK_VRAM_MIB");
@@ -456,7 +456,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
         } else {
             st.reason = "disabled_by_env";
         }
-#elif defined(STRATA_GPU_SYCL)
+#elif (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         st.reason = "unsupported_backend";
 #else
         if (is_pre_sm80()) {
@@ -536,7 +536,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
             st.reason = "ineligible";
             st.is_downgrade = true;
         }
-#elif defined(STRATA_GPU_SYCL)
+#elif (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         st.reason = "unsupported_backend";
 #else
         bool any_mxfp8 = false;
@@ -575,7 +575,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
         in.read_rows_gt_rows = (read_rows_ > rows_);
         in.all_cached = ds.all_cached;
         st = evaluate_metal_moe_agg_dispatch(in);
-#elif defined(STRATA_USE_HIP) || defined(STRATA_GPU_SYCL)
+#elif defined(STRATA_USE_HIP) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
         st.reason = "unsupported_backend";
 #else
         if (!cuda_moe_agg_enabled_) {
@@ -617,7 +617,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
         const char* wr_raw = strata::poly::env::env_nonempty_str("STRATA_POLY_BCO_WARM_RESUME");
         const bool wr_env_set = (wr_raw != nullptr);
         in.warm_resume_req = wr_env_set && parse_ttrace_bool_env(wr_raw);
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
         in.warm_resume_active =
             wr_env_set ? in.warm_resume_req : cuda_detail::active_cuda_tier_defaults().bco_warm_resume;
@@ -634,7 +634,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
         const char* fuse_raw = strata::poly::env::env_nonempty_str("STRATA_POLY_BCO_FUSE_FIRST_STEP");
         const bool fuse_env_set = (fuse_raw != nullptr);
         in.fuse_first_step_req = fuse_env_set && (fuse_raw[0] == '1');
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
         in.fuse_first_step_active =
             fuse_env_set ? in.fuse_first_step_req : cuda_detail::active_cuda_tier_defaults().bco_fuse_first_step;
@@ -673,7 +673,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
     // 14+. Model-specific dispatch paths (e.g. Qwen4 gr_norm_q8_fused).
     collect_arch_dispatch_paths(ds.paths);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     // 15. CUDA Phase 4 static prerequisite / mutual-exclusion guards
     {
@@ -730,7 +730,7 @@ DispatchSummary Engine::collect_dispatch_summary(int batch_slots) {
         }
     }
 #endif
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906) && \
+#if !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906) && \
     !defined(__HIP_PLATFORM_AMD__)
     {
         DispatchPathState st{};

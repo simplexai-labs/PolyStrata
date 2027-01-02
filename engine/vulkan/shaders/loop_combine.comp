@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer AN { float anchor[]; };
+layout(set = 0, binding = 1) buffer CAT { float cat_in[]; };
+layout(set = 0, binding = 2) buffer DL { float delta[]; };
+layout(set = 0, binding = 3) buffer ST { float stats[]; };
+layout(set = 0, binding = 4) buffer GS { float gs_tanh[]; };
+layout(set = 0, binding = 5) buffer GM { float gm_eff[]; };
+layout(set = 0, binding = 6) buffer OUT { float outv[]; };
+layout(push_constant) uniform PC {
+    uint ban, bcat, bdl, bst, bgs, bgm, bo;
+    int n_embd, hc, rows, match;
+    float eps;
+} pc;
+shared float part[32];
+shared float red;
+float block_sum(float v, uint tid) {
+    v = subgroup_sum(v);
+    if (subgroupElect()) part[gl_SubgroupID] = v;
+    barrier();
+    float t = (gl_SubgroupID == 0u && gl_SubgroupInvocationID < gl_NumSubgroups) ? part[gl_SubgroupInvocationID] : 0.0;
+    if (gl_SubgroupID == 0u) t = subgroup_sum(t);
+    if (tid == 0u) red = t;
+    barrier();
+    float r = red;
+    barrier();
+    return r;
+}
+void main() {
+    uint b = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (b >= uint(pc.rows * pc.hc)) return;
+    uint tid = gl_LocalInvocationID.x;
+    int t = int(b) / pc.hc;
+    int c = int(b) - t * pc.hc;
+    uint hc_dim = uint(pc.hc * pc.n_embd);
+    uint row_off = uint(t) * hc_dim + uint(c * pc.n_embd);
+    uint w_off = uint(c * pc.n_embd);
+    uint ns_off = (pc.bcat >> 2) + uint(t) * (2u * hc_dim) + uint(c * pc.n_embd);
+    float rms_a = stats[(pc.bst >> 2) + b * 2u];
+    float s_hat_scale = stats[(pc.bst >> 2) + b * 2u + 1u];
+    float d_scale = 1.0;
+    if (pc.match != 0) {
+        float ss_d = 0.0;
+        for (int d = int(tid); d < pc.n_embd; d += 256) {
+            float dv = delta[(pc.bdl >> 2) + row_off + uint(d)];
+            ss_d += dv * dv;
+        }
+        float rms_d = sqrt(block_sum(ss_d, tid) / float(pc.n_embd) + pc.eps);
+        d_scale = rms_a / rms_d;
+    }
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        float af = anchor[(pc.ban >> 2) + row_off + uint(d)];
+        float s_hat = cat_in[ns_off + uint(d)] * s_hat_scale;
+        float dv = delta[(pc.bdl >> 2) + row_off + uint(d)] * d_scale;
+        outv[(pc.bo >> 2) + row_off + uint(d)] =
+            af + gs_tanh[(pc.bgs >> 2) + w_off + uint(d)] * (s_hat - af) + gm_eff[(pc.bgm >> 2) + w_off + uint(d)] * dv;
+    }
+}

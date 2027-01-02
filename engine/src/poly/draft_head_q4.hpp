@@ -121,7 +121,7 @@ inline bool load_draft_vocab_file(const std::string& path, int64_t n_vocab, std:
 #if !defined(STRATA_GPU_METAL)
 
 // zero-copy indexed head (qwen4.cu): CUDA and Wave32 HIP (SYCL gathers the curated rows instead)
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_HIP_GFX906)
 /// Runtime check that the active GPU uses 32-lane warps (always true on CUDA; checks warpSize == 32 on HIP so
 /// Wave64 CDNA devices such as gfx90a/gfx942 do not execute Wave32-hardcoded kernels).
 bool q4_draft_head_wave32();
@@ -176,7 +176,7 @@ void q4_draft_head_gather_rows(const void* src, int64_t row_bytes, const int32_t
 /// and probability into `*out` (which may be mapped host memory).
 void q4_likeliest_remap(const float* logits, int n, const int32_t* vocab_dev, Likeliest* out, void* stream);
 
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 /// Batched argmax + softmax probability over `rows` contiguous logit vectors `logits[0..rows-1][0..n-1]`,
 /// writing the remapped token ids (`vocab_dev ? vocab_dev[at] : at`) and probabilities into `out[0..rows-1]`
 /// in a single kernel launch.

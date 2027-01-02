@@ -22,7 +22,7 @@
 #include "../../metal/src/poly/dense_a10.hpp"
 #include "../../metal/src/poly/hw_topo.hpp"
 #include "../../metal/src/poly/quantized.hpp"
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include "attn_flash128_v2.hpp"
 #include "cuda_hw_topo.hpp"
 #include "dense_tc.hpp"
@@ -76,7 +76,7 @@ void Engine::record_uma_uploaded(const TensorInfo& t) {
 #elif defined(__linux__) && defined(STRATA_USE_HIP)
     if (engine_detail::is_hip_igpu(device_) && engine_detail::hip_uma_drop_mode() != 0)
         uma_uploaded_.emplace_back((const uint8_t*) home(t).data(t), bytes);
-#elif defined(__linux__) && !defined(STRATA_GPU_SYCL)
+#elif defined(__linux__) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (cuda_detail::is_cuda_uma(device_) && cuda_detail::cuda_uma_drop_mode() != 0) {
         const auto* src = (const uint8_t*) home(t).data(t);
         if (src != tok_embd_) uma_uploaded_.emplace_back(src, bytes);
@@ -86,7 +86,7 @@ void Engine::record_uma_uploaded(const TensorInfo& t) {
 #endif
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 uint64_t Engine::nvfp4_same_x_epoch() noexcept {
     if (recording_ || same_x_ <= 0) return 0;
     static std::atomic<uint64_t> next_epoch{1};
@@ -143,7 +143,7 @@ bool Engine::has_muse_dense_tiles() const {
 }
 
 void Engine::maybe_promote_muse_prompt_batch() {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     // Verified CUDA tiers (sm120-96g-linux & sm121-gb10-128g-uma -> 4096, sm89-24g-linux-resident -> 2048
     // for Muse-Glimmer) promote default prompt_batch post-weight/post-drafter and before
@@ -188,7 +188,7 @@ void Engine::release_muse_prefill_scratch(bool full_destroy) noexcept {
     }
     nvfp4_prefill_dirty_ = false;
     flash128_v2_dirty_ = false;
-#elif !defined(STRATA_GPU_SYCL)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (full_destroy) {
         nvfp4_prefill::release_all(device_);
         attn_flash128_v2::release_scratch(device_);
@@ -213,7 +213,7 @@ void Engine::release_muse_prefill_scratch(bool full_destroy) noexcept {
 
 bool Engine::try_lin_pair_muse(const Dev& w1, const Dev& w2, const float* x, float* y1, float* y2, int n,
                                const void* xq, bool xq_is_half, const void* xh_in) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     (void) xh_in;
     if (!recording_ && !opt_.dump && w1.n_in == w2.n_in &&
         nvfp4_prefill::takes((int) w1.type, w1.n_in, w1.n_out, n) &&
@@ -319,7 +319,7 @@ bool Engine::try_norm_proj_in_muse(float* r, const float* add, const float* w, f
         }
     }
     return false;
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     (void) xq_is_half;
     if (!recording_ && !opt_.dump && same_x_ > 0 &&
         ((nvfp4_prefill::enabled() && n >= nvfp4_prefill::min_rows_active()) ||
@@ -473,7 +473,7 @@ bool Engine::try_dense_ffn_fused_muse(const Dev& gate, const Dev& up, const Dev&
         return true;
     }
     return false;
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     if (!recording_ && !opt_.dump && !gelu && no_clamp &&
         g_ != nullptr && u_ != nullptr && buf_rows_ >= n &&
         gate.n_in == n_in && up.n_in == n_in &&
@@ -604,7 +604,7 @@ bool Engine::try_dense_ffn_fused_muse(const Dev& gate, const Dev& up, const Dev&
 }
 
 bool Engine::try_lin_raw_muse_pre(const Dev& w, const float* x, float* y, int n, int rows_per_x) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (!recording_ && !opt_.dump && (rows_per_x == 0 || rows_per_x == w.n_out) &&
         nvfp4_prefill::takes((int) w.type, w.n_in, w.n_out, n)) {
         nvfp4_prefill_dirty_ = true;
@@ -691,7 +691,7 @@ bool Engine::try_lin_raw_muse_metal(const Dev& w, const float* x, float* y, int 
 }
 
 bool Engine::check_run_muse_skip_sync(const int32_t* tokens, int n) const {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     return !pass_ && n >= 256 && !opt_.dump && n_swap_ == 0 && !tree_verify_ && !windowed_ && !ro_verify_ &&
            can_gpu_embed_rows(tokens, pos_, n);
 #else
@@ -701,7 +701,7 @@ bool Engine::check_run_muse_skip_sync(const int32_t* tokens, int n) const {
 }
 
 bool Engine::try_run_muse_gpu_embed(const int32_t* tokens, int n, bool skipped_eval_sync) {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     bool used_gpu_embed = false;
     if (skipped_eval_sync) {
         used_gpu_embed = try_gpu_embed_rows(tokens, pos_, n, r_);
@@ -744,7 +744,7 @@ bool Engine::try_run_muse_gpu_embed(const int32_t* tokens, int n, bool skipped_e
 }
 
 bool Engine::muse_cuda_mmq_small_ok(const Dev& w, int n) const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     if (n >= kStageRows) return true;
     const int mmq_min = std::clamp(cuda_mmq_min_rows(w), 1, kStageRows);
     return n >= mmq_min && !prompt_lent_ && !work_lent_ && mqx_ != nullptr &&
@@ -757,7 +757,7 @@ bool Engine::muse_cuda_mmq_small_ok(const Dev& w, int n) const noexcept {
 }
 
 bool Engine::nv4_ro_step_wide_eligible(const Dev& w, int n) const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     return w.p != nullptr &&
            wide_mmvq::nvfp4_ro_step_wide_eligible(
                (int) w.type, w.n_in, n, opt_.dump, wide_mmvq::enabled(), wide_mmvq::device_supported(),
@@ -772,7 +772,7 @@ bool Engine::nv4_ro_step_wide_eligible(const Dev& w, int n) const noexcept {
 }
 
 bool Engine::nv4_ro_step_wide_pair_eligible(const Dev& w1, const Dev& w2, int n) const noexcept {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP)
     return w1.p != nullptr && w2.p != nullptr && w1.n_in == w2.n_in &&
            w1.type == kTypeNVFP4 && w2.type == kTypeNVFP4 &&
            wide_mmvq::nvfp4_ro_step_wide_eligible(
@@ -789,7 +789,7 @@ bool Engine::nv4_ro_step_wide_pair_eligible(const Dev& w1, const Dev& w2, int n)
 #endif
 }
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 bool Engine::cuda_full_graph_gpu_embed_ready() const noexcept {
 #if !defined(STRATA_USE_HIP)
     return use_cuda_solo_gpu_embed() &&
@@ -901,7 +901,7 @@ bool Engine::dense_vram_elastic() const noexcept {
     if (n_moe_ != 0) return false;
 #if defined(STRATA_GPU_METAL)
     const bool local_elastic = true;
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
       !defined(__HIP_PLATFORM_AMD__)
     const bool local_elastic = dense_vmm_.active() || arch_dense_vram_elastic();
 #else
@@ -1008,7 +1008,7 @@ void Engine::resize_dense_vram(int mib, bool vision_return) {
     dense_elastic_tier1_shed_ = true;
     dense_shed_bytes_ = 0;
     return;
-#elif !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
+#elif (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
       !defined(__HIP_PLATFORM_AMD__)
     if (is_restore) {
         const auto t0 = std::chrono::steady_clock::now();

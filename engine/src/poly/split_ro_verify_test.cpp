@@ -102,7 +102,7 @@ void test_env_and_override() {
     constexpr const char* kEnv = "STRATA_POLY_SPLIT_RO_VERIFY";
     ScopedEnv guard(kEnv);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     const bool expected_env = parse_split_ro_verify_env(std::getenv(kEnv));
 #else
     const bool expected_env = false;

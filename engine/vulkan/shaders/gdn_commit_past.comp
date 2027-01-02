@@ -1,0 +1,30 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer PAST { float past[]; };
+layout(set = 0, binding = 1) buffer RAW { float raw[]; };
+layout(push_constant) uniform PC {
+    uint bp, br;
+    int conv_dim, n_keep, has_path;
+    int p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15;
+} pc;
+int path_row(int step) {
+    if (pc.has_path == 0) return step;
+    int p[16] = int[16](pc.p0, pc.p1, pc.p2, pc.p3, pc.p4, pc.p5, pc.p6, pc.p7,
+                        pc.p8, pc.p9, pc.p10, pc.p11, pc.p12, pc.p13, pc.p14, pc.p15);
+    return p[step];
+}
+void main() {
+    uint ch = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    if (ch >= uint(pc.conv_dim)) return;
+    uint st = (pc.bp >> 2) + ch * 3u;
+    float s0 = past[st], s1 = past[st + 1u], s2 = past[st + 2u];
+    for (int step = 0; step < pc.n_keep; ++step) {
+        int row = path_row(step);
+        s0 = s1;
+        s1 = s2;
+        s2 = raw[(pc.br >> 2) + uint(row * pc.conv_dim) + ch];
+    }
+    past[st] = s0;
+    past[st + 1u] = s1;
+    past[st + 2u] = s2;
+}

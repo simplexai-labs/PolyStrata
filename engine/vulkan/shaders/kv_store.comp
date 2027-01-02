@@ -1,0 +1,54 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer X { float x[]; };
+layout(set = 0, binding = 1) buffer C { uint cache[]; };
+layout(set = 0, binding = 2) buffer S { uint scales[]; };
+layout(set = 0, binding = 3) buffer AT { int atv[]; };
+layout(push_constant) uniform PC {
+    uint bx, bc, bs, bat;
+    int op, n, rows, ring, has_at, pos, rs;
+} pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    int p0 = pc.has_at != 0 ? atv[pc.bat >> 2] : pc.pos;
+    if (pc.op == 0) {
+        uint total = uint(pc.n * pc.rows);
+        if (i >= total) return;
+        int r = int(i) / pc.n;
+        int j = int(i) - r * pc.n;
+        int row = pc.ring > 0 ? (p0 + r) % pc.ring : (p0 + r);
+        store_u16(cache, pc.bc, uint(row * pc.n + j), packHalf2x16(vec2(x[(pc.bx >> 2) + i], 0.0)) & 65535u);
+        return;
+    }
+    // op 1: store_q8
+    int nblk = pc.n / 32;
+    uint total = uint(pc.rows * nblk);
+    uint blk = i;  // one thread per value, groups of 32 cooperate via global id? use one work item per value
+    if (i >= uint(pc.rows * pc.n)) return;
+    int r = int(i) / pc.n;
+    int j = int(i) - r * pc.n;
+    int b = j / 32;
+    int lane = j - b * 32;
+    int row = pc.ring > 0 ? (p0 + r) % pc.ring : (p0 + r);
+    int cs = pc.rs > 0 ? pc.rs : pc.n;
+    int ss = pc.rs > 0 ? (pc.rs >> 5) : nblk;
+    float v = x[(pc.bx >> 2) + i];
+    // serial amax per block: lane 0 scans 32 values (n is modest per launch)
+    if (lane == 0) {
+        float amax = 0.0;
+        for (int t = 0; t < 32; ++t) amax = max(amax, abs(x[(pc.bx >> 2) + uint(r * pc.n + b * 32 + t)]));
+        float d = amax / 127.0;
+        store_u16(scales, pc.bs, uint(row * ss + b), packHalf2x16(vec2(d, 0.0)) & 65535u);
+        float id = d > 0.0 ? 1.0 / d : 0.0;
+        for (int t = 0; t < 32; ++t) {
+            int q = 0;
+            if (amax != 0.0) {
+                float rr = round(x[(pc.bx >> 2) + uint(r * pc.n + b * 32 + t)] * id);
+                q = int(clamp(rr, -127.0, 127.0));
+            }
+            store_u8(cache, pc.bc, uint(row * cs + b * 32 + t), uint(q) & 255u);
+        }
+    }
+}

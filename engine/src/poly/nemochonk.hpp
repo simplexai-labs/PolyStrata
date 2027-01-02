@@ -94,7 +94,7 @@ protected:
     bool pick_guess(Likeliest* out) override { return metal_pick_guess(out); }
 #else
     bool can_record(int n) const override { (void) n; return false; }
-#if !defined(STRATA_GPU_SYCL)
+#if (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     float default_mtp_draw_temp_scale() const noexcept override { return 1.0f; }
     bool pick_guess(Likeliest* out) override;
     void on_draft_picked(int i) override;
@@ -325,7 +325,7 @@ private:
     size_t ro_layer_floats_ = 0;
     int ro_max_rows_ = 0;
     int ro_layers_ = 0;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     void ensure_mtp_leviathan_scratch();
     void* mtp_topk_scratch_ = nullptr;
     int32_t* d_mtp_q_ids_ = nullptr;

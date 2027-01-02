@@ -1,0 +1,61 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer LG { float logits[]; };
+layout(set = 0, binding = 1) buffer OUT { int outv[]; };
+layout(set = 0, binding = 2) buffer MAP { int vocab[]; };
+layout(push_constant) uniform PC {
+    uint bl, bo, bm;
+    int n, rows, has_map;
+} pc;
+shared float part[256];
+shared int idx[256];
+void main() {
+    uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= uint(pc.rows)) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint base = (pc.bl >> 2) + row * uint(pc.n);
+    float m = -3.402823e38;
+    int best = pc.n;
+    for (int i = int(tid); i < pc.n; i += 256) {
+        float v = logits[base + uint(i)];
+        if (v > m || (v == m && i < best)) {
+            m = v;
+            best = i;
+        }
+    }
+    part[tid] = m;
+    idx[tid] = best;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) {
+            if (part[tid + s] > part[tid] || (part[tid + s] == part[tid] && idx[tid + s] < idx[tid])) {
+                part[tid] = part[tid + s];
+                idx[tid] = idx[tid + s];
+            }
+        }
+        barrier();
+    }
+    float mx = part[0];
+    int tok = idx[0];
+    barrier();
+    float sum = 0.0;
+    for (int i = int(tid); i < pc.n; i += 256) {
+        float d = logits[base + uint(i)] - mx;
+        if (d > -20.0) sum += exp(d);
+    }
+    part[tid] = sum;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) part[tid] += part[tid + s];
+        barrier();
+    }
+    if (tid == 0u) {
+        uint o = (pc.bo >> 2) + row * 2u;
+        int idx = tok < pc.n ? tok : 0;
+        outv[o] = pc.has_map != 0 ? vocab[(pc.bm >> 2) + uint(idx)] : idx;
+        float s = part[0];
+        outv[o + 1u] = floatBitsToInt((s > 0.0 && !isinf(s) && !isnan(s)) ? (1.0 / s) : 0.0);
+    }
+}

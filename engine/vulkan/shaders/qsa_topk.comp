@@ -1,0 +1,116 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer SC { float score[]; };
+layout(set = 0, binding = 1) buffer IDS { int sel_ids[]; };
+layout(set = 0, binding = 2) buffer CNT { int sel_count[]; };
+layout(set = 0, binding = 3) buffer AT { int atv[]; };
+layout(push_constant) uniform PC {
+    uint bs, bi, bc, bat;
+    int score_stride, sel_cap, top_blocks, idx_block, rows, has_at, pos;
+} pc;
+shared int hist[256];
+shared int s_a[256];
+shared int s_b[256];
+shared int s_digit;
+shared int s_above;
+uint order_key(float s) {
+    float v = s + 0.0;
+    if (isnan(v)) return 0u;
+    uint b = floatBitsToUint(v);
+    return (b & 0x80000000u) != 0u ? ~b : (b | 0x80000000u);
+}
+void main() {
+    int qi = int(gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x);
+    if (qi >= pc.rows) return;
+    uint tid = gl_LocalInvocationID.x;
+    int p0 = pc.has_at != 0 ? atv[pc.bat >> 2] : pc.pos;
+    int p = p0 + qi;
+    int n_kv = p + 1;
+    int nv = n_kv / pc.idx_block;
+    int n_tail = n_kv - nv * pc.idx_block;
+    uint outb = (pc.bi >> 2) + uint(qi * pc.sel_cap);
+    if (nv <= pc.top_blocks) {
+        if (tid == 0u) sel_count[(pc.bc >> 2) + uint(qi)] = n_kv;
+        for (int j = int(tid); j < n_kv; j += 256) sel_ids[outb + uint(j)] = j;
+        return;
+    }
+    int per = (nv + 255) / 256;
+    int b0 = int(tid) * per;
+    int b1 = (b0 + per < nv) ? (b0 + per) : nv;
+    uint prefix = 0u;
+    int above = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        hist[tid] = 0;
+        barrier();
+        uint hi_mask = (shift == 24) ? 0u : (0xffffffffu << (shift + 8));
+        for (int b = b0; b < b1; ++b) {
+            uint k = order_key(score[(pc.bs >> 2) + uint(qi * pc.score_stride + b)]);
+            if ((k & hi_mask) == (prefix & hi_mask)) atomicAdd(hist[(k >> shift) & 255u], 1);
+        }
+        barrier();
+        if (tid == 0u) {
+            int cum = above, d = 255;
+            for (; d > 0; --d) {
+                if (cum + hist[d] >= pc.top_blocks) break;
+                cum += hist[d];
+            }
+            s_digit = d;
+            s_above = cum;
+        }
+        barrier();
+        prefix |= uint(s_digit) << shift;
+        above = s_above;
+        barrier();
+    }
+    uint thr = prefix;
+    int eq_budget = pc.top_blocks - above;
+    int gt = 0, eq = 0;
+    for (int b = b0; b < b1; ++b) {
+        uint k = order_key(score[(pc.bs >> 2) + uint(qi * pc.score_stride + b)]);
+        if (k > thr) ++gt;
+        else if (k == thr) ++eq;
+    }
+    s_a[tid] = gt;
+    s_b[tid] = eq;
+    barrier();
+    if (tid == 0u) {
+        int ag = 0, ae = 0;
+        for (int i = 0; i < 256; ++i) {
+            int g = s_a[i], e = s_b[i];
+            s_a[i] = ag;
+            s_b[i] = ae;
+            ag += g;
+            ae += e;
+        }
+    }
+    barrier();
+    int my_eq = eq_budget - s_b[tid];
+    if (my_eq < 0) my_eq = 0;
+    if (my_eq > eq) my_eq = eq;
+    int sel_blocks = gt + my_eq;
+    barrier();
+    s_a[tid] = sel_blocks;
+    barrier();
+    if (tid == 0u) {
+        int a = 0;
+        for (int i = 0; i < 256; ++i) {
+            int c = s_a[i];
+            s_a[i] = a;
+            a += c;
+        }
+    }
+    barrier();
+    int wpos = s_a[tid] * pc.idx_block;
+    int eq_left = my_eq;
+    for (int b = b0; b < b1; ++b) {
+        uint k = order_key(score[(pc.bs >> 2) + uint(qi * pc.score_stride + b)]);
+        if (k > thr) {
+            for (int c = 0; c < pc.idx_block; ++c) sel_ids[outb + uint(wpos++)] = b * pc.idx_block + c;
+        } else if (k == thr && eq_left > 0) {
+            --eq_left;
+            for (int c = 0; c < pc.idx_block; ++c) sel_ids[outb + uint(wpos++)] = b * pc.idx_block + c;
+        }
+    }
+    if (int(tid) < n_tail) sel_ids[outb + uint(pc.top_blocks * pc.idx_block + int(tid))] = nv * pc.idx_block + int(tid);
+    if (tid == 0u) sel_count[(pc.bc >> 2) + uint(qi)] = pc.top_blocks * pc.idx_block + n_tail;
+}

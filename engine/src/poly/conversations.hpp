@@ -44,7 +44,7 @@
 #include "spill.hpp"
 
 #ifndef STRATA_POLY_HAVE_DISK_STORE
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
 #define STRATA_POLY_HAVE_DISK_STORE 0
 #else
 #define STRATA_POLY_HAVE_DISK_STORE 1

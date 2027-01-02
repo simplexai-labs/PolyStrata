@@ -52,7 +52,7 @@ void test_override_and_enabled() {
     const bool env_is_one = parse_split_dflash2_env(raw);
 
     split_dflash2_override(-1);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     check(split_dflash2_enabled() == env_is_one, "CUDA/HIP override(-1) matches env");
     if (raw == nullptr) {
         check(!split_dflash2_enabled(), "CUDA/HIP default OFF when unset");
@@ -69,7 +69,7 @@ void test_override_and_enabled() {
     check(!split_dflash2_enabled(), "override(0) disables across all backends");
 
     split_dflash2_override(-1);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     check(split_dflash2_enabled() == env_is_one, "CUDA/HIP override(-1) restores env");
 #else
     check(!split_dflash2_enabled(), "Metal/SYCL override(-1) stays disabled after reset");

@@ -14,7 +14,7 @@
 #include "shared_hn_scratch.hpp"
 #include "strata/poly/vmm_rollback.hpp"
 #include "vram_physical.hpp"
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
 #include "canon_wkey.hpp"
 #endif
 #if defined(STRATA_GPU_METAL)
@@ -2099,7 +2099,7 @@ void Engine::copy_seq(int from, int to, int64_t max_rows) {
 #endif
         OnCard here(device_, split_);
         flush_pending_arch_state();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         prof_scope.attach_stream(cs(st_));
 #endif
         const int home = bound_;
@@ -2229,7 +2229,7 @@ bool Engine::parse_cuda_copy_seq_batch_env(const char* raw) noexcept {
 }
 
 bool Engine::cuda_copy_seq_batch_enabled() noexcept {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN)) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
     return false;
 #else
     if (const char* v = strata::poly::env::env_nonempty_str("STRATA_POLY_CUDA_COPY_SEQ_BATCH"))
@@ -2269,7 +2269,7 @@ double Engine::default_dcut_min_slope() const noexcept {
     const int milli = std::max(1, static_cast<int>(slope * 1000.0 + 0.5));
     cached_milli[dev].store(milli, std::memory_order_relaxed);
     return static_cast<double>(milli) / 1000.0;
-#elif !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+#elif !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN)) && !defined(STRATA_USE_HIP) && \
     !defined(GGML_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
     return cuda_detail::resolve_cuda_default_dcut_min_slope(cuda_detail::active_cuda_tier_defaults(),
                                                             cuda_detail::cuda_autotune_enabled());
@@ -2376,7 +2376,7 @@ void Engine::copy_seq_many(int from, const std::vector<int>& dsts) {
 #endif
     OnCard here(device_, split_);
     flush_pending_arch_state();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     prof_scope.attach_stream(cs(st_));
 #endif
     const int home = bound_;
@@ -2873,7 +2873,7 @@ void Engine::drop_state_baking_recordings() {
 }
 
 void Engine::drop_non_indirect_recordings_impl(bool state_baking_only) {
-#if defined(STRATA_GPU_SYCL)
+#if (defined(STRATA_GPU_SYCL) || defined(STRATA_GPU_VULKAN))
     (void) state_baking_only;
     drop_all_recordings();
 #elif !defined(STRATA_GPU_METAL)
@@ -3080,7 +3080,7 @@ void Engine::demote_kv(bool force) {
             dxgi_reclaim_.note_reclaim(snap_before.dxgi_valid, snap_before.dxgi_usage_bytes, had_exp - now_exp);
         }
         held_is_budget();
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         if (!vram_physical_) {
             const int64_t shrink_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -3190,7 +3190,7 @@ void Engine::demote_kv(bool force) {
             (e->prompt_lends_ && !e->prompt_lent_) || (e->work_map_.base != 0 && !e->work_lent_);
         c.carry_mapped = e->carry_lent_;
         c.lend_mapped = !e->lent_maps_.empty();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         c.cuda_agg_cut = e->cuda_agg_cut_;
         c.cuda_agg_mapped = e->cuda_agg_lent_;
 #endif
@@ -3201,7 +3201,7 @@ void Engine::demote_kv(bool force) {
         e->prompt_cut_ = c.prompt_cut;
         e->carry_cut_ = c.carry_cut;
         e->lend_cut_ = c.lend_cut;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
         e->cuda_agg_cut_ = c.cuda_agg_cut;
 #endif
     };
@@ -3249,14 +3249,14 @@ void Engine::demote_kv(bool force) {
             const size_t remaining = sum_unlent_cuts(cuts);
             if (remaining == 0) continue;
             OnCard here(e->device_, e->split_);
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             if (!e->vram_physical_ && e->wddm_hyst_.in_shrink_cooldown(now_ms)) continue;
             const uint64_t shrink_seq_before = e->wddm_hyst_.shrink_seq();
 #endif
             size_t grow = compute_post_demote_cut_grow(remaining, e->reclaimable_cache_headroom());
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
             if (!e->vram_physical_ && grow > 0) {
                 grow = e->wddm_hyst_.filter_grow_bytes(now_ms, grow);
             }
@@ -3270,7 +3270,7 @@ void Engine::demote_kv(bool force) {
                 if (!e->pool_on_ || !e->pool_claimed_) {
                     e->dxgi_reclaim_.note_alloc(actual_grow);
                 }
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
                 if (!e->vram_physical_ && e->wddm_hyst_.shrink_seq() == shrink_seq_before) {
                     e->wddm_hyst_.note_grow(now_ms, actual_grow);
                 }
@@ -3357,7 +3357,7 @@ bool Engine::promote_kv() {
 
 size_t Engine::trim_kv(int64_t end) {
     PhaseProfScope prof_scope(ProfPhase::KvTransfer, ProfQueue::Main, 0, !recording_);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && (!defined(STRATA_GPU_SYCL) && !defined(STRATA_GPU_VULKAN))
     if (STRATA_PHASE_PROF_UNLIKELY(phase_prof_enabled())) {
         OnCard here(device_, split_);
         prof_scope.attach_stream(cs(st_));

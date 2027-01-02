@@ -1,0 +1,55 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vk_common.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer X { float x_io[]; };
+layout(set = 0, binding = 1) buffer DL { float delta[]; };
+layout(set = 0, binding = 2) buffer DK { float one_plus_dk[]; };
+layout(set = 0, binding = 3) buffer GM { float gamma_eff[]; };
+layout(push_constant) uniform PC {
+    uint bx, bdl, bdk, bgm;
+    int n_embd, hc, rows, match;
+    float eps;
+} pc;
+shared float part[32];
+shared float red;
+float block_sum(float v, uint tid) {
+    v = subgroup_sum(v);
+    if (subgroupElect()) part[gl_SubgroupID] = v;
+    barrier();
+    float t = (gl_SubgroupID == 0u && gl_SubgroupInvocationID < gl_NumSubgroups) ? part[gl_SubgroupInvocationID] : 0.0;
+    if (gl_SubgroupID == 0u) t = subgroup_sum(t);
+    if (tid == 0u) red = t;
+    barrier();
+    float r = red;
+    barrier();
+    return r;
+}
+void main() {
+    uint b = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (b >= uint(pc.rows * pc.hc)) return;
+    uint tid = gl_LocalInvocationID.x;
+    int t = int(b) / pc.hc;
+    int c = int(b) - t * pc.hc;
+    uint row_off = uint(t * pc.hc * pc.n_embd + c * pc.n_embd);
+    uint w_off = uint(c * pc.n_embd);
+    float d_scale = 1.0;
+    if (pc.match != 0) {
+        float ss_x = 0.0, ss_d = 0.0;
+        for (int d = int(tid); d < pc.n_embd; d += 256) {
+            float xv = x_io[(pc.bx >> 2) + row_off + uint(d)];
+            float dv = delta[(pc.bdl >> 2) + row_off + uint(d)];
+            ss_x += xv * xv;
+            ss_d += dv * dv;
+        }
+        float rms_x = sqrt(block_sum(ss_x, tid) / float(pc.n_embd) + pc.eps);
+        float rms_d = sqrt(block_sum(ss_d, tid) / float(pc.n_embd) + pc.eps);
+        d_scale = rms_x / rms_d;
+    }
+    for (int d = int(tid); d < pc.n_embd; d += 256) {
+        uint i = (pc.bx >> 2) + row_off + uint(d);
+        float dv = delta[(pc.bdl >> 2) + row_off + uint(d)] * d_scale;
+        x_io[i] = one_plus_dk[(pc.bdk >> 2) + w_off + uint(d)] * x_io[i] +
+                  gamma_eff[(pc.bgm >> 2) + w_off + uint(d)] * dv;
+    }
+}
