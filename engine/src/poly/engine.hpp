@@ -16,6 +16,7 @@
 
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
 #include "bulk_pin_mirror.hpp"
+#include "cuda_hybrid_cold_split.hpp"
 #endif
 #include "batch_df2_policy.hpp"
 #include "bco_fold_last.hpp"
@@ -4713,6 +4714,36 @@ protected:
     void** d_tab_ = nullptr;                      ///< a call's table: the layer's slots and its staged experts
     FarFetch* d_fetch_ = nullptr;
     int* d_nfetch_ = nullptr;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+    // Graph-capturable hybrid CPU + GPU-PCIe parallel cold-expert split during partial-VRAM decode & batch.
+    bool hybrid_cold_ready_ = false;
+    bool hybrid_cold_pre_rung_ = false;
+    int hybrid_cold_pre_rung_stage_ = 0;
+    size_t hybrid_cold_stride_ = 0;
+    size_t hybrid_cold_captured_bytes_ = 0;
+    HybridColdCostModel hybrid_cold_cost_{};
+    void* hc_st_ = nullptr;                       ///< side stream overlapping hybrid_far_pull with moe_shared
+    void* ev_hc_fork_ = nullptr;                  ///< fork event: st_ -> hc_st_ after hybrid_bell_plan_and_ring
+    void* ev_hc_join_ = nullptr;                  ///< join event: hc_st_ -> st_ before poly_moe_fused_run
+    void** d_hybrid_gu_ = nullptr;                ///< per (layer, expert): device-accessible [gate|up] pointer
+    void** d_hybrid_d_ = nullptr;                 ///< per (layer, expert): device-accessible [down] pointer
+    HybridColdFetch* d_hybrid_fetch_ = nullptr;   ///< per-layer PCIe pull descriptors (<= kHybridColdMaxStage)
+    std::vector<const void*> h_hybrid_gu_;
+    std::vector<const void*> h_hybrid_d_;
+    void init_hybrid_cold_split();
+    int hybrid_cold_max_stage(const Layer& L, int n, bool defer_active) const noexcept;
+    bool hybrid_cold_pre_ring(Layer& L, int il, int n, bool defer_active, const void* const* table,
+                              int skip_from, const float* esc_dev);
+    bool hybrid_cold_consume_or_ring(Layer& L, int il, int n, bool defer_active, bool pre_rung, int rr,
+                                     const void* const*& table);
+    void sync_hybrid_cold_stream() noexcept;
+    void reset_hybrid_cold_pre_rung() noexcept;
+    void on_hybrid_cold_stage_shrink();
+#else
+    void sync_hybrid_cold_stream() noexcept {}
+    void reset_hybrid_cold_pre_rung() noexcept {}
+    void on_hybrid_cold_stage_shrink() { invalidate_card_moe_graphs(); }
+#endif
     int32_t* d_use_ = nullptr;                    ///< per (layer, expert): picks of calls routed on the card
     std::vector<int32_t> h_use_;
     int32_t* d_win_ids_ = nullptr;                ///< per (layer, row, slot): deferred speculative window picks

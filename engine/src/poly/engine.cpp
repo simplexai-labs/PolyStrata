@@ -1611,7 +1611,9 @@ void free_bulk_pin_slab(BulkPinSlab& s) noexcept {
     std::free(s.base);
 #endif
     s.base = nullptr;
+    s.dev_base = nullptr;
     s.bytes = 0;
+    s.mapped = false;
     s.win_valloc = false;
 }
 
@@ -1792,6 +1794,9 @@ Engine::~Engine() {
     // synchronizing any streams so teardown never deadlocks or aborts the GPU/rocBLAS context.
     if (bell_pending_) bell_unwind();
     if (side_st_) cudaStreamSynchronize(cs(side_st_));
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+    if (hc_st_) cudaStreamSynchronize(cs(hc_st_));
+#endif
     if (swap_st_) cudaStreamSynchronize(cs(swap_st_));
     if (up_) cudaStreamSynchronize(cs(up_));
     if (rs_) cudaStreamSynchronize(cs(rs_));
@@ -2101,6 +2106,18 @@ Engine::~Engine() {
     }
     if (swap_st_) cudaStreamDestroy(cs(swap_st_));
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+    if (ev_hc_fork_) {
+        cudaEventDestroy((cudaEvent_t) ev_hc_fork_);
+        ev_hc_fork_ = nullptr;
+    }
+    if (ev_hc_join_) {
+        cudaEventDestroy((cudaEvent_t) ev_hc_join_);
+        ev_hc_join_ = nullptr;
+    }
+    if (hc_st_) {
+        cudaStreamDestroy(cs(hc_st_));
+        hc_st_ = nullptr;
+    }
     if (save_st_) {
         cudaStreamDestroy(cs(save_st_));
         save_st_ = nullptr;
@@ -5441,6 +5458,7 @@ void Engine::invalidate_card_moe_graphs() {
         }
     }
     if (gone.empty()) return;
+    sync_hybrid_cold_stream();
     sync_st("card_moe graphs");
     graphs_.erase(std::remove_if(graphs_.begin(), graphs_.end(), [&](void* g) { return gone.count(g) > 0; }),
                   graphs_.end());
@@ -11061,6 +11079,7 @@ void Engine::widen_stage(bool two_layers, size_t max_wide_bytes) {
         return;
     }
     if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert staging buffer");
+    sync_hybrid_cold_stream();
     sync_st("the expert staging buffer");
 #if defined(STRATA_GPU_METAL)
     metal_stage_drain();
@@ -11175,6 +11194,7 @@ void Engine::narrow_stage() {
     if (!stage_lent_ && stage_cut_ == 0) return;
     if (stage_lent_) {
         if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert staging buffer");
+        sync_hybrid_cold_stream();
         sync_st("the expert staging buffer");
 #if defined(STRATA_GPU_METAL)
         metal_stage_drain();
@@ -11188,6 +11208,7 @@ void Engine::narrow_stage() {
         ring_il_ = -1;
         for (Ahead& g : ahead_) g.il = -1;
         stage_lent_ = false;
+        on_hybrid_cold_stage_shrink();
     }
     if ((exp_ || slab_experts_enabled()) && stage_cut_ > 0) {
         const size_t grow = std::min(stage_cut_, reclaimable_cache_headroom());
@@ -11242,6 +11263,7 @@ void Engine::lend_stage_for_decode() {
     }
     if (missing_bytes == 0) return;
     if (up_) ck(cudaStreamSynchronize(cs(up_)), "stage decode lend");
+    sync_hybrid_cold_stream();
     sync_st("stage decode lend");
     drop_ring_next();
     staged_il_ = -1;
@@ -11258,6 +11280,7 @@ void Engine::lend_stage_for_decode() {
     }
     stage_bytes_ = stage_decode_floor_;
     stage_decode_lent_ = true;
+    on_hybrid_cold_stage_shrink();
     const size_t grow = std::min(freed, reclaimable_cache_headroom());
     if (grow > 0) {
         const size_t before_grow = expert_cache_bytes();
@@ -11281,6 +11304,7 @@ void Engine::restore_stage_from_decode() {
     if (recording_) return;
     finish_async_loan_return(true);
     if (up_) ck(cudaStreamSynchronize(cs(up_)), "stage decode restore");
+    sync_hybrid_cold_stream();
     sync_st("stage decode restore");
     drop_ring_next();
     staged_il_ = -1;
@@ -11347,6 +11371,7 @@ void Engine::restore_stage_from_decode() {
         dxgi_reclaim_.note_alloc(stage_map_.mapped - prev_stage);
     stage_bytes_ = stage_narrow_;
     stage_decode_lent_ = false;
+    invalidate_card_moe_graphs();
 #endif
 }
 
@@ -11864,6 +11889,7 @@ void Engine::end_read(bool allow_refill) {
                 }
                 if (!all_cached() && missing_bytes > reclaim) {
                     ck(cudaStreamSynchronize(cs(up_)), "stage decode lend");
+                    sync_hybrid_cold_stream();
                     sync_st("stage decode lend");
                     drop_ring_next();
                     staged_il_ = -1;
@@ -11881,6 +11907,7 @@ void Engine::end_read(bool allow_refill) {
                         stage_bytes_ = stage_decode_floor_;
                         stage_decode_lent_ = true;
                         unmapped_any = true;
+                        on_hybrid_cold_stage_shrink();
                     }
                 }
             }
@@ -21606,6 +21633,7 @@ bool Engine::moe_card_ring(Layer& L, int il, int n, bool defer_active, bool defe
     (void) L, (void) il, (void) n, (void) defer_active, (void) defer_cur;
     return false;
 #else
+    reset_hybrid_cold_pre_rung();
     if (!bell_ || n < 1 || L.card == 0) return false;
     if (!kernels::native_mmvq_ids_supported((int) L.gu_type) || !kernels::native_mmvq_ids_supported((int) L.u_type) ||
         !kernels::native_mmvq_ids_supported((int) L.d_type) || !route_card(il, n, d_ids_, d_wts_)) {
@@ -21618,6 +21646,10 @@ bool Engine::moe_card_ring(Layer& L, int il, int n, bool defer_active, bool defe
     record_card_moe_picks(il, n, rr);
     const int skip_from = opt_.tail_skip > 0 ? opt_.tail_skip : n_used_;
     const float* esc_dev = opt_.tail_renorm ? expert_route_scale_dev(il) : nullptr;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+    if (hybrid_cold_pre_ring(L, il, n, defer_active, table, skip_from, esc_dev)) {
+    } else
+#endif
     if (defer_active) {
         const int defer_from = defer_cur ? std::min(opt_.defer_rank, n_used_) : n_used_;
         const auto ring = deferred_ring(independent_step_rows());
@@ -21770,29 +21802,34 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     }
     const bool rings = bell_ && n >= 1;
     if (rings) {   // the doorbell: the misses to the host / second card, a token's place under --tail-skip's
-        if (!pre_rung) {
-            record_card_moe_picks(il, n, rr);
-            const int skip_from = opt_.tail_skip > 0 ? opt_.tail_skip : n_used_;
-            const float* esc_dev = opt_.tail_renorm ? expert_route_scale_dev(il) : nullptr;
-            if (defer_active) {
-                const int defer_from = defer_cur ? std::min(opt_.defer_rank, n_used_) : n_used_;
-                const auto ring = deferred_ring(independent_step_rows());
-                ring(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, defer_from, il, xn_, h_x_def_[0],
-                     h_x_def_[1], n_embd_, h_bell_, d_bell_seq_, st_, n, opt_.tail_renorm, esc_dev);
-            } else if (bell_chunk_rows_ > 0 && n > bell_chunk_rows_ && h_bell2_ && d_bell_seq2_) {
-                const int c0 = bell_chunk_rows_, c1 = n - c0;
-                bell_ring(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_,
-                          d_bell_seq_, st_, c0, opt_.tail_renorm, esc_dev);
-                bell_ring(table, d_ids_ + (size_t) c0 * n_used_, d_wts_ + (size_t) c0 * n_used_, n_expert_, n_used_,
-                          skip_from, il, xn_ + (size_t) c0 * n_embd_, h_x_ + (size_t) c0 * n_embd_, n_embd_, h_bell2_,
-                          d_bell_seq2_, st_, c1, opt_.tail_renorm, esc_dev);
-            } else {
-                bell_ring(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_,
-                          d_bell_seq_, st_, n, opt_.tail_renorm, esc_dev);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+        if (!hybrid_cold_consume_or_ring(L, il, n, defer_active, pre_rung, rr, table))
+#endif
+        {
+            if (!pre_rung) {
+                record_card_moe_picks(il, n, rr);
+                const int skip_from = opt_.tail_skip > 0 ? opt_.tail_skip : n_used_;
+                const float* esc_dev = opt_.tail_renorm ? expert_route_scale_dev(il) : nullptr;
+                if (defer_active) {
+                    const int defer_from = defer_cur ? std::min(opt_.defer_rank, n_used_) : n_used_;
+                    const auto ring = deferred_ring(independent_step_rows());
+                    ring(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, defer_from, il, xn_, h_x_def_[0],
+                         h_x_def_[1], n_embd_, h_bell_, d_bell_seq_, st_, n, opt_.tail_renorm, esc_dev);
+                } else if (bell_chunk_rows_ > 0 && n > bell_chunk_rows_ && h_bell2_ && d_bell_seq2_) {
+                    const int c0 = bell_chunk_rows_, c1 = n - c0;
+                    bell_ring(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_,
+                              d_bell_seq_, st_, c0, opt_.tail_renorm, esc_dev);
+                    bell_ring(table, d_ids_ + (size_t) c0 * n_used_, d_wts_ + (size_t) c0 * n_used_, n_expert_, n_used_,
+                              skip_from, il, xn_ + (size_t) c0 * n_embd_, h_x_ + (size_t) c0 * n_embd_, n_embd_, h_bell2_,
+                              d_bell_seq2_, st_, c1, opt_.tail_renorm, esc_dev);
+                } else {
+                    bell_ring(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_,
+                              d_bell_seq_, st_, n, opt_.tail_renorm, esc_dev);
+                }
+                if (!recording_ || direct_) bell_pending_ = true;
             }
-            if (!recording_ || direct_) bell_pending_ = true;
+            table = d_zslots_ + (size_t) il * n_expert_;
         }
-        table = d_zslots_ + (size_t) il * n_expert_;
     } else if (!all_cached()) {   // card_far_: the experts it lacks, from the mirror into the staging buffer first
         staged_il_ = -1;
         ring_il_ = -1;
@@ -22840,6 +22877,8 @@ void Engine::bell_unwind() {
     bell_pending_ = false;
 #else
     if (!h_bell_) {
+        sync_hybrid_cold_stream();
+        reset_hybrid_cold_pre_rung();
         bell_pending_ = false;
         return;
     }
@@ -22847,6 +22886,8 @@ void Engine::bell_unwind() {
     if (h_bell2_) h_bell2_->abort = 1;
     std::atomic_thread_fence(std::memory_order_release);
     if (st_) cudaStreamSynchronize(cs(st_));
+    sync_hybrid_cold_stream();
+    reset_hybrid_cold_pre_rung();
     if (ecard_) ecard_->sync();
     if (d_bell_seq_) {
         if (st_) {

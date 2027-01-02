@@ -254,6 +254,12 @@ void Engine::clear_bulk_pin_mirror() noexcept {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
     free_bulk_pin_slabs(bulk_pin_.slabs);
     bulk_pin_.clear_metadata();
+    hybrid_cold_ready_ = false;
+    hybrid_cold_pre_rung_ = false;
+    hybrid_cold_pre_rung_stage_ = 0;
+    hybrid_cold_captured_bytes_ = 0;
+    h_hybrid_gu_.clear();
+    h_hybrid_d_.clear();
 #endif
     bulk_pin_direct_active_ = false;
 }
@@ -1447,8 +1453,40 @@ void Engine::build_mirror() {
         const char* fail_msg = nullptr;
         size_t fail_slab = 0;
         size_t fail_bytes = 0;
+        bool try_map_slabs = false;
+#if !defined(_WIN32) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+        {
+            int unified_dev = 0;
+            if (!cuda_detail::cuda_hw_topo(device_).is_wddm &&
+                cudaDeviceGetAttribute(&unified_dev, cudaDevAttrUnifiedAddressing, device_) == cudaSuccess &&
+                unified_dev != 0) {
+                try_map_slabs = true;
+            } else {
+                (void) cudaGetLastError();
+            }
+        }
+#endif
         for (size_t s = 0; s < slabs.size(); ++s) {
-            const cudaError_t err = cudaHostRegister(slabs[s].base, slabs[s].bytes, cudaHostRegisterPortable);
+            cudaError_t err = cudaErrorUnknown;
+            bool slab_mapped = false;
+            if (try_map_slabs) {
+                err = cudaHostRegister(slabs[s].base, slabs[s].bytes,
+                                       cudaHostRegisterPortable | cudaHostRegisterMapped);
+                if (err == cudaSuccess) {
+                    void* dev_p = nullptr;
+                    if (cudaHostGetDevicePointer(&dev_p, slabs[s].base, 0) == cudaSuccess && dev_p != nullptr) {
+                        slabs[s].dev_base = dev_p;
+                        slab_mapped = true;
+                    } else {
+                        (void) cudaGetLastError();
+                    }
+                } else {
+                    (void) cudaGetLastError();
+                    err = cudaHostRegister(slabs[s].base, slabs[s].bytes, cudaHostRegisterPortable);
+                }
+            } else {
+                err = cudaHostRegister(slabs[s].base, slabs[s].bytes, cudaHostRegisterPortable);
+            }
             if (err != cudaSuccess) {
                 fail_msg = cudaGetErrorString(err);
                 (void) cudaGetLastError();
@@ -1468,6 +1506,7 @@ void Engine::build_mirror() {
                 break;
             }
             slabs[s].registered = true;
+            slabs[s].mapped = slab_mapped;
             ++n_registered;
         }
         const double pin_ms = ms_since(t_pin);
@@ -1507,12 +1546,26 @@ void Engine::build_mirror() {
         bulk_pin_.n_expert = n_expert_;
         bulk_pin_.gu_of.assign(layers_.size() * ne, nullptr);
         bulk_pin_.d_of.assign(layers_.size() * ne, nullptr);
+        bulk_pin_.dev_gu_of.assign(layers_.size() * ne, nullptr);
+        bulk_pin_.dev_d_of.assign(layers_.size() * ne, nullptr);
+        bulk_pin_.any_mapped = false;
         for (const BulkPinLayerPlan& lp : plan.layers) {
             if (!bulk_pin_layer_registered(lp, used_slabs)) continue;
+            const BulkPinSlab& gu_sb = slabs[(size_t) lp.gu_slab];
+            const BulkPinSlab& d_sb = slabs[(size_t) lp.d_slab];
+            const bool layer_mapped = gu_sb.mapped && d_sb.mapped &&
+                                      gu_sb.dev_base != nullptr && d_sb.dev_base != nullptr;
             for (size_t pos = 0; pos < lp.experts.size(); ++pos) {
                 const size_t idx = (size_t) lp.il * ne + (size_t) lp.experts[pos];
-                bulk_pin_.gu_of[idx] = slabs[(size_t) lp.gu_slab].base + lp.gu_off + pos * lp.gu_step;
-                bulk_pin_.d_of[idx] = slabs[(size_t) lp.d_slab].base + lp.d_off + pos * lp.d_bytes;
+                bulk_pin_.gu_of[idx] = gu_sb.base + lp.gu_off + pos * lp.gu_step;
+                bulk_pin_.d_of[idx] = d_sb.base + lp.d_off + pos * lp.d_bytes;
+                if (layer_mapped) {
+                    bulk_pin_.dev_gu_of[idx] =
+                        static_cast<const uint8_t*>(gu_sb.dev_base) + lp.gu_off + pos * lp.gu_step;
+                    bulk_pin_.dev_d_of[idx] =
+                        static_cast<const uint8_t*>(d_sb.dev_base) + lp.d_off + pos * lp.d_bytes;
+                    bulk_pin_.any_mapped = true;
+                }
             }
         }
         bulk_pin_.slabs = std::move(slabs);
@@ -1541,6 +1594,7 @@ void Engine::build_mirror() {
                          (double) bulk_pin_.total_bytes / (double) (size_t(1) << 30), bulk_pin_.slabs.size(),
                          ms_since(t0), fill_ms, pin_ms);
         }
+        init_hybrid_cold_split();
     };
     if (!auto_win_persist && bulk_pin_mirror_enabled()) {
         build_bulk_pin_mirror();
@@ -2465,6 +2519,401 @@ void Engine::build_mirror() {
     prefetch_k_ = kAheadGuesses;   // moe_router() scores the next layer's router
 #endif
 }
+
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+void Engine::init_hybrid_cold_split() {
+    hybrid_cold_ready_ = false;
+    hybrid_cold_pre_rung_ = false;
+    hybrid_cold_pre_rung_stage_ = 0;
+    hybrid_cold_captured_bytes_ = 0;
+#if !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+    if (!cuda_hybrid_cold_enabled()) return;
+    if (all_cached() || split_ || ecard_ || opt_.dump || !h_bell_ || !stage_ || !d_tab_ || !d_nfetch_ ||
+        !zero_slot_ || n_expert_ <= 0 || n_layer_ <= 0 || slot_max_ == 0 || !workers_) {
+        return;
+    }
+    // Restrict hybrid cold split strictly to immutable bulk-pinned slabs (never mutable mirror_of_
+    // buffers, and never concurrent with vram_ahead() uploads to stage_).
+    if (!bulk_pin_.any_mapped || ahead_slots_ != 0) return;
+
+    hybrid_cold_stride_ = (slot_max_ + 4095u) / 4096u * 4096u;
+    if (hybrid_cold_stride_ == 0 || stage_bytes_ < hybrid_cold_stride_) return;
+
+    const size_t table_n = static_cast<size_t>(n_layer_) * static_cast<size_t>(n_expert_);
+    if (!d_hybrid_gu_) d_hybrid_gu_ = (void**) dmalloc(table_n * sizeof(void*), "hybrid cold gu table");
+    if (!d_hybrid_d_) d_hybrid_d_ = (void**) dmalloc(table_n * sizeof(void*), "hybrid cold d table");
+    if (!d_hybrid_fetch_) {
+        d_hybrid_fetch_ = (HybridColdFetch*) dmalloc(
+            static_cast<size_t>(kHybridColdMaxStage) * sizeof(HybridColdFetch), "hybrid cold fetch");
+    }
+
+    h_hybrid_gu_.assign(table_n, nullptr);
+    h_hybrid_d_.assign(table_n, nullptr);
+    size_t n_mapped_cold = 0;
+    size_t n_total_cold = 0;
+    size_t bytes_sum = 0;
+    size_t bytes_cnt = 0;
+    struct ColdProbeItem {
+        int il;
+        int e;
+    };
+    std::vector<ColdProbeItem> probe_items;
+    probe_items.reserve(96);
+    int probe_gu_type = -1, probe_u_type = -1, probe_d_type = -1;
+    size_t probe_gu2 = 0, probe_d_bytes = 0;
+
+    for (int il = 0; il < n_layer_; ++il) {
+        const Layer& L = layers_[(size_t) il];
+        if (!L.moe_cache || L.mxfp8_slots) continue;
+        const size_t eb = L.gu2() + L.d_bytes;
+        if (eb == 0 || eb > hybrid_cold_stride_) continue;
+        bytes_sum += eb;
+        ++bytes_cnt;
+        int taken_this_layer = 0;
+        for (int e = 0; e < n_expert_; ++e) {
+            const size_t idx = (size_t) il * (size_t) n_expert_ + (size_t) e;
+            const void* gu_p = bulk_pin_.dev_gu(il, e);
+            const void* d_p = bulk_pin_.dev_d(il, e);
+            h_hybrid_gu_[idx] = gu_p;
+            h_hybrid_d_[idx] = d_p;
+            if (!L.slot[(size_t) e]) {
+                ++n_total_cold;
+                if (gu_p && d_p) {
+                    ++n_mapped_cold;
+                    // Sample earliest slabs first (evicted from CPU L3 by later slab copies),
+                    // matching identical quant types and byte sizes for both GPU pull and CPU probes.
+                    if (probe_items.size() < 96u && taken_this_layer < 6) {
+                        if (probe_gu_type < 0) {
+                            probe_gu_type = (int) L.gu_type;
+                            probe_u_type = (int) L.u_type;
+                            probe_d_type = (int) L.d_type;
+                            probe_gu2 = L.gu2();
+                            probe_d_bytes = L.d_bytes;
+                        }
+                        if ((int) L.gu_type == probe_gu_type && (int) L.u_type == probe_u_type &&
+                            (int) L.d_type == probe_d_type && L.gu2() == probe_gu2 && L.d_bytes == probe_d_bytes) {
+                            probe_items.push_back({il, e});
+                            ++taken_this_layer;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (n_mapped_cold == 0 || bytes_cnt == 0) return;
+
+    h2d(d_hybrid_gu_, h_hybrid_gu_.data(), table_n * sizeof(void*));
+    h2d(d_hybrid_d_, h_hybrid_d_.data(), table_n * sizeof(void*));
+    sync_st("hybrid cold tables");
+
+    if (h2d_gbps_ <= 0.0) h2d_gbps_ = probe_h2d_gbps();
+    const size_t avg_expert_bytes = bytes_sum / bytes_cnt;
+
+    if (!hc_st_) {
+        cudaStream_t s = nullptr;
+        if (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) == cudaSuccess) hc_st_ = s;
+        else (void) cudaGetLastError();
+    }
+    if (!ev_hc_fork_) {
+        cudaEvent_t ev = nullptr;
+        if (cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) == cudaSuccess) ev_hc_fork_ = ev;
+        else (void) cudaGetLastError();
+    }
+    if (!ev_hc_join_) {
+        cudaEvent_t ev = nullptr;
+        if (cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) == cudaSuccess) ev_hc_join_ = ev;
+        else (void) cudaGetLastError();
+    }
+
+    size_t safe_stage = stage_bytes_;
+    if (stage_narrow_ > 0) safe_stage = std::min(safe_stage, stage_narrow_);
+    if (stage_lend_decode_ && stage_decode_floor_ > 0) safe_stage = std::min(safe_stage, stage_decode_floor_);
+
+    // 1. Direct GPU hardware timing of hybrid_far_pull_kernel (< 1 ms, immune to host CPU load).
+    double measured_pull_us = 0.0;
+    const int probe_slots =
+        static_cast<int>(std::min<size_t>({safe_stage / hybrid_cold_stride_, probe_items.size(), size_t(4)}));
+    if (probe_slots >= 1 && hc_st_ && probe_gu2 > 0 && probe_d_bytes > 0) {
+        std::vector<HybridColdFetch> h_pf((size_t) probe_slots);
+        int valid_pf = 0;
+        for (int i = 0; i < probe_slots; ++i) {
+            const ColdProbeItem& it = probe_items[(size_t) i];
+            const size_t idx = (size_t) it.il * (size_t) n_expert_ + (size_t) it.e;
+            if (!h_hybrid_gu_[idx] || !h_hybrid_d_[idx]) continue;
+            h_pf[(size_t) valid_pf].gu_src = h_hybrid_gu_[idx];
+            h_pf[(size_t) valid_pf].d_src = h_hybrid_d_[idx];
+            h_pf[(size_t) valid_pf].dst = stage_ + (size_t) valid_pf * hybrid_cold_stride_;
+            ++valid_pf;
+        }
+        if (valid_pf >= 1) {
+            cudaEvent_t ev0 = nullptr, ev1 = nullptr;
+            if (cudaEventCreate(&ev0) == cudaSuccess && cudaEventCreate(&ev1) == cudaSuccess) {
+                if (cudaMemcpyAsync(d_hybrid_fetch_, h_pf.data(), (size_t) valid_pf * sizeof(HybridColdFetch),
+                                    cudaMemcpyHostToDevice, cs(hc_st_)) == cudaSuccess &&
+                    cudaMemcpyAsync(d_nfetch_, &valid_pf, sizeof(int), cudaMemcpyHostToDevice, cs(hc_st_)) ==
+                        cudaSuccess) {
+                    hybrid_far_pull(d_hybrid_fetch_, d_nfetch_, valid_pf, probe_gu2, probe_d_bytes, hc_st_);
+                    std::vector<double> pull_samples;
+                    for (int rep = 0; rep < 5; ++rep) {
+                        if (cudaEventRecord(ev0, cs(hc_st_)) != cudaSuccess) break;
+                        hybrid_far_pull(d_hybrid_fetch_, d_nfetch_, valid_pf, probe_gu2, probe_d_bytes, hc_st_);
+                        if (cudaEventRecord(ev1, cs(hc_st_)) != cudaSuccess) break;
+                        if (cudaEventSynchronize(ev1) != cudaSuccess) break;
+                        float ms = 0.0f;
+                        if (cudaEventElapsedTime(&ms, ev0, ev1) == cudaSuccess && ms > 0.0f) {
+                            pull_samples.push_back((double(ms) * 1000.0) / double(valid_pf));
+                        }
+                    }
+                    if (!pull_samples.empty()) {
+                        std::sort(pull_samples.begin(), pull_samples.end());
+                        measured_pull_us = pull_samples[pull_samples.size() / 2];
+                    }
+                } else {
+                    (void) cudaGetLastError();
+                }
+            } else {
+                (void) cudaGetLastError();
+            }
+            if (ev0) cudaEventDestroy(ev0);
+            if (ev1) cudaEventDestroy(ev1);
+            int zero_nf = 0;
+            (void) cudaMemcpyAsync(d_nfetch_, &zero_nf, sizeof(int), cudaMemcpyHostToDevice, cs(hc_st_));
+            (void) cudaStreamSynchronize(cs(hc_st_));
+        }
+    }
+
+    // 2. Interleaved cold-DRAM CPU micro-probe (< 15 ms): stream distinct cold experts across early
+    // slabs in interleaved (1x1, 4x1, 1x4) triplets so all three shapes experience identical host
+    // CPU load and never reuse L3-cached weights during timed iterations.
+    double t_1x1_us = 200.0;
+    double t_1x4_us = 320.0;
+    double t_4x1_us = 760.0;
+    if (!probe_items.empty() && n_embd_ > 0 && n_ff_exp_ > 0) {
+        std::vector<float> px((size_t) 4 * (size_t) n_embd_, 0.05f);
+        std::vector<float> pout((size_t) 4 * (size_t) n_embd_, 0.0f);
+        auto make_cpu_job = [&](const ColdProbeItem& it, int row) -> CpuExpert {
+            const Layer& PL = layers_[(size_t) it.il];
+            const size_t eu = static_cast<size_t>(it.e);
+            const float gs = PL.h_s_gate.empty() ? 1.f : PL.h_s_gate[eu];
+            const float us = PL.h_s_up.empty() ? 1.f : PL.h_s_up[eu];
+            if (const uint8_t* bg = bulk_pin_gu(it.il, it.e))
+                return {bg, bg + PL.gu_bytes, bulk_pin_d(it.il, it.e), 0.25f, row, gs, us};
+            return {PL.exp_gate + eu * PL.gu_stride, PL.exp_up + eu * PL.u_stride,
+                    PL.exp_down + eu * PL.d_bytes, 0.25f, row, gs, us};
+        };
+        auto run_one = [&](const Layer& PL, int il_ref, CpuExpert* jobs, int n_jobs, int rows) -> double {
+            const Clock::time_point ts = Clock::now();
+            cpu_experts(*workers_, jobs, n_jobs, rows, (int) PL.gu_type, (int) PL.u_type, (int) PL.d_type,
+                        n_embd_, n_ff_exp_, px.data(), clamp_exp_[(size_t) il_ref], gelu_, pout.data(),
+                        nullptr, nullptr, nullptr, situ_beta_, situ_lb_);
+            return ms_since(ts) * 1000.0;
+        };
+        auto median_of = [](std::vector<double>& v, double fallback) -> double {
+            if (v.empty()) return fallback;
+            std::sort(v.begin(), v.end());
+            return v[v.size() / 2];
+        };
+
+        // Warm up workers on item 0 (discarded).
+        {
+            CpuExpert wj[1] = {make_cpu_job(probe_items[0], 0)};
+            (void) run_one(layers_[(size_t) probe_items[0].il], probe_items[0].il, wj, 1, 1);
+        }
+        size_t cursor = std::min<size_t>(1, probe_items.size() - 1);
+
+        std::vector<double> u1x1, u4x1, u1x4;
+        for (int round = 0; round < 7 && cursor < probe_items.size(); ++round) {
+            // 1 expert x 1 tok
+            {
+                const ColdProbeItem& it = probe_items[cursor++];
+                CpuExpert j[1] = {make_cpu_job(it, 0)};
+                u1x1.push_back(run_one(layers_[(size_t) it.il], it.il, j, 1, 1));
+            }
+            // 4 distinct experts x 1 tok
+            if (cursor + 4u <= probe_items.size()) {
+                const ColdProbeItem& it0 = probe_items[cursor];
+                CpuExpert j[4] = {make_cpu_job(probe_items[cursor], 0), make_cpu_job(probe_items[cursor + 1u], 0),
+                                  make_cpu_job(probe_items[cursor + 2u], 0), make_cpu_job(probe_items[cursor + 3u], 0)};
+                u4x1.push_back(run_one(layers_[(size_t) it0.il], it0.il, j, 4, 1));
+                cursor += 4u;
+            }
+            // 1 distinct expert x 4 tok
+            if (cursor < probe_items.size()) {
+                const ColdProbeItem& it = probe_items[cursor++];
+                CpuExpert j[4] = {make_cpu_job(it, 0), make_cpu_job(it, 1),
+                                  make_cpu_job(it, 2), make_cpu_job(it, 3)};
+                u1x4.push_back(run_one(layers_[(size_t) it.il], it.il, j, 4, 4));
+            }
+        }
+        t_1x1_us = median_of(u1x1, 200.0);
+        t_4x1_us = median_of(u4x1, t_1x1_us * 3.6);
+        t_1x4_us = median_of(u1x4, t_1x1_us * 1.45);
+    }
+
+    hybrid_cold_cost_ =
+        build_hybrid_cold_cost_model(h2d_gbps_, avg_expert_bytes, t_1x1_us, t_1x4_us, t_4x1_us, measured_pull_us);
+    if (hybrid_cold_cost_.gpu_pcie_us == 0u) return;
+
+    hybrid_cold_ready_ = true;
+    const int eff_max = (int) std::min<size_t>(safe_stage / hybrid_cold_stride_, (size_t) kHybridColdMaxStage);
+    std::fprintf(stderr,
+                 "strata-poly: hybrid cold split ready: %zu/%zu mapped cold experts (bulk-pin), PCIe=%.1f GB/s "
+                 "(pull=%u us/exp), CPU=(fixed=%u us, exp=%u us, tok=%u us), max_stage=%d\n",
+                 n_mapped_cold, n_total_cold, h2d_gbps_,
+                 hybrid_cold_cost_.gpu_pcie_us, hybrid_cold_cost_.cpu_fixed_us,
+                 hybrid_cold_cost_.cpu_exp_us, hybrid_cold_cost_.cpu_tok_us, eff_max);
+#endif
+}
+
+void Engine::sync_hybrid_cold_stream() noexcept {
+#if !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+    if (hc_st_) (void) cudaStreamSynchronize(cs(hc_st_));
+#endif
+}
+
+void Engine::reset_hybrid_cold_pre_rung() noexcept {
+    hybrid_cold_pre_rung_ = false;
+    hybrid_cold_pre_rung_stage_ = 0;
+}
+
+void Engine::on_hybrid_cold_stage_shrink() {
+#if !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+    sync_hybrid_cold_stream();
+    invalidate_card_moe_graphs();
+    if (hybrid_cold_captured_bytes_ > 0 && stage_bytes_ < hybrid_cold_captured_bytes_) {
+        ++rec_call_;
+        (void) drop_recordings();
+        trim_step_graphs(0, true);
+        hybrid_cold_captured_bytes_ = 0;
+    }
+#else
+    invalidate_card_moe_graphs();
+#endif
+}
+
+int Engine::hybrid_cold_max_stage(const Layer& L, int n, bool defer_active) const noexcept {
+#if !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+    if (!hybrid_cold_ready_ || !cuda_hybrid_cold_enabled()) return 0;
+    if (!bulk_pin_.any_mapped || ahead_slots_ != 0) return 0;
+    if (!bell_ || defer_active || ecard_ || split_ || all_cached() || opt_.dump) return 0;
+    if (L.mxfp8_slots || !stage_ || hybrid_cold_stride_ == 0) return 0;
+    if (!d_hybrid_gu_ || !d_hybrid_d_ || !d_hybrid_fetch_ || !d_tab_ || !d_nfetch_ || !zero_slot_) return 0;
+    if (n < 1 || n * n_used_ > kBellJobs) return 0;
+    if (bell_chunk_rows_ > 0 && n > bell_chunk_rows_ && h_bell2_ && d_bell_seq2_) return 0;
+    if (L.gu2() + L.d_bytes > hybrid_cold_stride_) return 0;
+    size_t safe_stage = stage_bytes_;
+    if (stage_narrow_ > 0) safe_stage = std::min(safe_stage, stage_narrow_);
+    if (stage_lend_decode_ && stage_decode_floor_ > 0) safe_stage = std::min(safe_stage, stage_decode_floor_);
+    const size_t avail_slots = safe_stage / hybrid_cold_stride_;
+    if (avail_slots == 0) return 0;
+    const int cap = static_cast<int>(std::min<size_t>(avail_slots, static_cast<size_t>(kHybridColdMaxStage)));
+    return std::min(cap, n * n_used_);
+#else
+    (void) L;
+    (void) n;
+    (void) defer_active;
+    return 0;
+#endif
+}
+
+bool Engine::hybrid_cold_pre_ring(Layer& L, int il, int n, bool defer_active, const void* const* table,
+                                  int skip_from, const float* esc_dev) {
+    hybrid_cold_pre_rung_ = false;
+    hybrid_cold_pre_rung_stage_ = 0;
+#if !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+    const int hc_stage = hybrid_cold_max_stage(L, n, defer_active);
+    if (hc_stage <= 0) return false;
+    if (recording_) {
+        const size_t used_bytes = static_cast<size_t>(hc_stage) * hybrid_cold_stride_;
+        if (used_bytes > hybrid_cold_captured_bytes_) hybrid_cold_captured_bytes_ = used_bytes;
+    }
+    staged_il_ = -1;
+    ring_il_ = -1;
+    if (!recording_) {
+        drop_ring_next();
+    } else {
+        ring_next_il_ = -1;
+        next_up_il_ = -1;
+    }
+    hybrid_bell_plan_and_ring(table, d_hybrid_gu_ + (size_t) il * (size_t) n_expert_,
+                              d_hybrid_d_ + (size_t) il * (size_t) n_expert_, zero_slot_, d_ids_, d_wts_,
+                              n_expert_, n_used_, skip_from, il, xn_, h_x_, n_embd_, n, stage_,
+                              hybrid_cold_stride_, hc_stage, d_tab_, d_hybrid_fetch_, d_nfetch_, h_bell_,
+                              d_bell_seq_, hybrid_cold_cost_, st_, opt_.tail_renorm, esc_dev);
+    if (hc_st_ && ev_hc_fork_ && ev_hc_join_) {
+        // Fork-join 3-way overlap (100% CUDA-Graph capturable): hybrid_far_pull on hc_st_
+        // runs concurrently with moe_shared() on st_ and cpu_experts() on host.
+        ck(cudaEventRecord((cudaEvent_t) ev_hc_fork_, cs(st_)), "hybrid cold fork");
+        ck(cudaStreamWaitEvent(cs(hc_st_), (cudaEvent_t) ev_hc_fork_, 0), "hybrid cold wait fork");
+        hybrid_far_pull(d_hybrid_fetch_, d_nfetch_, hc_stage, L.gu2(), L.d_bytes, hc_st_);
+        ck(cudaEventRecord((cudaEvent_t) ev_hc_join_, cs(hc_st_)), "hybrid cold join rec");
+        hybrid_cold_pre_rung_stage_ = -hc_stage;  // negative sentinel: already pulled on hc_st_
+    } else {
+        hybrid_cold_pre_rung_stage_ = hc_stage;
+    }
+    hybrid_cold_pre_rung_ = true;
+    return true;
+#else
+    (void) L; (void) il; (void) n; (void) defer_active; (void) table; (void) skip_from; (void) esc_dev;
+    return false;
+#endif
+}
+
+bool Engine::hybrid_cold_consume_or_ring(Layer& L, int il, int n, bool defer_active, bool pre_rung, int rr,
+                                         const void* const*& table) {
+#if !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+    int hc_stage = 0;
+    if (pre_rung) {
+        if (hybrid_cold_pre_rung_) {
+            hc_stage = hybrid_cold_pre_rung_stage_;
+            hybrid_cold_pre_rung_ = false;
+            hybrid_cold_pre_rung_stage_ = 0;
+        }
+    } else {
+        hybrid_cold_pre_rung_ = false;
+        hybrid_cold_pre_rung_stage_ = 0;
+        hc_stage = hybrid_cold_max_stage(L, n, defer_active);
+        if (hc_stage > 0) {
+            if (recording_) {
+                const size_t used_bytes = static_cast<size_t>(hc_stage) * hybrid_cold_stride_;
+                if (used_bytes > hybrid_cold_captured_bytes_) hybrid_cold_captured_bytes_ = used_bytes;
+            }
+            record_card_moe_picks(il, n, rr);
+            const int skip_from = opt_.tail_skip > 0 ? opt_.tail_skip : n_used_;
+            const float* esc_dev = opt_.tail_renorm ? expert_route_scale_dev(il) : nullptr;
+            staged_il_ = -1;
+            ring_il_ = -1;
+            if (!recording_) {
+                drop_ring_next();
+            } else {
+                ring_next_il_ = -1;
+                next_up_il_ = -1;
+            }
+            hybrid_bell_plan_and_ring(table, d_hybrid_gu_ + (size_t) il * (size_t) n_expert_,
+                                      d_hybrid_d_ + (size_t) il * (size_t) n_expert_, zero_slot_, d_ids_, d_wts_,
+                                      n_expert_, n_used_, skip_from, il, xn_, h_x_, n_embd_, n, stage_,
+                                      hybrid_cold_stride_, hc_stage, d_tab_, d_hybrid_fetch_, d_nfetch_, h_bell_,
+                                      d_bell_seq_, hybrid_cold_cost_, st_, opt_.tail_renorm, esc_dev);
+            if (!recording_ || direct_) bell_pending_ = true;
+        }
+    }
+    if (hc_stage < 0) {
+        ck(cudaStreamWaitEvent(cs(st_), (cudaEvent_t) ev_hc_join_, 0), "hybrid cold join");
+        table = d_tab_;
+        return true;
+    }
+    if (hc_stage > 0) {
+        hybrid_far_pull(d_hybrid_fetch_, d_nfetch_, hc_stage, L.gu2(), L.d_bytes, st_);
+        table = d_tab_;
+        return true;
+    }
+    return false;
+#else
+    (void) L; (void) il; (void) n; (void) defer_active; (void) pre_rung; (void) rr; (void) table;
+    return false;
+#endif
+}
+#endif
 
 DraftPrefillScale Engine::compute_engine_draft_prefill_scale() const noexcept {
     if (!draft_ || n_expert_ <= 0 || n_layer_ < 0 || (size_t) n_layer_ >= layers_.size()) return {};

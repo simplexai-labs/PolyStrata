@@ -60,6 +60,8 @@ struct BulkPinSlab {
     size_t bytes = 0;
     bool registered = false;
     bool win_valloc = false;
+    void* dev_base = nullptr;
+    bool mapped = false;
 };
 
 struct BulkPinMirror {
@@ -68,6 +70,9 @@ struct BulkPinMirror {
     int n_expert = 0;
     std::vector<const uint8_t*> gu_of;
     std::vector<const uint8_t*> d_of;
+    std::vector<const void*> dev_gu_of;
+    std::vector<const void*> dev_d_of;
+    bool any_mapped = false;
     size_t total_bytes = 0;
     size_t lent_bytes = 0;
 
@@ -81,6 +86,16 @@ struct BulkPinMirror {
     const uint8_t* d(int il, int e) const noexcept {
         if (d_of.empty() || il < 0 || il >= n_layer || e < 0 || e >= n_expert) return nullptr;
         return d_of[(size_t) il * (size_t) n_expert + (size_t) e];
+    }
+
+    const void* dev_gu(int il, int e) const noexcept {
+        if (dev_gu_of.empty() || il < 0 || il >= n_layer || e < 0 || e >= n_expert) return nullptr;
+        return dev_gu_of[(size_t) il * (size_t) n_expert + (size_t) e];
+    }
+
+    const void* dev_d(int il, int e) const noexcept {
+        if (dev_d_of.empty() || il < 0 || il >= n_layer || e < 0 || e >= n_expert) return nullptr;
+        return dev_d_of[(size_t) il * (size_t) n_expert + (size_t) e];
     }
 
     bool has(int il, int e) const noexcept { return gu(il, e) != nullptr && d(il, e) != nullptr; }
@@ -99,6 +114,9 @@ struct BulkPinMirror {
         slabs.clear();
         gu_of.clear();
         d_of.clear();
+        dev_gu_of.clear();
+        dev_d_of.clear();
+        any_mapped = false;
         n_layer = 0;
         n_expert = 0;
         total_bytes = 0;

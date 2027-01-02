@@ -563,6 +563,11 @@ struct CudaTierDefaults {
     // zero precision change, rollback: STRATA_CUDA_AUTOTUNE=0)
     bool cuda_moe_kquant_dn_strip = false;
 
+    // Graph-capturable hybrid CPU + GPU-PCIe parallel cold-expert split during partial-VRAM decode & batch
+    // (auto-numbered in STRATA_CUDA_TIER_FLAG_SLOTS; strictly sm89-24g-linux-partial settled !dump;
+    // rollback: STRATA_CUDA_AUTOTUNE=0)
+    bool cuda_hybrid_cold = false;
+
     // Phase 4b/4c graduated Bucket A integer/scalar fields
     int cuda_agg_win_outer = 0;             // STRATA_POLY_CUDA_AGG_WIN_OUTER (0=off; 32768 with cuda_agg_bf16_r / 18432 FP32 on sm120-8g-wddm-32g, 65536 with cuda_agg_bf16_r / 18432 FP32 on sm89-16g-wddm-32g, 32768 on sm89-24g-linux-partial, 17408 on sm120-8g-wddm-16g)
     int cuda_agg_ring_stage = 0;            // STRATA_POLY_CUDA_AGG_RING_STAGE (0=off; 3 on sm120-8g-wddm-32g, sm89-24g-linux-partial & sm89-16g-wddm-32g)
@@ -1328,6 +1333,7 @@ inline CudaTierDefaults cuda_tier_defaults(const CudaHwTopo& topo, const CudaTie
         d.bulk_pin_cuda_agg_loan = true;
         d.vram_reserve_cap_mib = (topo.host_ram_bytes >= (uint64_t(48) << 30)) ? 768 : 0;
         if (!ctx.is_muse_glimmer && !ctx.dump) {
+            d.cuda_hybrid_cold = true;
             d.prefill_q8_fuse = true;
             d.prefill_bf16_act = true;
             d.gr_norm_q8_fused = true;
@@ -2399,6 +2405,7 @@ inline int count_active_cuda_tier_features(const CudaTierDefaults& d) noexcept {
     if (d.cuda_moe_kquant_tc_ext != base.cuda_moe_kquant_tc_ext) ++n;
     if (d.cuda_moe_iq2_tc != base.cuda_moe_iq2_tc) ++n;
     if (d.cuda_moe_kquant_dn_strip != base.cuda_moe_kquant_dn_strip) ++n;
+    if (d.cuda_hybrid_cold != base.cuda_hybrid_cold) ++n;
     if (d.cuda_agg_win_outer != base.cuda_agg_win_outer) ++n;
     if (d.cuda_agg_ring_stage != base.cuda_agg_ring_stage) ++n;
     if (d.cuda_agg_ring_stage_cap_mib != base.cuda_agg_ring_stage_cap_mib) ++n;
@@ -2586,7 +2593,8 @@ namespace detail {
     FLAG(cuda_hk_regslab_ple_mlock)                 \
     FLAG(cuda_moe_kquant_tc_ext)                    \
     FLAG(cuda_moe_iq2_tc)                           \
-    FLAG(cuda_moe_kquant_dn_strip)
+    FLAG(cuda_moe_kquant_dn_strip)                  \
+    FLAG(cuda_hybrid_cold)
 
 enum class CudaTierFlagBit : uint32_t {
 #define STRATA_CUDA_TIER_FLAG_ENUM_FIELD(name) name,
