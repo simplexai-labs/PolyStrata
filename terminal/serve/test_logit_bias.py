@@ -143,3 +143,51 @@ class LogitBiasCache(unittest.TestCase):
         for n in range(logit_bias._CACHE_MAX + 3):
             normalize({str(i): -(n + 1) for i in range(100)})
         self.assertEqual(len(logit_bias._cache), logit_bias._CACHE_MAX)
+
+    def test_config_default_logit_bias_and_merge(self):
+        from serve.server import sampling_defaults_from_config
+        cfg_defaults = sampling_defaults_from_config({"sampling": {"logit_bias": {"1": -10}}})
+        self.assertEqual(cfg_defaults, {"logit_bias": {1: -10.0}})
+        with self.assertRaises(SystemExit):
+            sampling_defaults_from_config({"sampling": {"logit_bias": {"1": -200}}})
+        tok = ByteTokenizer()
+        seen = []
+        class _CapEngine(MockEngine):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                self.info = {"logit_bias": 1}
+            def generate(self, prompt, max_new, sampling, cancel, embeddings=None):
+                seen.append(dict(sampling or {}))
+                return super().generate(prompt, max_new, sampling, cancel, embeddings=embeddings)
+        engine = _CapEngine(tok, "ok", max_context=4096)
+        svc = Service(engine, tok, ChatTemplate(Path(__file__).parent / "chat_template.jinja"),
+                      sampling_defaults=cfg_defaults)
+        list(svc.run([1, 2], False, None, 4, {"temperature": 0.0}, __import__("threading").Event()))
+        self.assertEqual(seen[-1].get("logit_bias"), {1: -10.0})
+        list(svc.run([1, 2], False, None, 4, {"temperature": 0.0, "logit_bias": {"2": 1.5}}, __import__("threading").Event()))
+        self.assertEqual(seen[-1].get("logit_bias"), {1: -10.0, 2: 1.5})
+        list(svc.run([1, 2], False, None, 4, {"temperature": 0.0, "logit_bias": {"1": 0.0}}, __import__("threading").Event()))
+        self.assertEqual(seen[-1].get("logit_bias"), {1: 0.0})
+        # Engines without logit_bias capability must not receive config default logit_bias
+        plain_seen = []
+        class _PlainEngine(MockEngine):
+            def generate(self, prompt, max_new, sampling, cancel, embeddings=None):
+                plain_seen.append(dict(sampling or {}))
+                return super().generate(prompt, max_new, sampling, cancel, embeddings=embeddings)
+        svc_plain = Service(_PlainEngine(tok, "ok", max_context=4096), tok,
+                            ChatTemplate(Path(__file__).parent / "chat_template.jinja"),
+                            sampling_defaults=cfg_defaults)
+        list(svc_plain.run([1, 2], False, None, 4, {"temperature": 0.0}, __import__("threading").Event()))
+        self.assertNotIn("logit_bias", plain_seen[-1])
+        # Startup vocabulary validation rejects out-of-vocab IDs and full-vocab bans before serving
+        with self.assertRaises(SystemExit):
+            sampling_defaults_from_config({"sampling": {"logit_bias": {"256": -10}}}, n_vocab=256)
+        with self.assertRaises(SystemExit):
+            sampling_defaults_from_config(
+                {"sampling": {"logit_bias": {str(i): -100 for i in range(4)}}}, n_vocab=4
+            )
+        # Explicit empty {} or [] in a request clears configured default logit_bias
+        list(svc.run([1, 2], False, None, 4, {"temperature": 0.0, "logit_bias": {}}, __import__("threading").Event()))
+        self.assertNotIn("logit_bias", seen[-1])
+        list(svc.run([1, 2], False, None, 4, {"temperature": 0.0, "logit_bias": []}, __import__("threading").Event()))
+        self.assertNotIn("logit_bias", seen[-1])

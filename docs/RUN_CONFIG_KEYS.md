@@ -226,8 +226,11 @@ in [DETAILS.md](DETAILS.md#config-keys-strata-modeljson-outside-args). What that
 
 - `sampling` takes `temperature` (>= 0), `top_p` (0 to 1, not 0), `top_k` (whole number; `0` = off; the engine keeps at most
   64), `min_p` (0 to 1), `presence_penalty`, `repetition_penalty` (also `repeat_penalty`), `frequency_penalty`,
-  `penalty_last_n` (also `repeat_last_n`) and `seed`. A bad value stops the start. Setting both spellings of one setting
-  stops it too. A request's own field always wins; a field set to `null` falls back to the default.
+  `penalty_last_n` (also `repeat_last_n`), `seed` and `logit_bias` (an object or `[token_id, bias]` pair list, validated
+  against the loaded tokenizer vocabulary at startup). A bad value stops the start. Setting both spellings of one setting
+  stops it too. A request's own field always wins; a field set to `null` falls back to the default. For `logit_bias`,
+  a non-empty request map merges per token on top of the config default, while `{}` or `[]` clears the default for that
+  request (ignored on engines without `logit_bias=1` or split engines).
 - `reasoning_loop_recovery` is `false`, `"stop"`, `"recover"` (or `true`), or `"wrap"`.
 - `anthropic_thinking` is `"model"` (the default) or `"on_request"`.
 - `script_filter` is `"off"` (the default), `"auto"` or `"ban-cjk"`. `thinking_max_codeblocks` is a whole number, and `0` is off.

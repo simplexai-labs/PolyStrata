@@ -348,6 +348,8 @@ def resolve_request_sampling(
     minicpmo_card: dict | None = None,
     fallback_generic: bool = False,
     reasoning_budget_keys: tuple[str, ...] = (),
+    logit_bias_ok: bool = True,
+    n_vocab: int | None = None,
 ) -> dict:
     """Single resolution entrypoint for `/v1/chat/completions`, `/v1/responses`, and `/v1/messages`.
 
@@ -373,7 +375,22 @@ def resolve_request_sampling(
     if reasoning_budget_keys and any(k in req_values for k in reasoning_budget_keys):
         for key in reasoning_budget_keys:
             defaults.pop(key, None)
-    return {**defaults, **req_values}
+    def_bias = defaults.pop("logit_bias", None)
+    merged = {**defaults, **req_values}
+    if def_bias and logit_bias_ok:
+        if "logit_bias" in req_values:
+            req_bias = bias_api.normalize(req_values["logit_bias"], n_vocab)
+            if not req_bias:
+                merged.pop("logit_bias", None)
+            else:
+                merged_bias = bias_api.normalize(def_bias, n_vocab)
+                merged_bias.update(req_bias)
+                merged["logit_bias"] = merged_bias
+        else:
+            merged_bias = bias_api.normalize(def_bias, n_vocab)
+            if merged_bias:
+                merged["logit_bias"] = merged_bias
+    return merged
 
 
 def non_poly_penalty_window(max_tokens: int | None = None) -> int:

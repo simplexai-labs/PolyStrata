@@ -57,7 +57,7 @@ presence penalties, temperature, and candidate filtering. Raw model logits
 are not overwritten. Banning a token does not ban a word or language: other
 token sequences may produce the same text.
 
-Omitting the field, `null`, `{}`, or `[]` clears the previous request's bias.
+Omitting the field or `null` falls back to any configured `sampling.logit_bias` default (or clears the previous request's bias when none is configured). Sending `{}` or `[]` clears both the previous request's bias and any configured default for that request.
 Biases are request sampling state; they are not stored in a conversation cache.
 They do not change the model weights or prompt KV. A fixed dense vocabulary
 vector is uploaded when the bias changes and reused within the request.
@@ -72,5 +72,4 @@ being silently ignored. The engine advertises
 MTP target verification applies the bias; the draft model is not biased, so a
 restrictive list may reduce draft acceptance. Ordinary MTP was tested. The
 experimental coupled/rejection-sampling combinations and multi-GPU execution
-were not validated in this campaign. There is no startup bias-file option in
-this change: send the field with each request.
+were not validated in this campaign. A run config may also set a default `sampling.logit_bias` map or pair list (validated against the tokenizer vocabulary at startup); non-empty per-request `logit_bias` merges per token on top of the default, and `{}` or `[]` opts out for that request.
