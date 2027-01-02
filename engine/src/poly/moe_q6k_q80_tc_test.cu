@@ -278,6 +278,7 @@ void test_negative_guards() {
     alignas(16) int32_t i32[8]{};
     alignas(16) float f32[16]{};
     const bool has_q80 = tc::device_supported_q8_0();
+    const bool has_q6k_sm100 = tc::device_supported_q6_k_sm100();
     auto make_gu = [&]() {
         tc::Args a{};
         a.slot0 = buf; a.slot_at = at; a.bounds = i32; a.tok_ids = i32; a.xq = buf; a.hq = buf; a.scratch = buf;
@@ -327,7 +328,17 @@ void test_negative_guards() {
     { auto a = make_gu(); a.rc = 0; chk("rc0", a, false); }
     { auto a = make_gu(); a.q_rows = 0; chk("qr0", a, false); }
     chk_dn("valid_q80", make_dn(), has_q80);
-    { auto a = make_dn(); a.d_type = kTypeQ6K; chk_dn("q6k_dn_rejected", a, false); }
+    { auto a = make_dn(); a.d_type = kTypeQ6K; chk_dn("q6k_dn_64_rejected", a, false); }
+    { auto a = make_dn(); a.d_type = kTypeQ6K; a.rc = 300; a.scratch_bytes = tc::required_scratch_bytes(a.n_cached, a.rc);
+      chk_dn("q6k_dn_wrong_bytes", a, false); }
+    { auto a = make_dn(); a.d_type = kTypeQ6K; a.rc = 300; a.scratch_bytes = tc::required_scratch_bytes(a.n_cached, a.rc);
+      a.d_bytes = static_cast<size_t>(2048) * 2u * kQ6kSbBytes;
+      a.down_off = static_cast<size_t>(1024) * 8u * kQ6kSbBytes;
+      chk_dn("q6k_dn_128_valid", a, has_q6k_sm100); }
+    { auto a = make_dn(); a.d_type = kTypeQ6K; a.rc = 256; a.scratch_bytes = tc::required_scratch_bytes(a.n_cached, a.rc);
+      a.d_bytes = static_cast<size_t>(2048) * 2u * kQ6kSbBytes;
+      a.down_off = static_cast<size_t>(1024) * 8u * kQ6kSbBytes;
+      chk_dn("q6k_dn_eq64_rejected", a, false); }
     { auto a = make_dn(); a.d_bytes += kQ80SbBytes; chk_dn("dn_bytes", a, false); }
     { auto a = make_dn(); a.down_off += 8; chk_dn("dn_off_misalign", a, false); }
     { auto a = make_dn(); a.row_w = nullptr; chk_dn("dn_row_w_null", a, false); }
@@ -398,8 +409,40 @@ void test_parity_gu(int n_embd, int n_ff, float limit, const std::vector<int>& c
     std::vector<uint8_t> hq_ref(hq_bytes), hq_got(hq_bytes);
     CK(cudaMemcpy(hq_ref.data(), d_hq_ref, hq_bytes, cudaMemcpyDeviceToHost));
     CK(cudaMemcpy(hq_got.data(), d_hq_got, hq_bytes, cudaMemcpyDeviceToHost));
-    if (std::memcmp(hq_ref.data(), hq_got.data(), hq_bytes) != 0) {
-        std::fprintf(stderr, "FAIL [gu:%s]: 0-ULP mismatch\n", label); std::exit(1);
+    const bool i32sc_path = (force_tile == 128 && tc::device_supported_q6_k_sm100());
+    if (!i32sc_path) {
+        if (std::memcmp(hq_ref.data(), hq_got.data(), hq_bytes) != 0) {
+            std::fprintf(stderr, "FAIL [gu:%s]: 0-ULP mismatch\n", label); std::exit(1);
+        }
+    } else {
+        // SM100+ 128-row path fuses (c_lo*sc_lo + c_hi*sc_hi) in exact int32 before FP32 scaling,
+        // eliminating intermediate half-subblock FP32 rounding; verify dequant parity vs ref <= 1e-4 & max_i8 <= 1.
+        const auto* const ref_q = reinterpret_cast<const int8_t*>(hq_ref.data());
+        const auto* const ref_d = reinterpret_cast<const float*>(hq_ref.data() + static_cast<size_t>(rc) * n_ff);
+        const auto* const got_q = reinterpret_cast<const int8_t*>(hq_got.data());
+        const auto* const got_d = reinterpret_cast<const float*>(hq_got.data() + static_cast<size_t>(rc) * n_ff);
+        const int h_nb = n_ff / 32;
+        std::vector<float> deq_r(static_cast<size_t>(rc) * n_ff), deq_g(static_cast<size_t>(rc) * n_ff);
+        int max_qdiff = 0;
+        for (int r = 0; r < rc; ++r) {
+            for (int b = 0; b < h_nb; ++b) {
+                const float dr = ref_d[static_cast<size_t>(r) * h_nb + b];
+                const float dg = got_d[static_cast<size_t>(r) * h_nb + b];
+                for (int l = 0; l < 32; ++l) {
+                    const size_t idx = static_cast<size_t>(r) * n_ff + b * 32 + l;
+                    deq_r[idx] = static_cast<float>(ref_q[idx]) * dr;
+                    deq_g[idx] = static_cast<float>(got_q[idx]) * dg;
+                    const int qd = std::abs(static_cast<int>(got_q[idx]) - static_cast<int>(ref_q[idx]));
+                    if (qd > max_qdiff) max_qdiff = qd;
+                }
+            }
+        }
+        const Fp32Stats st = compare_fp32(deq_r.data(), deq_g.data(), deq_r.size());
+        if (st.nan_cnt != 0 || !(st.cos >= 0.999999) || !(st.rel_l2 <= 1e-4) || max_qdiff > 1) {
+            std::fprintf(stderr, "FAIL [gu:%s]: sm100 i32sc parity cos=%.7f rel_l2=%.3e max_qdiff=%d\n",
+                         label, st.cos, st.rel_l2, max_qdiff);
+            std::exit(1);
+        }
     }
 
     if (check_fp64) {
@@ -433,8 +476,8 @@ void test_parity_gu(int n_embd, int n_ff, float limit, const std::vector<int>& c
         const Fp32Stats st = compare_fp32(fp64_ref.data(), deq_got.data(), fp64_ref.size());
         if (st.nan_cnt != 0 || !(st.cos >= 0.9999)) { std::fprintf(stderr, "FAIL [fp64:%s]\n", label); std::exit(1); }
     }
-    std::printf("[PASS] gu:Q6_K:%-22s (tile=%3d n_embd=%d n_ff=%d n_cached=%d rc=%d) 0-ULP\n",
-                label, force_tile, n_embd, n_ff, n_cached, rc);
+    std::printf("[PASS] gu:Q6_K:%-22s (tile=%3d n_embd=%d n_ff=%d n_cached=%d rc=%d) %s\n",
+                label, force_tile, n_embd, n_ff, n_cached, rc, i32sc_path ? "SM100-i32sc" : "0-ULP");
     CK(cudaStreamDestroy(stream));
     CK(cudaFree(d_gu)); CK(cudaFree(d_hq_got)); CK(cudaFree(d_hq_ref)); CK(cudaFree(d_xq));
     CK(cudaFree(d_tok)); CK(cudaFree(d_bounds)); CK(cudaFree(d_slot_at)); CK(cudaFree(d_slots));
@@ -875,6 +918,229 @@ void test_e2e_and_cuda_graph_q80(int force_tile, const char* label) {
     CK(cudaFree(d_slot_at)); CK(cudaFree(d_slots));
 }
 
+void test_parity_dn_q6k_sm100(int n_embd, int n_ff, const std::vector<int>& cn_cases,
+                              const char* label, bool check_fp64 = false) {
+    const int n_cached = static_cast<int>(cn_cases.size());
+    std::vector<int32_t> bounds(n_cached + 1, 0);
+    for (int g = 0; g < n_cached; ++g) bounds[g + 1] = bounds[g] + cn_cases[g];
+    const int rc = bounds.back();
+    const int acc_rows = 128;
+
+    const size_t d_bytes = static_cast<size_t>(n_embd) * static_cast<size_t>(n_ff / 256) * kQ6kSbBytes;
+    const size_t down_off = 256u;
+    size_t slot_stride = (down_off + d_bytes + 15u) & ~size_t(15u);
+    if ((slot_stride & 255u) == 0) slot_stride += 16u;
+    const int n_slots = n_cached + 4;
+
+    std::mt19937 rng(20270301u + n_embd + n_ff * 19);
+    std::vector<int> perm(n_slots); std::iota(perm.begin(), perm.end(), 0); std::shuffle(perm.begin(), perm.end(), rng);
+    std::vector<int64_t> slot_at(n_cached);
+    for (int g = 0; g < n_cached; ++g) slot_at[g] = static_cast<int64_t>(perm[g]) * static_cast<int64_t>(slot_stride);
+
+    std::vector<uint8_t> h_slots(static_cast<size_t>(n_slots) * slot_stride, 0xCC);
+    for (int g = 0; g < n_cached; ++g) {
+        fill_q6k(h_slots.data() + static_cast<size_t>(slot_at[g]) + down_off, d_bytes / kQ6kSbBytes, rng);
+    }
+
+    std::vector<uint8_t> h_hq; fill_xq(h_hq, rc, n_ff, rng, 0);
+    std::uniform_int_distribution<int32_t> td(0, acc_rows - 1);
+    std::uniform_real_distribution<float> wd(0.05f, 0.95f);
+    std::vector<int32_t> tok_ids(rc);
+    std::vector<float> row_w(rc);
+    for (int i = 0; i < rc; ++i) { tok_ids[i] = td(rng); row_w[i] = wd(rng); }
+    if (rc >= 4) { tok_ids[1] = -1; tok_ids[rc - 1] = acc_rows; }  // exercise OOB tok_ids guard
+
+    const size_t dx_bytes = static_cast<size_t>(rc) * n_embd * sizeof(float);
+    const size_t out_bytes = static_cast<size_t>(acc_rows) * n_embd * sizeof(float);
+    const size_t scratch_bytes = std::max<size_t>(4096u, tc::required_scratch_bytes(n_cached, rc));
+
+    uint8_t *d_slots = nullptr, *d_hq = nullptr, *d_scratch = nullptr;
+    int64_t* d_slot_at = nullptr; int32_t *d_bounds = nullptr, *d_tok = nullptr;
+    float *d_row_w = nullptr, *d_dx = nullptr, *d_out_got = nullptr;
+    CK(cudaMalloc(&d_slots, h_slots.size())); CK(cudaMalloc(&d_slot_at, slot_at.size() * 8));
+    CK(cudaMalloc(&d_bounds, bounds.size() * 4)); CK(cudaMalloc(&d_tok, tok_ids.size() * 4));
+    CK(cudaMalloc(&d_row_w, row_w.size() * 4)); CK(cudaMalloc(&d_hq, h_hq.size()));
+    CK(cudaMalloc(&d_scratch, scratch_bytes)); CK(cudaMalloc(&d_dx, dx_bytes)); CK(cudaMalloc(&d_out_got, out_bytes));
+    CK(cudaMemcpy(d_slots, h_slots.data(), h_slots.size(), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_slot_at, slot_at.data(), slot_at.size() * 8, cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_bounds, bounds.data(), bounds.size() * 4, cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_tok, tok_ids.data(), tok_ids.size() * 4, cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_row_w, row_w.data(), row_w.size() * 4, cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_hq, h_hq.data(), h_hq.size(), cudaMemcpyHostToDevice));
+    CK(cudaMemset(d_out_got, 0, out_bytes));
+
+    cudaStream_t stream = nullptr; CK(cudaStreamCreate(&stream));
+    run_ref_grouped(d_slots + down_off, d_slot_at, bounds, d_bounds, nullptr, d_hq, rc, d_dx, n_embd, n_ff, slot_stride, stream);
+    CK(cudaStreamSynchronize(stream));
+    std::vector<float> h_dx(static_cast<size_t>(rc) * n_embd);
+    CK(cudaMemcpy(h_dx.data(), d_dx, dx_bytes, cudaMemcpyDeviceToHost));
+    std::vector<float> out_ref(static_cast<size_t>(acc_rows) * n_embd, 0.0f);
+    for (int r = 0; r < rc; ++r) {
+        const int dt = tok_ids[r];
+        if (dt < 0 || dt >= acc_rows) continue;
+        const float w = row_w[r];
+        for (int c = 0; c < n_embd; ++c) {
+            out_ref[static_cast<size_t>(dt) * n_embd + c] += h_dx[static_cast<size_t>(r) * n_embd + c] * w;
+        }
+    }
+
+    tc::set_override(1); tc::set_tile_override(128);
+    tc::Args args{};
+    args.slot0 = d_slots; args.slot_at = d_slot_at; args.bounds = d_bounds;
+    args.tok_ids = d_tok; args.row_w = d_row_w; args.hq = d_hq; args.out = d_out_got;
+    args.scratch = d_scratch; args.scratch_bytes = scratch_bytes;
+    args.d_bytes = d_bytes; args.down_off = down_off;
+    args.n_cached = n_cached; args.rc = rc; args.acc_rows = acc_rows;
+    args.n_embd = n_embd; args.n_ff = n_ff; args.d_type = kTypeQ6K;
+    if (!tc::run_dn_scatter(args, stream, true)) {
+        std::fprintf(stderr, "FAIL [dn_q6k:%s]: run_dn_scatter false\n", label); std::exit(1);
+    }
+    CK(cudaStreamSynchronize(stream));
+    tc::set_tile_override(-1); tc::set_override(-1);
+
+    std::vector<float> out_got(static_cast<size_t>(acc_rows) * n_embd);
+    CK(cudaMemcpy(out_got.data(), d_out_got, out_bytes, cudaMemcpyDeviceToHost));
+    const Fp32Stats st = compare_fp32(out_ref.data(), out_got.data(), out_ref.size());
+    if (st.nan_cnt != 0 || !(st.cos >= 0.999999) || !(st.rel_l2 <= 1e-5)) {
+        std::fprintf(stderr, "FAIL [dn_q6k:%s]: cos=%.7f rel_l2=%.3e max_abs=%.3e nan=%d\n",
+                     label, st.cos, st.rel_l2, st.max_abs, st.nan_cnt);
+        std::exit(1);
+    }
+    if (check_fp64) {
+        const auto* const hq_i8 = reinterpret_cast<const int8_t*>(h_hq.data());
+        const auto* const hd_f32 = reinterpret_cast<const float*>(h_hq.data() + static_cast<size_t>(rc) * n_ff);
+        const size_t row_bytes = static_cast<size_t>(n_ff / 256) * kQ6kSbBytes;
+        std::vector<double> fp64_acc(static_cast<size_t>(acc_rows) * n_embd, 0.0);
+        for (int g = 0; g < n_cached; ++g) {
+            const uint8_t* const db = h_slots.data() + static_cast<size_t>(slot_at[g]) + down_off;
+            for (int r = bounds[g]; r < bounds[g + 1]; ++r) {
+                const int dt = tok_ids[r];
+                if (dt < 0 || dt >= acc_rows) continue;
+                const double w = static_cast<double>(row_w[r]);
+                const int8_t* const hr = hq_i8 + static_cast<size_t>(r) * n_ff;
+                const float* const hdr = hd_f32 + static_cast<size_t>(r) * (n_ff / 32);
+                for (int c = 0; c < n_embd; ++c) {
+                    fp64_acc[static_cast<size_t>(dt) * n_embd + c] +=
+                        dot_q6k_row_fp64(db + c * row_bytes, hr, hdr, n_ff) * w;
+                }
+            }
+        }
+        std::vector<float> fp64_f32(fp64_acc.size());
+        for (size_t i = 0; i < fp64_acc.size(); ++i) fp64_f32[i] = static_cast<float>(fp64_acc[i]);
+        const Fp32Stats s64 = compare_fp32(fp64_f32.data(), out_got.data(), fp64_f32.size());
+        if (s64.nan_cnt != 0 || !(s64.cos >= 0.999999) || !(s64.rel_l2 <= 1e-5)) {
+            std::fprintf(stderr, "FAIL [dn_q6k_fp64:%s]: cos=%.7f rel_l2=%.3e\n", label, s64.cos, s64.rel_l2);
+            std::exit(1);
+        }
+    }
+    std::printf("[PASS] dn:Q6_K:%-22s (tile=128 n_embd=%d n_ff=%d n_cached=%d rc=%d) cos=%.7f rel_l2=%.2e\n",
+                label, n_embd, n_ff, n_cached, rc, st.cos, st.rel_l2);
+    CK(cudaStreamDestroy(stream));
+    CK(cudaFree(d_out_got)); CK(cudaFree(d_dx)); CK(cudaFree(d_scratch)); CK(cudaFree(d_hq));
+    CK(cudaFree(d_row_w)); CK(cudaFree(d_tok)); CK(cudaFree(d_bounds)); CK(cudaFree(d_slot_at)); CK(cudaFree(d_slots));
+}
+
+void test_e2e_and_cuda_graph_q6k_sm100(const char* label) {
+    const int n_embd = 2048, n_ff = 512, q_rows = 64, acc_rows = 64;
+    const std::vector<int> cn_cases = {131, 95, 160, 70};
+    const int n_cached = static_cast<int>(cn_cases.size());
+    std::vector<int32_t> bounds(n_cached + 1, 0);
+    for (int g = 0; g < n_cached; ++g) bounds[g + 1] = bounds[g] + cn_cases[g];
+    const int rc = bounds.back();
+
+    const size_t gu_bytes = static_cast<size_t>(n_ff) * 8u * kQ6kSbBytes;
+    const size_t d_bytes = static_cast<size_t>(n_embd) * 2u * kQ6kSbBytes;
+    const size_t down_off = 2u * gu_bytes;
+    const size_t slot_stride = (down_off + d_bytes + 15u) & ~size_t(15u);
+
+    std::mt19937 rng(20270304u);
+    std::vector<int64_t> slot_at(n_cached);
+    for (int g = 0; g < n_cached; ++g) slot_at[g] = static_cast<int64_t>(n_cached - 1 - g) * slot_stride;
+    std::vector<uint8_t> h_slots(static_cast<size_t>(n_cached) * slot_stride, 0);
+    for (int g = 0; g < n_cached; ++g) {
+        fill_q6k(h_slots.data() + slot_at[g], (2u * gu_bytes) / kQ6kSbBytes, rng);
+        fill_q6k(h_slots.data() + slot_at[g] + down_off, d_bytes / kQ6kSbBytes, rng);
+    }
+    std::vector<uint8_t> h_xq; fill_xq(h_xq, q_rows, n_embd, rng, -1);
+    std::uniform_int_distribution<int32_t> td(0, q_rows - 1);
+    std::uniform_real_distribution<float> wd(0.1f, 1.0f);
+    std::vector<int32_t> tok_ids(rc); std::vector<float> row_w(rc);
+    for (int i = 0; i < rc; ++i) { tok_ids[i] = td(rng); row_w[i] = wd(rng); }
+
+    const size_t hq_bytes = static_cast<size_t>(rc) * (static_cast<size_t>(n_ff) + static_cast<size_t>(n_ff / 32) * 8u);
+    const size_t out_bytes = static_cast<size_t>(acc_rows) * n_embd * sizeof(float);
+    const size_t scratch_bytes = std::max<size_t>(4096u, tc::required_scratch_bytes(n_cached, rc));
+
+    uint8_t *d_slots = nullptr, *d_xq = nullptr, *d_hq = nullptr, *d_scratch = nullptr;
+    int64_t* d_slot_at = nullptr; int32_t *d_bounds = nullptr, *d_tok = nullptr;
+    float *d_row_w = nullptr, *d_out_eager = nullptr, *d_out_g1 = nullptr;
+    CK(cudaMalloc(&d_slots, h_slots.size())); CK(cudaMalloc(&d_slot_at, slot_at.size() * 8));
+    CK(cudaMalloc(&d_bounds, bounds.size() * 4)); CK(cudaMalloc(&d_tok, tok_ids.size() * 4));
+    CK(cudaMalloc(&d_row_w, row_w.size() * 4)); CK(cudaMalloc(&d_xq, h_xq.size()));
+    CK(cudaMalloc(&d_hq, hq_bytes)); CK(cudaMalloc(&d_scratch, scratch_bytes));
+    CK(cudaMalloc(&d_out_eager, out_bytes)); CK(cudaMalloc(&d_out_g1, out_bytes));
+    CK(cudaMemcpy(d_slots, h_slots.data(), h_slots.size(), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_slot_at, slot_at.data(), slot_at.size() * 8, cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_bounds, bounds.data(), bounds.size() * 4, cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_tok, tok_ids.data(), tok_ids.size() * 4, cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_row_w, row_w.data(), row_w.size() * 4, cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_xq, h_xq.data(), h_xq.size(), cudaMemcpyHostToDevice));
+
+    cudaStream_t stream = nullptr; CK(cudaStreamCreate(&stream));
+    tc::set_override(1); tc::set_tile_override(128);
+
+    auto launch = [&](float* out_ptr) {
+        CK(cudaMemsetAsync(out_ptr, 0, out_bytes, stream));
+        tc::Args a{};
+        a.slot0 = d_slots; a.slot_at = d_slot_at; a.bounds = d_bounds; a.tok_ids = d_tok; a.row_w = d_row_w;
+        a.xq = d_xq; a.hq = d_hq; a.out = out_ptr; a.scratch = d_scratch; a.scratch_bytes = scratch_bytes;
+        a.gu_bytes = gu_bytes; a.d_bytes = d_bytes; a.down_off = down_off;
+        a.n_cached = n_cached; a.rc = rc; a.q_rows = q_rows; a.acc_rows = acc_rows;
+        a.n_embd = n_embd; a.n_ff = n_ff; a.gu_type = kTypeQ6K; a.u_type = kTypeQ6K; a.d_type = kTypeQ6K;
+        a.clamp_limit = 7.0f;
+        if (!tc::run_gu(a, stream, true)) { std::fprintf(stderr, "FAIL [graph:%s] gu\n", label); std::exit(1); }
+        // Reuse GroupDesc from run_gu (plan_groups=false)!
+        if (!tc::run_dn_scatter(a, stream, false)) { std::fprintf(stderr, "FAIL [graph:%s] dn\n", label); std::exit(1); }
+    };
+
+    launch(d_out_eager); CK(cudaStreamSynchronize(stream));
+    std::vector<uint8_t> hq_e(hq_bytes), hq_1(hq_bytes), hq_2(hq_bytes);
+    std::vector<float> out_e(out_bytes / 4), out_1(out_bytes / 4), out_2(out_bytes / 4);
+    CK(cudaMemcpy(hq_e.data(), d_hq, hq_bytes, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(out_e.data(), d_out_eager, out_bytes, cudaMemcpyDeviceToHost));
+
+    cudaGraph_t graph = nullptr; cudaGraphExec_t exec = nullptr;
+    CK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
+    launch(d_out_g1);
+    CK(cudaStreamEndCapture(stream, &graph));
+    CK(cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+
+    CK(cudaMemsetAsync(d_hq, 0x33, hq_bytes, stream));
+    CK(cudaGraphLaunch(exec, stream)); CK(cudaStreamSynchronize(stream));
+    CK(cudaMemcpy(hq_1.data(), d_hq, hq_bytes, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(out_1.data(), d_out_g1, out_bytes, cudaMemcpyDeviceToHost));
+
+    CK(cudaMemsetAsync(d_hq, 0x77, hq_bytes, stream));
+    CK(cudaGraphLaunch(exec, stream)); CK(cudaStreamSynchronize(stream));
+    CK(cudaMemcpy(hq_2.data(), d_hq, hq_bytes, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(out_2.data(), d_out_g1, out_bytes, cudaMemcpyDeviceToHost));
+
+    tc::set_tile_override(-1); tc::set_override(-1);
+    if (std::memcmp(hq_e.data(), hq_1.data(), hq_bytes) != 0 || std::memcmp(hq_1.data(), hq_2.data(), hq_bytes) != 0) {
+        std::fprintf(stderr, "FAIL [graph:%s]: GU mismatch\n", label); std::exit(1);
+    }
+    const Fp32Stats s1 = compare_fp32(out_e.data(), out_1.data(), out_e.size());
+    const Fp32Stats s2 = compare_fp32(out_1.data(), out_2.data(), out_1.size());
+    if (s1.nan_cnt || s2.nan_cnt || !(s1.cos >= 0.999999) || !(s2.cos >= 0.999999)) {
+        std::fprintf(stderr, "FAIL [graph:%s]: DN mismatch\n", label); std::exit(1);
+    }
+    std::printf("[PASS] graph:%-20s (tile=128 plan-reuse) GU 0-ULP + DN cos=%.7f/replay cos=%.7f\n", label, s1.cos, s2.cos);
+    CK(cudaGraphExecDestroy(exec)); CK(cudaGraphDestroy(graph)); CK(cudaStreamDestroy(stream));
+    CK(cudaFree(d_out_g1)); CK(cudaFree(d_out_eager)); CK(cudaFree(d_scratch)); CK(cudaFree(d_hq));
+    CK(cudaFree(d_xq)); CK(cudaFree(d_row_w)); CK(cudaFree(d_tok)); CK(cudaFree(d_bounds));
+    CK(cudaFree(d_slot_at)); CK(cudaFree(d_slots));
+}
+
 void run_gate0_microbench_q80() {
     std::printf("\n--- Gate 0 Microbenchmark (Q8_0 GU+DN 2048x512, 256 experts, SM100+ TC vs base) ---\n");
     const int n_embd = 2048, n_ff = 512, n_cached = 256;
@@ -964,10 +1230,12 @@ void run_gate0_microbench_q80() {
 }
 
 void run_gate0_microbench() {
-    std::printf("\n--- Gate 0 Microbenchmark (Q6_K GU 2048x512, 256 experts, 256T 2Mx4N vs base) ---\n");
+    std::printf("\n--- Gate 0 Microbenchmark (Q6_K GU+DN 2048x512, 256 experts) ---\n");
     const int n_embd = 2048, n_ff = 512, n_cached = 256;
     const size_t gu_bytes = static_cast<size_t>(n_ff) * 8u * kQ6kSbBytes;
-    const size_t slot_stride = (2u * gu_bytes + 15u) & ~size_t(15u);
+    const size_t d_bytes = static_cast<size_t>(n_embd) * 2u * kQ6kSbBytes;
+    const size_t down_off = 2u * gu_bytes;
+    const size_t slot_stride = (down_off + d_bytes + 15u) & ~size_t(15u);
     cudaStream_t stream = nullptr; CK(cudaStreamCreate(&stream));
     cudaEvent_t ev0 = nullptr, ev1 = nullptr; CK(cudaEventCreate(&ev0)); CK(cudaEventCreate(&ev1));
     std::mt19937 rng(42u);
@@ -976,13 +1244,16 @@ void run_gate0_microbench() {
     uint8_t* d_slots = nullptr; int64_t* d_slot_at = nullptr;
     CK(cudaMalloc(&d_slots, static_cast<size_t>(n_cached) * slot_stride));
     CK(cudaMalloc(&d_slot_at, n_cached * 8));
-    std::vector<uint8_t> h_one(slot_stride, 0); fill_q6k(h_one.data(), (2u * gu_bytes) / kQ6kSbBytes, rng);
+    std::vector<uint8_t> h_one(slot_stride, 0);
+    fill_q6k(h_one.data(), (2u * gu_bytes) / kQ6kSbBytes, rng);
+    fill_q6k(h_one.data() + down_off, d_bytes / kQ6kSbBytes, rng);
     for (int g = 0; g < n_cached; ++g) CK(cudaMemcpy(d_slots + g * slot_stride, h_one.data(), slot_stride, cudaMemcpyHostToDevice));
     CK(cudaMemcpy(d_slot_at, slot_at.data(), n_cached * 8, cudaMemcpyHostToDevice));
 
     for (int rpe : {32, 128, 512}) {
         const int rc = n_cached * rpe, n_tok = rc / 8;
         std::vector<int32_t> bounds(n_cached + 1, 0), tok_ids(rc);
+        std::vector<float> row_w(rc, 0.125f);
         for (int g = 0; g < n_cached; ++g) bounds[g + 1] = bounds[g] + rpe;
         std::uniform_int_distribution<int32_t> td(0, n_tok - 1);
         for (int g = 0; g < n_cached; ++g) {
@@ -992,12 +1263,17 @@ void run_gate0_microbench() {
         std::vector<uint8_t> h_xq; fill_xq(h_xq, n_tok, n_embd, rng, -1);
         const size_t hq_bytes = static_cast<size_t>(rc) * (static_cast<size_t>(n_ff) + static_cast<size_t>(n_ff / 32) * 8u);
         const size_t scratch_bytes = std::max(static_cast<size_t>(rc) * (2 * n_ff) * 4u, tc::required_scratch_bytes(n_cached, rc));
-        int32_t *d_bounds = nullptr, *d_tok = nullptr; uint8_t *d_xq = nullptr, *d_hq = nullptr; float* d_gu = nullptr;
+        const size_t out_bytes = static_cast<size_t>(n_tok) * n_embd * sizeof(float);
+        int32_t *d_bounds = nullptr, *d_tok = nullptr; uint8_t *d_xq = nullptr, *d_hq = nullptr;
+        float *d_gu = nullptr, *d_row_w = nullptr, *d_out = nullptr;
         CK(cudaMalloc(&d_bounds, bounds.size() * 4)); CK(cudaMalloc(&d_tok, tok_ids.size() * 4));
-        CK(cudaMalloc(&d_xq, h_xq.size())); CK(cudaMalloc(&d_hq, hq_bytes)); CK(cudaMalloc(&d_gu, scratch_bytes));
+        CK(cudaMalloc(&d_row_w, row_w.size() * 4)); CK(cudaMalloc(&d_xq, h_xq.size()));
+        CK(cudaMalloc(&d_hq, hq_bytes)); CK(cudaMalloc(&d_gu, scratch_bytes)); CK(cudaMalloc(&d_out, out_bytes));
         CK(cudaMemcpy(d_bounds, bounds.data(), bounds.size() * 4, cudaMemcpyHostToDevice));
         CK(cudaMemcpy(d_tok, tok_ids.data(), tok_ids.size() * 4, cudaMemcpyHostToDevice));
+        CK(cudaMemcpy(d_row_w, row_w.data(), row_w.size() * 4, cudaMemcpyHostToDevice));
         CK(cudaMemcpy(d_xq, h_xq.data(), h_xq.size(), cudaMemcpyHostToDevice));
+        CK(cudaMemset(d_out, 0, out_bytes));
         auto time_ms = [&](auto&& fn) -> float {
             for (int w = 0; w < 3; ++w) fn();
             CK(cudaStreamSynchronize(stream));
@@ -1011,17 +1287,32 @@ void run_gate0_microbench() {
             p::swiglu_clamp_i8_rows(d_gu, d_hq, n_ff, rc, 7.0f, stream, nullptr);
         });
         tc::Args a{};
-        a.slot0 = d_slots; a.slot_at = d_slot_at; a.bounds = d_bounds; a.tok_ids = d_tok;
-        a.xq = d_xq; a.hq = d_hq; a.scratch = d_gu; a.scratch_bytes = scratch_bytes;
-        a.gu_bytes = gu_bytes; a.n_cached = n_cached; a.rc = rc; a.q_rows = n_tok;
-        a.n_embd = n_embd; a.n_ff = n_ff; a.gu_type = kTypeQ6K; a.u_type = kTypeQ6K; a.clamp_limit = 7.0f;
-        tc::set_override(1);
+        a.slot0 = d_slots; a.slot_at = d_slot_at; a.bounds = d_bounds; a.tok_ids = d_tok; a.row_w = d_row_w;
+        a.xq = d_xq; a.hq = d_hq; a.out = d_out; a.scratch = d_gu; a.scratch_bytes = scratch_bytes;
+        a.gu_bytes = gu_bytes; a.d_bytes = d_bytes; a.down_off = down_off;
+        a.n_cached = n_cached; a.rc = rc; a.q_rows = n_tok; a.acc_rows = n_tok;
+        a.n_embd = n_embd; a.n_ff = n_ff; a.gu_type = kTypeQ6K; a.u_type = kTypeQ6K; a.d_type = kTypeQ6K;
+        a.clamp_limit = 7.0f;
+        kq::Args ka{};
+        ka.slot0 = d_slots; ka.slot_at = d_slot_at; ka.bounds = d_bounds; ka.tok_ids = d_tok; ka.row_w = d_row_w;
+        ka.hq = d_hq; ka.out = d_out; ka.scratch = d_gu; ka.scratch_bytes = scratch_bytes;
+        ka.d_bytes = d_bytes; ka.down_off = down_off; ka.n_cached = n_cached; ka.rc = rc; ka.acc_rows = n_tok;
+        ka.n_embd = n_embd; ka.n_ff = n_ff; ka.d_type = kTypeQ6K;
+        tc::set_override(1); kq::set_override(1);
         tc::set_tile_override(64);  const float t64 = time_ms([&]() { tc::run_gu(a, stream, true); });
         tc::set_tile_override(128); const float t128 = time_ms([&]() { tc::run_gu(a, stream, true); });
-        tc::set_tile_override(-1); tc::set_override(-1);
-        std::printf("  [GU Q6_K tok=%5d rpe=%3d] base=%.3f ms | tc64=%.3f ms (%.2fx) | tc128_256T_2Mx4N=%.3f ms (%.2fx)\n",
-                    n_tok, rpe, base_ms, t64, base_ms / t64, t128, base_ms / t128);
-        CK(cudaFree(d_gu)); CK(cudaFree(d_hq)); CK(cudaFree(d_xq)); CK(cudaFree(d_tok)); CK(cudaFree(d_bounds));
+        const float kq_dn = time_ms([&]() { kq::run_dn_scatter(ka, stream, true); });
+        float sm100_dn = 0.0f;
+        if (tc::device_supported_q6_k_sm100()) {
+            sm100_dn = time_ms([&]() { tc::run_dn_scatter(a, stream, false); });
+        }
+        tc::set_tile_override(-1); kq::set_override(-1); tc::set_override(-1);
+        std::printf("  [Q6_K tok=%5d rpe=%3d] GU: base=%.3f tc64=%.3f(%.2fx) tc128=%.3f(%.2fx) | "
+                    "DN: kq256T=%.3f sm100_512T_swap=%.3f(%.2fx)\n",
+                    n_tok, rpe, base_ms, t64, base_ms / t64, t128, base_ms / t128,
+                    kq_dn, sm100_dn, sm100_dn > 0.0f ? (kq_dn / sm100_dn) : 0.0f);
+        CK(cudaFree(d_out)); CK(cudaFree(d_gu)); CK(cudaFree(d_hq)); CK(cudaFree(d_xq));
+        CK(cudaFree(d_row_w)); CK(cudaFree(d_tok)); CK(cudaFree(d_bounds));
     }
     CK(cudaFree(d_slot_at)); CK(cudaFree(d_slots));
     CK(cudaEventDestroy(ev1)); CK(cudaEventDestroy(ev0)); CK(cudaStreamDestroy(stream));
@@ -1056,6 +1347,14 @@ int main(int argc, char** argv) {
 
     test_e2e_and_cuda_graph(64, "q6k_e2e_64");
     test_e2e_and_cuda_graph(128, "q6k_e2e_128");
+
+    if (tc::device_supported_q6_k_sm100()) {
+        test_parity_dn_q6k_sm100(2048, 512, cn128, "qwen4_dn_128", false);
+        test_parity_dn_q6k_sm100(512, 256, {5, 65, 130}, "gen_256_dn_128", true);
+        test_parity_dn_q6k_sm100(768, 768, {3, 64, 129}, "gen_768_dn_128", true);
+        test_parity_dn_q6k_sm100(2048, 512, cn260, "multi_iter_260_dn_128", false);
+        test_e2e_and_cuda_graph_q6k_sm100("q6k_sm100_e2e_128");
+    }
 
     if (tc::device_supported_q8_0()) {
         test_parity_gu_q80(2048, 512, 7.0f, cn64, 64, "qwen4_lim7_64", false);

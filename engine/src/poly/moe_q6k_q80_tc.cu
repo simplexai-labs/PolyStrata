@@ -19,6 +19,7 @@ void set_override(int) noexcept {}
 void set_tile_override(int) noexcept {}
 bool device_supported() noexcept { return false; }
 bool device_supported_q8_0() noexcept { return false; }
+bool device_supported_q6_k_sm100() noexcept { return false; }
 bool gu_ok(const Args&) noexcept { return false; }
 bool dn_scatter_ok(const Args&) noexcept { return false; }
 bool run_gu(const Args&, void*, bool) noexcept { return false; }
@@ -46,6 +47,15 @@ void preload_moe_q6k_q80_tc_cubins() noexcept {}
 #include <cstdio>
 
 namespace strata::poly::moe_q6k_q80_tc {
+
+namespace q6k_sm100_detail {
+bool device_supported() noexcept;
+bool launch_gu_128(const Args&, const GroupDesc*, int, const uint8_t*, const float*,
+                   uint8_t*, float*, float*, void*) noexcept;
+bool launch_dn_scatter_128(const Args&, const GroupDesc*, int, const uint8_t*, const float*, void*) noexcept;
+void preload_cubins() noexcept;
+}  // namespace q6k_sm100_detail
+
 namespace {
 
 constexpr int kTypeQ8_0 = 8;
@@ -1796,7 +1806,15 @@ bool device_supported() noexcept {
         return false;
     }
     g_dev_supported[dev].store(ok ? 2 : 1, std::memory_order_release);
+    if (ok) {
+        (void) device_supported_q8_0();
+        (void) q6k_sm100_detail::device_supported();
+    }
     return ok;
+}
+
+bool device_supported_q6_k_sm100() noexcept {
+    return q6k_sm100_detail::device_supported();
 }
 
 bool device_supported_q8_0() noexcept {
@@ -1892,11 +1910,19 @@ bool gu_ok(const Args& a) noexcept {
 
 bool dn_scatter_ok(const Args& a) noexcept {
     if (!check_common(a)) return false;
-    if (!device_supported_q8_0()) return false;
     if (!a.tok_ids || !a.row_w || !a.out || a.acc_rows <= 0) return false;
     if ((reinterpret_cast<uintptr_t>(a.out) & 3u) != 0) return false;
-    if (a.d_type != kTypeQ8_0) return false;
-    const size_t exp_dn = static_cast<size_t>(a.n_embd) * static_cast<size_t>(a.n_ff / 256) * kQ80SbBytes;
+    size_t sb_bytes = 0;
+    if (a.d_type == kTypeQ8_0) {
+        if (!device_supported_q8_0()) return false;
+        sb_bytes = kQ80SbBytes;
+    } else if (a.d_type == kTypeQ6K) {
+        if (!device_supported_q6_k_sm100() || !resolve_use_128(a.n_cached, a.rc)) return false;
+        sb_bytes = kQ6kSbBytes;
+    } else {
+        return false;
+    }
+    const size_t exp_dn = static_cast<size_t>(a.n_embd) * static_cast<size_t>(a.n_ff / 256) * sb_bytes;
     if (a.d_bytes != exp_dn || (a.d_bytes & 15u) != 0) return false;
     if ((a.down_off & 15u) != 0) return false;
     return true;
@@ -1957,6 +1983,9 @@ bool run_gu(const Args& a, void* stream, bool plan_groups) noexcept {
     const dim3 gu_grid(static_cast<unsigned>(a.n_ff / 32), static_cast<unsigned>(max_groups));
 
     if (use_128) {
+        if (device_supported_q6_k_sm100()) {
+            return q6k_sm100_detail::launch_gu_128(a, groups, max_groups, x_q, x_d, h_q, h_d, h_ds, stream);
+        }
         if (a.n_embd == 2048) {
             gu_q6k_tc_128_k<8><<<gu_grid, 256, 0, s>>>(
                 a.slot0, a.slot_at, groups, a.tok_ids, x_q, x_d,
@@ -2002,6 +2031,10 @@ bool run_dn_scatter(const Args& a, void* stream, bool plan_groups) noexcept {
         }
     }
 
+    if (a.d_type == kTypeQ6K) {
+        return q6k_sm100_detail::launch_dn_scatter_128(a, groups, max_groups, h_q, h_d, stream);
+    }
+
     if (use_128) {
         const dim3 dn_grid_128(static_cast<unsigned>(max_groups), static_cast<unsigned>(a.n_embd / 128));
         if (a.n_ff == 512) {
@@ -2031,6 +2064,7 @@ bool run_dn_scatter(const Args& a, void* stream, bool plan_groups) noexcept {
 void preload_cubins_impl() noexcept {
     (void) device_supported();
     (void) device_supported_q8_0();
+    q6k_sm100_detail::preload_cubins();
     cudaFuncAttributes fa{};
     (void) cudaFuncGetAttributes(&fa, reinterpret_cast<const void*>(gu_q6k_tc_64_k<8>));
     (void) cudaFuncGetAttributes(&fa, reinterpret_cast<const void*>(gu_q6k_tc_128_k<8>));
