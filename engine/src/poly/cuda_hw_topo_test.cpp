@@ -13843,7 +13843,8 @@ void test_sm89_24g_resident_moe_tiled_batch_graduation() {
                    .cuda_moe_tiled);
     }
 
-    // Zero extrapolation to unverified tiers at batch=16 (partial, 16G WDDM, 8G WDDM, GB10, unmeasured sm_90/100).
+    // Zero extrapolation to unverified tiers at batch=16 (partial, 16G WDDM, 8G WDDM, unmeasured sm_90);
+    // already-graduated sm120-96g and sm121-gb10 keep their existing cuda_moe_tiled=true unchanged.
     CudaTierContext ctx_part = ctx_b16;
     ctx_part.all_cached = false;
     CHECK(!cuda_tier_defaults(t89, ctx_part, true).cuda_moe_tiled);
@@ -13851,7 +13852,8 @@ void test_sm89_24g_resident_moe_tiled_batch_graduation() {
     CHECK(!cuda_tier_defaults(make_win8g_topo(), ctx_part, true).cuda_moe_tiled);
     CHECK(!cuda_tier_defaults(make_win8g_topo(8 * kGiB, 16 * kGiB), ctx_part, true, /*low_ram_opt_in=*/true)
                .cuda_moe_tiled);
-    CHECK(!cuda_tier_defaults(make_sm121_gb10_topo(), ctx_b16, true).cuda_moe_tiled);
+    CHECK(cuda_tier_defaults(make_sm121_gb10_topo(), ctx_b16, true).cuda_moe_tiled);
+    CHECK(cuda_tier_defaults(make_linux96g_topo(), ctx_b16, true).cuda_moe_tiled);
     {
         CudaHwTopo t90 = make_linux96g_topo(80 * kGiB);
         t90.sm_major = 9;
