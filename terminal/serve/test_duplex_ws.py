@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.server import ByteTokenizer, MockEngine, Service, serve  # noqa: E402
 from serve.server_parts import vision_shm  # noqa: E402
+from serve.server_parts.duplex_clock import DuplexInputClock  # noqa: E402
 from serve.server_parts.duplex_session import (  # noqa: E402
     AcousticJob, BIN_TAG_AUDIO_OUT, BIN_TAG_AUDIO_PCM16, BIN_TAG_VIDEO_JPEG,
     DEFAULT_TTFA_BURST_AUDIO_TOKS, DEFAULT_TTS_FINAL_AUDIO_TOKS, DEFAULT_TTS_FIRST_AUDIO_TOKS,
@@ -575,6 +576,90 @@ class TestRfc6455Framing(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ 2. Canvas M-RoPE, SVE1, Omni & Bridge unit tests
+
+
+class TestDuplexInputClock(unittest.TestCase):
+    voice = struct.pack("<h", -1200)
+    quiet = b"\x00\x00"
+
+    def test_same_boundaries_and_bytes_for_split_and_coalesced_pcm(self):
+        source = self.voice * 8000 + self.quiet * 7040 + self.voice * 16000 + self.quiet * 71
+        for packet in (137, 320, 640, 16000, len(source) // 2):
+            with self.subTest(packet=packet):
+                ring, clock = PcmRingBuffer(), DuplexInputClock()
+                parts = []
+                for i in range(0, len(source), packet * 2):
+                    ring.push(source[i:i + packet * 2])
+                    while clock.ready(ring):
+                        self.assertTrue(clock.ready(ring))  # repeated worker polls
+                        parts.append(clock.pop(ring))
+                clock.commit(ring)
+                self.assertTrue(clock.ready(ring))
+                parts.append(clock.pop(ring))
+                self.assertFalse(clock.ready(ring))
+                self.assertEqual(b"".join(p for p, _ in parts), source)
+                self.assertEqual(clock.end_sample, len(source) // 2)
+                self.assertEqual([(len(p) // 2, r) for p, r in parts], [
+                    (10560, "tail"), (4480, "follow"), (16000, "normal"), (71, "commit"),
+                ])
+
+    def test_short_noise_and_extended_silence_keep_normal_cadence(self):
+        ring, clock = PcmRingBuffer(), DuplexInputClock()
+        ring.push(self.voice * 6080 + self.quiet * 25920)
+        for _ in range(2):
+            self.assertEqual(clock.pop(ring)[1], "normal")
+        self.assertFalse(clock.ready(ring))
+
+    def test_followup_cancels_on_barge_in_or_new_speech_and_expires(self):
+        for mode in ("barge", "speech", "quiet"):
+            ring, clock = PcmRingBuffer(), DuplexInputClock(eager_voice=True)
+            ring.push(self.voice * 8000 + self.quiet * 2560)
+            self.assertEqual(clock.pop(ring)[1], "tail")
+            clock.first_speak()
+            if mode == "barge":
+                clock.cancel_followup()
+            data = self.voice if mode == "speech" else self.quiet
+            ring.push(data * 16000)
+            if mode == "quiet":
+                ring.push(data * 24000)
+                self.assertEqual(clock.pop(ring)[1], "continue")
+                for _ in range(4):
+                    self.assertEqual(clock.pop(ring)[1], "follow")
+            pcm, reason = clock.pop(ring)
+            self.assertEqual((pcm, reason), (data * 16000, "normal"))
+
+    def test_clear_and_overflow_discard_stale_boundaries(self):
+        for clear in (True, False):
+            ring, clock = PcmRingBuffer(max_samples=16000), DuplexInputClock()
+            ring.push(self.voice * 8000 + self.quiet * 2560)
+            clock.commit(ring)
+            self.assertTrue(clock.ready(ring))
+            if clear:
+                clock.clear(ring)
+            ring.push(self.quiet * 16000)
+            self.assertEqual(clock.pop(ring), (self.quiet * 16000, "normal"))
+            self.assertEqual(clock.end_sample, 26560)
+            self.assertFalse(clock.ready(ring))
+
+    def test_barge_in_after_poll_keeps_partial_pcm(self):
+        ring, clock = PcmRingBuffer(), DuplexInputClock()
+        ring.push(self.voice * 8000 + self.quiet * 7040)
+        self.assertEqual(clock.pop(ring)[1], "tail")
+        self.assertTrue(clock.ready(ring))
+        clock.cancel_followup()
+        self.assertFalse(clock.ready(ring))
+        ring.push(self.voice * 11520)
+        self.assertEqual(clock.pop(ring), (self.quiet * 4480 + self.voice * 11520, "normal"))
+
+    def test_commit_fences_pcm_arriving_before_worker_wakeup(self):
+        ring, clock = PcmRingBuffer(), DuplexInputClock()
+        ring.push(self.voice * 8000 + self.quiet * 2603)
+        clock.commit(ring)
+        ring.push(self.voice * 320)
+        self.assertEqual(clock.pop(ring)[1], "tail")
+        self.assertEqual(clock.pop(ring), (self.quiet * 43, "commit"))
+        self.assertFalse(clock.ready(ring))
+        self.assertEqual(ring.available_samples(), 320)
 
 
 class TestDuplexPrimitives(unittest.TestCase):
@@ -1204,6 +1289,72 @@ class TestDuplexHttpAndE2E(unittest.TestCase):
             body={"model": "m", "max_tokens": 4, "messages": [{"role": "user", "content": "hi"}]},
         )
         self.assertEqual(st_code, 200, body)
+
+    def test_live_clock_negotiation_partial_units_and_capture_stall(self):
+        tok = resolve_duplex_tokens(self.tok)
+        bridge = MockPolyDuplexBridge([
+            {"tokens": [tok["<|speak|>"], tok["<|chunk_eos|>"]]},
+            {"tokens": [tok["<|listen|>"]]},
+            {"tokens": [tok["<|listen|>"]]},
+        ], tok=self.tok)
+        omni = MockOmniSidecar(has_tts=False)
+        self.svc._duplex_bridge_factory = lambda _s: bridge
+        self.svc._duplex_omni_factory = lambda _s: omni
+        cli = _RawWsClient("127.0.0.1", self.port)
+        tag = bytes([BIN_TAG_AUDIO_PCM16])
+
+        def state():
+            while True:
+                ev = cli.recv_json()
+                self.assertNotEqual(ev["type"], "error", ev)
+                if ev["type"] == "unit.state":
+                    return ev["input_samples"], ev["end_sample"], ev["reason"], ev["action"]
+
+        try:
+            self.assertEqual(cli.upgrade("/v1/realtime")[0], 101)
+            cli.send_json({"type": "session.start", "input_mode": "audio", "input_clock": "stream-v1",
+                           "eager_voice": True, "unit_interval_ms": 50})
+            ready = cli.recv_json()
+            self.assertEqual(ready.get("input_clock"), "stream-v1")
+            self.assertTrue(ready["eager_voice"])
+            cli.send_binary(tag + b"x")
+            self.assertEqual(cli.recv_json()["code"], "invalid_pcm")
+            cli.send_binary(tag + b"\x00\x04" * 8000 + b"\x00\x00" * 2560)
+            self.assertEqual(state(), (10560, 10560, "tail", "speak"))
+            with self.assertRaises(socket.timeout):
+                cli.recv_json(timeout=0.15)
+            cli.send_binary(tag + b"\x00\x00" * 2560)
+            self.assertEqual(state(), (2560, 13120, "continue", "listen"))
+            cli.send_binary(tag + b"\x00\x00" * 71)
+            cli.send_json({"type": "unit.commit"})
+            self.assertEqual(state(), (71, 13191, "commit", "listen"))
+            cli.send_json({"type": "unit.commit"})
+            cli.send_json({"type": "session.close"})
+            self.assertEqual(cli.recv_json()["type"], "session.closed")
+            self.assertEqual([c["nbytes"] // 4 for c in omni.audio_calls], [10560, 2560, 71])
+        finally:
+            cli.close()
+            self._wait_duplex_idle()
+
+    def test_unsupported_clock_sessions_keep_fixed_units(self):
+        for extra in ({}, {"input_clock": "stream-v1", "unit_samples": 3200},
+                      {"input_clock": "stream-v1", "enable_thinking": True},
+                      {"input_clock": "stream-v1", "input_mode": "text"}):
+            self.svc._duplex_bridge_factory = lambda _s: MockPolyDuplexBridge([], tok=self.tok)
+            self.svc._duplex_omni_factory = lambda _s: MockOmniSidecar()
+            cli = _RawWsClient("127.0.0.1", self.port)
+            try:
+                self.assertEqual(cli.upgrade("/v1/realtime")[0], 101)
+                cli.send_json({"type": "session.start", **extra})
+                ready = cli.recv_json()
+                self.assertEqual(ready["type"], "session.ready")
+                self.assertNotIn("input_clock", ready)
+                self.assertNotIn("eager_voice", ready)
+                cli.send_json({"type": "session.close"})
+                self.assertEqual(cli.recv_json()["type"], "session.closed")
+            finally:
+                cli.close()
+                self._wait_duplex_idle()
 
     def test_audio_only_batch_tts_28_then_25_no_empty_video_slot_no_non_spoken_and_no_ghost_commit(self):
         T, W = resolve_duplex_tokens(self.tok), self.tok.words
