@@ -26,6 +26,7 @@
 #pragma once
 
 #include "strata/core/geometry.hpp"
+#include "strata/kernels/cpu/cpu_features.hpp"
 
 #include <cstdint>
 #include <cstddef>
@@ -89,32 +90,9 @@ struct ExpertScratch {
     alignas(64) float ff[FF];
 };
 
-/// Runtime CPU feature check.  The kernel uses AVX512-VNNI + AVX512-VBMI + AVX512VL, and code compiled with
-/// `/arch:AVX512` can emit AVX-512 anywhere in its translation unit, so a machine without them must be
-/// REFUSED rather than silently run.  `s2_expert_scalar` is the fallback and exists for tests.
-struct CpuFeatures {
-    bool avx512f = false;
-    bool avx512bw = false;
-    bool avx512vl = false;
-    bool avx512_vnni = false;
-    bool avx512_vbmi = false;
-    bool usable() const { return avx512f && avx512bw && avx512vl && avx512_vnni && avx512_vbmi; }
-    /// A one-line description of what is missing, or "ok".
-    const char* reason() const;
-};
-CpuFeatures cpu_features();
 
-/// Exits with a clear message if the CPU cannot run `s2_expert_vnni`.  Called once at startup, so a user on an
-/// older CPU learns why at second zero instead of seeing an illegal instruction at token 4000.
-void cpu_require_expert_support();
 
-/// Select the pinned x86 Q8_0 activation contract at BOTH expert quantization
-/// boundaries and the pinned generic CPU Q2_0 dot reduction in all projections.
-/// Default false preserves the legacy quantizer and eight-lane FP32 reduction.
-/// Configure before starting worker threads and do not change during a request.
-/// GPU expert-cache parity is not established for this mode; the driver must
-/// reject combining it with that cache. No allocation occurs in either mode.
-void expert_set_oracle_q8_0(bool enabled);
+
 
 /// `x` -> `a` in the configured contract. The function name is historical;
 /// `n` must be a multiple of QKA and at most H. No allocation occurs.
@@ -145,7 +123,6 @@ inline constexpr int MAXT = 8;
 /// ff[r] = silu(gate_r . x) * (up_r . x) for r in [r0, r1) (of FF); `s2_expert_down_rows` writes out[r] for r in
 /// [r0, r1) (of H) from the intermediate's quantized image.  Together with `act_quant_q8_1(ff, FF, a2)` in
 /// between they are exactly `s2_expert_vnni_q`, row for row (same `row_dot`), so the result is bitwise the same.
-bool expert_oracle_q8_0_enabled();
 void s2_expert_gu_rows(const uint8_t* blob, const ActQ& a1, float* ff, int r0, int r1);
 void s2_expert_down_rows(const uint8_t* blob, const ActQ& a2, float* out, int r0, int r1);
 

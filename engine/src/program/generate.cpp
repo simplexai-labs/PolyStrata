@@ -5354,19 +5354,67 @@ int main(int argc, char** argv) {
 #endif
 
     std::string err;
+    // Resolve native model geometry and load its expert layout before any code
+    // below asks expert_layout() for the layer formats.
+    strata::core::ModelGeometry g = strata::core::kCompiledGeometry;
+    int64_t K = g.n_expert_used;
+    if (!o.native_preset.empty()) {
+        try {
+            strata::GgufFile model_gguf(o.native_shards.front());
+            std::string gerr;
+            if (!strata::core::geometry_from_gguf(model_gguf, g, K, gerr)) {
+                std::fprintf(stderr, "strata generate: %s\n", gerr.c_str());
+                return 1;
+            }
+            const std::string mismatch = strata::core::compiled_geometry_mismatch(g);
+            if (!mismatch.empty()) {
+                std::fprintf(stderr, "strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
+                return 1;
+            }
+
+            const std::string p = std::string(strata::model_family_arch(g.family)) + ".";
+            const strata::MetaValue* ef = model_gguf.get(p + "expert_feed_forward_length");
+            if (ef == nullptr || (!ef->is_num() && ef->type != strata::MetaType::ARRAY)) {
+                std::fprintf(stderr, "strata generate: missing expert_feed_forward_length metadata\n");
+                return 1;
+            }
+
+            // The value is a per-layer array in some packs and a single shared
+            // width in others; both are accepted, arrays must agree on one width.
+            int64_t expert_ff = 0;
+            if (ef->type == strata::MetaType::ARRAY) {
+                for (const strata::MetaValue& e : ef->items) {
+                    const int64_t width = (int64_t)e.u;
+                    if (width <= 0) continue;
+                    if (expert_ff != 0 && expert_ff != width) {
+                        std::fprintf(stderr, "strata generate: inconsistent expert_feed_forward_length values\n");
+                        return 1;
+                    }
+                    expert_ff = width;
+                }
+            } else {
+                expert_ff = (int64_t)ef->u;
+            }
+            if (expert_ff <= 0) {
+                std::fprintf(stderr, "strata generate: no positive expert_feed_forward_length found\n");
+                return 1;
+            }
+            if (!strata::kernels::cpu::expert_layout_load(
+                    o.pack, g.n_layers, g.n_expert, err, g.n_embd, expert_ff)) {
+                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                return 1;
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "strata generate: reading the model's geometry from %s: %s\n",
+                         o.native_preset.c_str(), e.what());
+            return 1;
+        }
+    }
     if (!o.native_head_gguf.empty() && !o.stream_token) {
         std::fprintf(stderr, "--native-head-gguf requires --stream-token\n");
         return 2;
     }
-    // Plan v0.3 P6: where the experts live.  A native pack (tools/iq_pack.py: the IQ2_XS / IQ3_XXS files) keeps
-    // every quantized tensor in its GGUF form, so it needs --native (the dense projections, head and embedding
-    // come from the model file) and runs its experts in verify windows only (--spec).
-    {
-        const strata::core::ModelGeometry& g0 = strata::core::kCompiledGeometry;
-        if (!strata::kernels::cpu::expert_layout_load(o.pack, g0.n_layers, g0.n_expert, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return 1;
-        }
+
         // Every layer's formats must have GPU expert kernels and a prompt-path dequantizer, checked here, before
         // anything is allocated: an unsupported down type used to exit from inside the first verify window, and
         // an unsupported dequant type left the prompt path's fp16 buffer unwritten.
@@ -5419,7 +5467,7 @@ int main(int argc, char** argv) {
             }
 #endif
         }
-    }
+
     const bool native_pack = strata::kernels::cpu::expert_layout().native;
     // STRATA_MMQ_DIRECT: the room each sized expert slot keeps after its blob (0 unless it is on: the slot costs and
     // the arena are then today's, byte for byte)
@@ -5613,9 +5661,7 @@ int main(int argc, char** argv) {
 #endif
     // the compiled shape; a native model's file replaces it below with its own metadata (read_geometry), which a
     // pruned variant (GSQ-RCO Coder, fewer than 512 experts) differs from
-    strata::core::ModelGeometry g = strata::core::kCompiledGeometry;
     strata::kernels::PleConsts ple_consts_run = strata::kernels::ple_artifact_consts();   // the model file's PLE hash constants when it has them
-    int64_t K = g.n_expert_used;
     // THE ROPE CONFIG RESOLVES HERE, BEFORE ANY WEIGHT MOVES - the CLI and the model file have both spoken,
     // and `session_init` below builds the rope table from it and captures the kernels reading its constants
     // (rope_scaling.hpp); the only hard constraint is "set before that", and dying on a bad rope key beats
@@ -5625,25 +5671,16 @@ int main(int argc, char** argv) {
     {
         // The model file's rope keys (llama.cpp's names under the arch prefix), when it carries any - the
         // artifact today ships none, so this is a no-op defaults channel for future fine-tunes.
-        std::string gguf_rope_type;
-        double gguf_rope_base = 0, gguf_rope_factor = 0, gguf_rope_orig_ctx = 0;
-        if (!o.native_preset.empty()) {
-            // The geometry is the model file's (core::geometry_from_gguf: every "<arch>.*" shape key), checked
-            // against the shapes this engine's kernels are built for.  The expert count and top-k are run-time
-            // sizes: a pruned variant (GSQ-RCO Coder) ships fewer experts than the canonical 512x10.
-            try {
-                strata::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
-                std::string gerr;
-                if (!strata::core::geometry_from_gguf(model_gguf, g, K, gerr)) {
-                    std::fprintf(stderr, "strata generate: %s\n", gerr.c_str());
-                    return 1;
-                }
-                const std::string mismatch = strata::core::compiled_geometry_mismatch(g);
-                if (!mismatch.empty()) {
-                    std::fprintf(stderr, "strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
-                    return 1;
-                }
-                const std::string p = std::string(strata::model_family_arch(g.family)) + ".";
+std::string gguf_rope_type;
+double gguf_rope_base = 0, gguf_rope_factor = 0, gguf_rope_orig_ctx = 0;
+
+if (!o.native_preset.empty()) {
+    // The geometry is the model file's (core::geometry_from_gguf: every "<arch>.*" shape key), checked
+    // against the shapes this engine's kernels are built for. The expert count and top-k are run-time
+    // sizes: a pruned variant (GSQ-RCO Coder) ships fewer experts than the canonical 512x10.
+    try {
+        strata::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
+        const std::string p = std::string(strata::model_family_arch(g.family)) + ".";
                 if (const strata::MetaValue* v = model_gguf.get(p + "rope.freq_base")) gguf_rope_base = v->num();
                 if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.type")) gguf_rope_type = v->s;
                 if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.factor")) gguf_rope_factor = v->num();

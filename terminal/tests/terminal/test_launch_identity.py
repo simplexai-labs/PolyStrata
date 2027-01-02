@@ -1,10 +1,12 @@
-"""An owned server attests the bytes and arguments it actually received."""
+"""An owned server attests the bytes and arguments it actually received; the launch identity names the engine binary."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from serve.launch_identity import attestation
+from serve.launch_identity import attestation, engine_identity
 from strata_control import readiness
 
 
@@ -48,6 +50,46 @@ class LaunchIdentityTests(unittest.TestCase):
         self.assertTrue(result["launch_attested"])
         self.assertFalse(result["generation_ready"])
         self.assertEqual(request.call_count, 1)
+
+
+class EngineIdentityTests(unittest.TestCase):
+    """The server names the executable it launched and the source revision its BUILD.json records."""
+
+    def stamp(self, meta):
+        folder = tempfile.mkdtemp()
+        (Path(folder) / "BUILD.json").write_text(json.dumps(meta))
+        return str(Path(folder) / "strata-poly")
+
+    def test_a_stamp_with_commit_and_dirty_names_them(self):
+        exe = self.stamp({"source": "local", "version": "0.1.66", "src": "fbcb50776eba",
+                          "commit": "80d6218c6abc", "dirty": True})
+        line = engine_identity(exe)
+        self.assertIn("engine 0.1.66", line)
+        self.assertIn("src fbcb50776eba", line)
+        self.assertIn("commit 80d6218c6abc + uncommitted changes", line)
+
+    def test_a_clean_commit_is_named_without_the_dirty_word(self):
+        exe = self.stamp({"source": "local", "version": "0.1.66", "commit": "80d6218c6abc", "dirty": False})
+        line = engine_identity(exe)
+        self.assertIn("commit 80d6218c6abc", line)
+        self.assertNotIn("uncommitted", line)
+
+    def test_an_old_stamp_still_names_version_and_src(self):
+        exe = self.stamp({"source": "release", "version": "0.1.66", "src": "da0e075dee23"})
+        line = engine_identity(exe)
+        self.assertIn("engine 0.1.66", line)
+        self.assertIn("source release", line)
+        self.assertNotIn("commit", line)
+
+    def test_a_missing_or_empty_stamp_stays_silent(self):
+        folder = tempfile.mkdtemp()
+        self.assertIsNone(engine_identity(str(Path(folder) / "strata")))
+        self.assertIsNone(engine_identity(str(Path(folder) / "strata-poly")))   # a mock engine with no folder beside it
+
+    def test_valid_json_that_is_not_an_object_stays_silent(self):
+        folder = tempfile.mkdtemp()
+        (Path(folder) / "BUILD.json").write_text("[1, 2]")
+        self.assertIsNone(engine_identity(str(Path(folder) / "strata-poly")))
 
 
 if __name__ == "__main__":

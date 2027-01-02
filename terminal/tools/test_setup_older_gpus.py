@@ -189,7 +189,7 @@ class BuildTools(unittest.TestCase):
 
 def fake_prebuilt(calls):
     """get_prebuilt that installs an engine in the folder of the toolkit it is asked for (and says which)."""
-    def get(url_base, gpu, vision, updating=False, toolkit=13):
+    def get(url_base, gpu, vision, updating=False, toolkit=13, geometry=None):
         calls.append(toolkit)
         eng = setup.engine_dir(toolkit)
         eng.mkdir(exist_ok=True)

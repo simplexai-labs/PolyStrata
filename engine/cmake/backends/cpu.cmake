@@ -236,15 +236,20 @@ endif()
 
 if(STRATA_CPU_X86)
   add_library(strata_kernels_cpu STATIC src/kernels/cpu/expert.cpp src/kernels/cpu/pool.cpp
-              src/kernels/cpu/expert_layout.cpp src/kernels/cpu/q2_avx2.cpp src/kernels/cpu/hadamard.cpp)
+              src/kernels/cpu/expert_layout_load.cpp src/kernels/cpu/q2_avx2.cpp src/kernels/cpu/hadamard.cpp)
 else()
   add_library(strata_kernels_cpu STATIC src/kernels/cpu/portable.cpp src/kernels/cpu/pool.cpp
-              src/kernels/cpu/expert_layout.cpp src/kernels/cpu/hadamard.cpp)
+              src/kernels/cpu/expert_layout_load.cpp src/kernels/cpu/hadamard.cpp)
 endif()
 target_include_directories(strata_kernels_cpu PUBLIC include)
-# expert_layout.cpp (above) names the AVX1 rung of the Q2_0 rows and the activation quantizer; with STRATA_NATIVE_EXPERTS=ON
-# q2_avx1.cpp joins the library in the native-experts section below (default, release builds).  Without it the library has
-# to carry that file itself, or every program that links it fails with undefined *_avx1 symbols.
+# expert_layout.cpp (the table) lives in strata_layout, and the probes in strata_cpu_features: one compiled
+# instance of each, linked by every backend.  The load path that fills the table and dispatches the row kernels
+# (expert_layout_load.cpp) lives HERE, so strata_layout carries no kernel dependency and GNU ld's one-pass static
+# linking has no cycle to resolve.  The AVX1 rung of the Q2_0 rows and the activation quantizer it names come from
+# q2_avx1.cpp, which with STRATA_NATIVE_EXPERTS=ON joins the library in the native-experts section below (default,
+# release builds).  Without it the library has to carry that file itself, or every program that links it fails with
+# undefined *_avx1 symbols.
+target_link_libraries(strata_kernels_cpu PUBLIC strata_layout strata_cpu_features)
 if(STRATA_CPU_X86 AND NOT STRATA_NATIVE_EXPERTS)
   target_sources(strata_kernels_cpu PRIVATE src/kernels/cpu/q2_avx1.cpp)
   if(MSVC)

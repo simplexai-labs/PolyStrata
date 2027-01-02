@@ -2816,6 +2816,11 @@ class StrataEngine:
         if _warn_exact_top_k and not getattr(self, "_exact_top_k_warned", False):
             self._exact_top_k_warned = True
             print("[strata] exact_top_k is only supported by strata-poly; keeping top_k<=64 clamp", flush=True)
+        if not self.__dict__.get("_identity_printed"):
+            self.__dict__["_identity_printed"] = True
+            ident = launch_identity.engine_identity(exe)
+            if ident:
+                print(f"[strata] engine: {ident}", flush=True)
         self.session_save_reclaim = '--session-save-reclaim' in args
         self.conv_cache_mib, self.conv_disk_dir = engine_spill_budget(args, env, cwd)   # what a graceful QUIT may have to spill (close())
         try:

@@ -273,7 +273,7 @@ class Main(unittest.TestCase):
         # AMD HIP skips DSpark automatically
         amd = [{"index": 0, "name": "AMD Radeon RX 9070 XT", "vram_gb": 16.0, "arch": "gfx1201", "driver": "hip",
                 "count": 1}]
-        def fake_hip(gpu, llama, portable=False):
+        def fake_hip(gpu, llama, portable=False, geometry=None):
             eng = self.t / setup.ENGINE_POLY_DIR
             eng.mkdir(exist_ok=True)
             (eng / "BUILD.json").write_text(json.dumps({"backend": "hip", "archs": ["gfx1201"]}))

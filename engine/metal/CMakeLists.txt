@@ -253,8 +253,9 @@ set(STRATA_METAL_HOST_SOURCES
   ${S}/kernels/ngram.cpp ${S}/ngram/ple_reader.cpp ${S}/platform/direct_file.cpp ${S}/platform/io_priority.cpp
   ${S}/prefill/prefill.cpp
   ${S}/spec/suffix_drafter.cpp ${S}/spec/controller.cpp ${S}/spec/draft_policy.cpp ${S}/spec/draft_source.cpp
-  ${S}/kernels/cpu/pool.cpp ${S}/kernels/cpu/expert_layout.cpp ${S}/kernels/cpu/native_expert.cpp
-  ${S}/kernels/cpu/hadamard.cpp ${S}/kernels/cpu/tq_cpu.cpp)   # Gyro: the Hadamard rotation, the scalar trellis rows
+  ${S}/kernels/cpu/pool.cpp ${S}/kernels/cpu/expert_layout.cpp ${S}/kernels/cpu/cpu_features.cpp
+  ${S}/kernels/cpu/expert_layout_load.cpp ${S}/kernels/cpu/native_expert.cpp
+  ${S}/kernels/cpu/hadamard.cpp ${S}/kernels/cpu/tq_cpu.cpp)   # Gyro: the Hadamard rotation, the scalar trellis rows; cpu_features.cpp: the CPU probes native_expert.cpp calls; expert_layout_load.cpp: the table's load path and row dispatch (Batch 4 split)
 set_source_files_properties(${S}/core/device.cu ${S}/core/pinned.cu
                             PROPERTIES LANGUAGE CXX)
 

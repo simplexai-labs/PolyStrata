@@ -88,6 +88,11 @@ FORM = {
     "indexer.k_norm.weight": "F32", "ple_norm_conv.weight": "F32", "ple_norm_key.weight": "F32",
     "ple_norm_query.weight": "F32", "ssm_a": "F32", "ssm_conv1d.weight": "F32", "ssm_dt.bias": "F32",
     "ssm_norm.weight": "F32",
+    # The in-file MTP block's quantized projections (Swift files ship eh_proj and the head's hyper-connection
+    # matrices as Q4_K): the engine never runs the in-file block - the drafter reads its own --mtp files - and
+    # the native table has no nextn suffixes, so they dequantize to BF16 pack rows under --compat-bf16, like
+    # the small projections above, instead of shape-only rows the loader would refuse.
+    "nextn.eh_proj.weight": "BF16", "nextn.hc_head_down.weight": "BF16", "nextn.hc_head_up.weight": "BF16",
 }
 # PLE key encodings left in the GGUF for the engine's native PLE key: the formats NativeDense serves (Q2_0; Q8_0 in
 # UD-Q4_K_XL; IQ3_XXS and IQ4_XS, #381).  Other quantized keys take the BF16 path (--compat-bf16), as before.

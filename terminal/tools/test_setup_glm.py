@@ -264,7 +264,7 @@ class Main(unittest.TestCase):
             dst.write_bytes(b"")
             setup.mark(dst)
 
-        def fake_build(gpu, yes, llama, vision="none", toolkit=13, portable=False):
+        def fake_build(gpu, yes, llama, vision="none", toolkit=13, portable=False, geometry=None):
             self.built.append(gpu["archs"])
             self.encoder, self.toolkit, self.portable = vision, toolkit, portable
             eng = self.t / setup.ENGINE_POLY_DIR

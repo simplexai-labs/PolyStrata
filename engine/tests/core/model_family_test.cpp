@@ -259,6 +259,32 @@ int main(int argc, char** argv) {
               "an inconsistent ssm.inner_size is refused");
     }
     {
+        // the qwen4exp MTP split: block_count counts the in-file MTP block too, n_layers does not
+        Dims dm = kFlashNext;
+        dm.block_count = 49;
+        std::vector<Kv> kv = metadata("qwen4exp", dm, 8);
+        kv.push_back(fixture::u32("qwen4exp.nextn_predict_layers", 1));
+        const fs::path p = d.path / "swift49.gguf";
+        fixture::write(p, kv, {});
+        strata::core::ModelGeometry g;
+        int64_t k = 0;
+        std::string err;
+        check(geometry_of(p, g, k, err), "qwen4exp with an MTP block reads" + (err.empty() ? std::string() : ": " + err));
+        check(g.n_layers == 48 && g.n_mtp_layers == 1,
+              "  48 trunk layers + 1 MTP block: " + std::to_string(g.n_layers) + "+" + std::to_string(g.n_mtp_layers));
+        check(strata::core::compiled_geometry_mismatch(g).empty(), "  matches the compiled kernels");
+        // an MTP count not smaller than block_count is refused, naming the key
+        std::vector<Kv> bad = metadata("qwen4exp", dm, 8);
+        bad.push_back(fixture::u32("qwen4exp.nextn_predict_layers", 49));
+        const fs::path pb = d.path / "swiftbad.gguf";
+        fixture::write(pb, bad, {});
+        strata::core::ModelGeometry g2;
+        int64_t k2 = 0;
+        std::string err2;
+        check(!geometry_of(pb, g2, k2, err2) && err2.find("smaller than block_count") != std::string::npos,
+              "nextn_predict_layers equal to block_count is refused, naming it");
+    }
+    {
         // the layout tables
         check(layout_error(d.path, "qwen35moe", kTiny36, 16, nullptr).empty(),
               "a complete qwen35moe file passes its layout (incl. the nextn MTP block)");
