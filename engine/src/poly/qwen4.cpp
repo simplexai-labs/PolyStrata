@@ -37,6 +37,7 @@
 #endif
 #include "q35_scratch_arena.hpp"
 #include "qsa_tree_shared_pfx.hpp"
+#include "win_direct_io.hpp"
 #include "qwen4_compact_idx.hpp"
 #include "qwen4_gr_up_overlap_ada.hpp"
 #include "gdn_state_bf16.hpp"
@@ -1627,6 +1628,9 @@ void Qwen4::load_geometry() {
                         cache_rows = (size_t) parsed;
                     }
                 }
+                // Windows serves unbuffered reads of a file that is also mapped one after the other (40 rows: 7 ms, 1 ms from a
+                // copy nobody maps), so the rows come from the file's twin where there is one.
+                if (const std::string twin = twin_of(ple_path); !twin.empty()) ple_path = twin;
                 ple_reader_ = std::make_unique<strata::ngram::PleReader>();
                 std::string err;
                 if (ple_reader_->open(ple_path, ple_off, ple_table_rows_, 256, cache_rows, err, true,

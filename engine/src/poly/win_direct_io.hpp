@@ -123,4 +123,8 @@ bool win_direct_enabled() noexcept;
 bool should_auto_ple_direct(bool is_qwen4, int ple_direct_opt, int win_direct_mode, const char* auto_ple_env,
                             uint64_t gguf_bytes, uint64_t vram_free_bytes, uint64_t avail_ram_bytes) noexcept;
 
+/// STRATA_POLY_TWINS=DIR[;DIR...] (Windows): folders with byte-identical copies of the model files that no one maps.
+std::string twin_of(const std::string& path);
+bool read_twin(const std::string& path, uint64_t off, uint8_t* dst, size_t n);
+
 }  // namespace strata::poly

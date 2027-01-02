@@ -15195,6 +15195,13 @@ void Engine::load(const Options& o) {
         ram_available(&own);
 #if defined(O_DIRECT) || defined(F_NOCACHE)
         pool_uncached_ = own || opt_.pool_uncached;   // read_file()
+#elif defined(_WIN32)
+        const std::vector<std::string>& files = gg_->paths();
+        const bool twins = std::none_of(files.begin(), files.end(), [](const std::string& f) { return twin_of(f).empty(); });
+        pool_uncached_ = own || (opt_.pool_uncached && twins);
+        if (opt_.pool_uncached && !twins)
+            std::fprintf(stderr, "strata-poly: --pool-uncached needs a copy of each model file in STRATA_POLY_TWINS on Windows; "
+                                 "using the file cache\n");
 #else
         pool_uncached_ = own;
         if (opt_.pool_uncached)
@@ -19301,7 +19308,7 @@ void Engine::activate_cold_pool(size_t slots, size_t alloc_bytes,
     if (pool_threads_.empty()) {
         const int compute = workers_ ? workers_->threads()
                                      : (opt_.threads > 0 ? opt_.threads : default_threads(opt_.stay_near));
-        const int readers = std::clamp(usable_cpus() - compute, 2, 4);
+        const int readers = env::env_int_atoi_clamped("STRATA_POLY_POOL_READERS", std::clamp(usable_cpus() - compute, 2, 4), 1, 64);
         threads.reserve((size_t) readers);
         try {
             for (int t = 0; t < readers; ++t) threads.emplace_back([this] { pool_loop(); });
@@ -19533,7 +19540,9 @@ void Engine::pool_fill() {
                       [](const BatchItem& a, const BatchItem& b) { return a.span.offset < b.span.offset; });
             DirectIoReader reader;
             std::string err;
-            if (!reader.open(views_[fi].path, err, /*workers=*/0, mapped_elsewhere, DirectAccessHint::kSequential)) {
+            const std::string twin = twin_of(views_[fi].path);
+            if (!reader.open(twin.empty() ? views_[fi].path : twin, err, /*workers=*/0, twin.empty() && mapped_elsewhere,
+                             DirectAccessHint::kSequential)) {
                 for (const BatchItem& it : items) covered[it.fill_idx] = 0;
                 continue;
             }
@@ -19764,7 +19773,9 @@ void Engine::pool_reseed() {
                       [](const BatchItem& a, const BatchItem& b) { return a.span.offset < b.span.offset; });
             DirectIoReader reader;
             std::string err;
-            if (!reader.open(views_[fi].path, err, /*workers=*/0, mapped_elsewhere, DirectAccessHint::kSequential)) {
+            const std::string twin = twin_of(views_[fi].path);
+            if (!reader.open(twin.empty() ? views_[fi].path : twin, err, /*workers=*/0, twin.empty() && mapped_elsewhere,
+                             DirectAccessHint::kSequential)) {
                 for (const BatchItem& it : items) covered[it.fill_idx] = 0;
                 continue;
             }

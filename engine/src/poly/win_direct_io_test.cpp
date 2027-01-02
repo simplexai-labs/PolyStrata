@@ -7,6 +7,7 @@
 //   4. Depth-32 multi-span batched reads (> 32 pieces in flight) bitwise equal to standard fread.
 //   5. EOF-aligned, mid-page EOF, past-EOF error + clean recovery on next batch, empty batch.
 //   6. mapped_elsewhere=true vs false modes on Windows & O_DIRECT / fallback behavior on Linux.
+//   7. Windows: which copies of a model file are taken as twins, and reads from one.
 #include "win_direct_io.hpp"
 
 #include <cstdio>
@@ -383,6 +384,47 @@ int main() {
         }
         reader.close();
     }
+
+#if defined(_WIN32)
+    {
+        // Twins: a complete copy is used; one cut off (full length, zeros at the end), a shorter one and the file itself are not.
+        const fs::path root = tmp / "strata_twin_test";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        const fs::path dir = root / "copies";
+        fs::create_directories(dir);
+        const auto model = [&](const char* name) {
+            const fs::path p = root / name;
+            fs::copy_file(unaligned_path, p, fs::copy_options::overwrite_existing);
+            return p.string();
+        };
+        const std::string good = model("good.gguf"), cut = model("cut.gguf"), shorter = model("short.gguf"), linked = model("link.gguf"),
+                          none = model("none.gguf");
+        fs::copy_file(good, dir / "good.gguf");
+        fs::copy_file(cut, dir / "cut.gguf");
+        fs::resize_file(dir / "cut.gguf", kUnalignedBytes / 2);
+        fs::resize_file(dir / "cut.gguf", kUnalignedBytes);
+        fs::copy_file(shorter, dir / "short.gguf");
+        fs::resize_file(dir / "short.gguf", kUnalignedBytes - 1);
+        fs::create_hard_link(linked, dir / "link.gguf");
+        _putenv_s("STRATA_POLY_TWINS", dir.string().c_str());
+        CHECK(!twin_of(good).empty());
+        CHECK(twin_of(cut).empty());
+        CHECK(twin_of(shorter).empty());
+        CHECK(twin_of(linked).empty());
+        CHECK(twin_of(none).empty());
+        const std::vector<uint8_t> want = fread_all(good);
+        for (const auto& [off, n] : std::vector<std::pair<uint64_t, size_t>>{
+                 {0, 1}, {4095, 2}, {12345, 3u << 20}, {(256u << 10) - 7, 300000}, {kUnalignedBytes - 5000, 5000}}) {
+            std::vector<uint8_t> got(n, 0xEE);
+            CHECK(read_twin(good, off, got.data(), n) && std::memcmp(got.data(), want.data() + off, n) == 0);
+        }
+        std::vector<uint8_t> past(100);
+        CHECK(!read_twin(good, kUnalignedBytes - 50, past.data(), past.size()));
+        CHECK(!read_twin(cut, 0, past.data(), past.size()));
+        CHECK(!fs::remove(dir / "good.gguf", ec));   // held open while the process runs
+    }
+#endif
 
     std::error_code ec;
     fs::remove(unaligned_path, ec);
