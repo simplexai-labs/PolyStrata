@@ -394,6 +394,7 @@ const char* dense_a10_type_tag(int type) noexcept {
     case 12: return "q4_K";
     case 13: return "q5_K";
     case 14: return "q6_K";
+    case 23: return "iq4_xs";
     case 30: return dense_a10_bf16_flag_on_impl() ? "bf16" : nullptr;
     default: return nullptr;
     }
@@ -734,7 +735,7 @@ bool valid_instantiation(int type, int tn, int k_sg, bool single_sk) noexcept {
         }
         return tn == 16 && (k_sg == 2 || k_sg == 4 || k_sg == 8);
     }
-    if (type == 12 || type == 13 || type == 14) {
+    if (type == 12 || type == 13 || type == 14 || type == 23) {
         return !single_sk && tn == 16 && (k_sg == 2 || k_sg == 4);
     }
     if (type == 30) {
@@ -828,6 +829,9 @@ bool dispatch_many_cfg(int type, const void* const* ws, const void* x_h, float* 
     for (int j = 0; j < count; ++j) {
         if (!ws[j] || !ys[j] || n_outs[j] <= 0) return false;
         if (type == 30 && (reinterpret_cast<uintptr_t>(ws[j]) & 7u) != 0u) return false;
+        if (type == 14 && (reinterpret_cast<uintptr_t>(ws[j]) & 1u) != 0u) return false;
+        if ((type == 12 || type == 13 || type == 23) &&
+            (reinterpret_cast<uintptr_t>(ws[j]) & 3u) != 0u) return false;
         a.w[j] = ws[j];
         a.y[j] = static_cast<void*>(ys[j]);
         a.no[j] = uint32_t(n_outs[j]);
@@ -1798,6 +1802,8 @@ void warm_dense_a10_pipelines() {
             "poly_a10_ksg_coop_q4_K_16_k4_d",
             "poly_a10_ksg_coop_q5_K_16_k2_d",
             "poly_a10_ksg_coop_q5_K_16_k4_d",
+            "poly_a10_ksg_coop_iq4_xs_16_k2_d",
+            "poly_a10_ksg_coop_iq4_xs_16_k4_d",
         };
         for (const char* k : kKernels) {
             strata::poly::metal_detail::pipeline(kLibName, src.c_str(), k, err);
@@ -1831,6 +1837,8 @@ void warm_dense_a10_pipelines() {
             "poly_a10_ksg_coop_q4_K_16_k4_d",
             "poly_a10_ksg_coop_q5_K_16_k2_d",
             "poly_a10_ksg_coop_q5_K_16_k4_d",
+            "poly_a10_ksg_coop_iq4_xs_16_k2_d",
+            "poly_a10_ksg_coop_iq4_xs_16_k4_d",
         };
         for (const char* k : kFmGemmKernels) {
             strata::poly::metal_detail::pipeline(kLibName, src.c_str(), k, err, /*fast_math=*/true);
@@ -1955,7 +1963,7 @@ bool dense_a10_fits_impl(int type, int ni, int no, int rows, bool apply_kq_min) 
     if (type == 14 && no >= 65536) {
         return ni >= 512 && rows >= 9;
     }
-    if (apply_kq_min && no < 65536 && (type == 12 || type == 13 || type == 14)) {
+    if (apply_kq_min && no < 65536 && (type == 12 || type == 13 || type == 14 || type == 23)) {
         const int kq_min = metal_dense_a10_kquant_min_rows();
         if (kq_min > 0 && rows < kq_min) return false;
     }

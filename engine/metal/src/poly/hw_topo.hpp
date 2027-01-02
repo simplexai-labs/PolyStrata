@@ -430,6 +430,7 @@ struct MetalTierDefaults {
     bool gr_a10_v5_gz2 = false;
     bool gr_a10_pad_arrive = false;
     bool gr_a10_down_inj_simt_k8 = false;
+    bool gr_a10_allow_xq = false;
     bool router_a10_v3 = false;
     bool route_desc_v3 = false;
     int planar_q8_k8_mode = 0;           // 0 = kPlanarQ8K8Off, 2 = kPlanarQ8K8Dense

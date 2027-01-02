@@ -6137,27 +6137,31 @@ bool Qwen4::try_gr_a10(const GrWeights& w, float* r_io, const float* block_out, 
         a10_on && w.up.type == kTypeBF16 && wd.type == 8u &&
         (!has_sep_inj || w.inject.type == 8u) &&
         poly::metal_gr_a10_bf16_up_enabled();
+    const bool q6k_up_mixed =
+        a10_on && w.up.type == 14u && wd.type == 8u &&
+        (!has_sep_inj || w.inject.type == 8u) &&
+        hc_ == 4 && hc_lr_ == 256;
     const bool down_is_k8 =
-        bf16_up_mixed &&
+        (bf16_up_mixed || q6k_up_mixed) &&
         poly::metal_planar_pack_query(wd.p) == poly::PlanarPackFormat::Q8_0_K8 &&
         (!has_sep_inj || poly::metal_planar_pack_query(w.inject.p) == poly::PlanarPackFormat::Q8_0_K8);
 
     const bool simt_k8_on = simt_standalone || poly::metal_gr_a10_down_inj_simt_k8_enabled();
-    const int min_n = (simt_k8_on || (bf16_up_mixed && down_is_k8)) ? 1 : 4;
+    const int min_n = (simt_k8_on || down_is_k8) ? 1 : 4;
     const int max_n = simt_standalone ? 8 : 32;
     if (n < min_n || n > max_n) return false;
     if (simt_standalone && use_cached_part_ss) return false;
     const bool allow_xq_a10 = a10_on && poly::metal_gr_a10_allow_xq_enabled();
     if (out_xq != nullptr &&
         !((n_embd_ % 32) == 0 &&
-          (bf16_up_mixed || allow_xq_a10 || (simt_k8_on && (simt_standalone || n < 4))))) {
+          (bf16_up_mixed || q6k_up_mixed || allow_xq_a10 || (simt_k8_on && (simt_standalone || n < 4))))) {
         return false;
     }
     if (simt_standalone || n < 4) {
-        if (bf16_up_mixed) {
-            // For rows=1..3 with raw Q8_0 down + BF16 up, keep on existing prod_fused (q4_gr_fused_read).
+        if (bf16_up_mixed || q6k_up_mixed) {
+            // For rows=1..3 with raw Q8_0 down + BF16/Q6_K up, keep on existing prod_fused (q4_gr_fused_read).
             // When down (+sep inject) was repacked in-place to TileQ8_0_K8, q4_gr_fused_read rejects
-            // TileQ8_0_K8 so gr_a10 handles rows=1..3 cleanly via TileQ8_0_K8 down + poly_a10_gr_up_bf16_mpp.
+            // TileQ8_0_K8 so gr_a10 handles rows=1..3 cleanly via TileQ8_0_K8 down + up fast path.
             if (!down_is_k8) return false;
         } else {
             if (poly::metal_planar_pack_query(wd.p) != poly::PlanarPackFormat::Q8_0_K8 ||
@@ -23122,13 +23126,19 @@ void Qwen4::maybe_repack_planar_q8_k8() {
             (reinterpret_cast<uintptr_t>(gw.up.p) & 7ULL) == 0ULL &&
             hc_ == 4 && hc_lr_ > 0 && hc_lr_ <= 256 && (hc_lr_ % 32) == 0 &&
             n_embd_ >= 32 && n_embd_ <= 4096 && (n_embd_ % 32) == 0;
-        if (!mixed_bf16_up && !do_hc_q8_up) return;
+        const bool mixed_q6k_up =
+            do_hc_q8_up && poly::metal_gr_a10_enabled() &&
+            gw.up.type == 14u && gw.up.scale == 1.0f &&
+            hc_ == 4 && hc_lr_ == 256 &&
+            n_embd_ >= 32 && n_embd_ <= 4096 && (n_embd_ % 32) == 0;
+        const bool mixed_up = mixed_bf16_up || mixed_q6k_up;
+        if (!mixed_up && !do_hc_q8_up) return;
         if (!can_repack_dev(*wd)) return;
         if (has_sep_inj && !can_repack_dev(gw.inject)) return;
-        if (!mixed_bf16_up && !can_repack_dev(gw.up)) return;
+        if (!mixed_up && !can_repack_dev(gw.up)) return;
         repack_dev(*wd);
         if (has_sep_inj) repack_dev(gw.inject);
-        if (!mixed_bf16_up) repack_dev(gw.up);
+        if (!mixed_up) repack_dev(gw.up);
     };
     auto try_repack_group = [&](std::initializer_list<Dev*> group) {
         int q8_members = 0;

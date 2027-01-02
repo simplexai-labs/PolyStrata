@@ -95,6 +95,90 @@ static inline float4 a10_nib4(uint v, int hi) {
     return float4(as_type<uchar4>(s & 0x0F0F0F0Fu));
 }
 
+template <bool ALIGN4>
+static inline uint a10_rd32_raw(device const uchar* p) {
+    if constexpr (ALIGN4) return *reinterpret_cast<device const uint*>(p);
+    else                  return as_type<uint>(ushort2(*reinterpret_cast<device const packed_ushort2*>(p)));
+}
+
+template <int QD>
+static inline uint a10_q6_hbit(uint qh) {
+    if constexpr (QD == 0)      return (qh << 4u) & 0x30303030u;
+    else if constexpr (QD == 1) return (qh << 2u) & 0x30303030u;
+    else if constexpr (QD == 2) return qh & 0x30303030u;
+    else                        return (qh >> 2u) & 0x30303030u;
+}
+
+template <int QD>
+static inline void a10_q6_decode_pair_h(uint qla, uint qlb, uint qha, uint qhb,
+                                        half dsa, half dsb,
+                                        thread half4& wa, thread half4& wb) {
+    constexpr bool HI = (QD >= 2);
+    const uint qa = (HI ? ((qla >> 4u) & 0x0F0F0F0Fu) : (qla & 0x0F0F0F0Fu)) | a10_q6_hbit<QD>(qha);
+    const uint qb = (HI ? ((qlb >> 4u) & 0x0F0F0F0Fu) : (qlb & 0x0F0F0F0Fu)) | a10_q6_hbit<QD>(qhb);
+    wa = half4(as_type<char4>(qa) - char4(32)) * dsa;
+    wb = half4(as_type<char4>(qb) - char4(32)) * dsb;
+}
+
+// Branchless SWAR unpack of all 8 (scale, -min) pairs of a Q4_K (144 B) or Q5_K (176 B) superblock.
+// Caller guarantees 4B alignment of bl (both superblock sizes are multiples of 16 B).
+static inline void a10_unpack_k45_all_scales(device const uchar* bl,
+                                             thread half4& d_lo, thread half4& d_hi,
+                                             thread half4& nm_lo, thread half4& nm_hi) {
+    const float d_f  = float(*reinterpret_cast<device const half*>(bl));
+    const float dm_f = float(*reinterpret_cast<device const half*>(bl + 2u));
+    device const uint* sc_u = reinterpret_cast<device const uint*>(bl + 4u);
+    const uint s0 = sc_u[0], s1 = sc_u[1], s2 = sc_u[2];
+    const uint sc_lo4 = s0 & 0x3F3F3F3Fu;
+    const uint mn_lo4 = s1 & 0x3F3F3F3Fu;
+    const uint sc_hi4 = (s2 & 0x0F0F0F0Fu) | ((s0 >> 2u) & 0x30303030u);
+    const uint mn_hi4 = ((s2 >> 4u) & 0x0F0F0F0Fu) | ((s1 >> 2u) & 0x30303030u);
+    d_lo  = half4(clamp(float4(as_type<uchar4>(sc_lo4)) * d_f, -65504.0f, 65504.0f));
+    d_hi  = half4(clamp(float4(as_type<uchar4>(sc_hi4)) * d_f, -65504.0f, 65504.0f));
+    nm_lo = half4(clamp(-(float4(as_type<uchar4>(mn_lo4)) * dm_f), -65504.0f, 65504.0f));
+    nm_hi = half4(clamp(-(float4(as_type<uchar4>(mn_hi4)) * dm_f), -65504.0f, 65504.0f));
+}
+
+template <int SUB>
+static inline uint a10_q5_hbit(uint qh) {
+    if constexpr (SUB < 4)       return (qh << uint(4 - SUB)) & 0x10101010u;
+    else if constexpr (SUB == 4) return qh & 0x10101010u;
+    else                         return (qh >> uint(SUB - 4)) & 0x10101010u;
+}
+
+template <int FMT, int SUB>
+static inline void a10_decode_k45_pair(uint qla, uint qlb, uint qha, uint qhb,
+                                       half ds, half nm,
+                                       thread half4& wa, thread half4& wb) {
+    constexpr bool HI = (SUB & 1) != 0;
+    uint qa = HI ? ((qla >> 4u) & 0x0F0F0F0Fu) : (qla & 0x0F0F0F0Fu);
+    uint qb = HI ? ((qlb >> 4u) & 0x0F0F0F0Fu) : (qlb & 0x0F0F0F0Fu);
+    if constexpr (FMT == 3) {
+        qa |= a10_q5_hbit<SUB>(qha);
+        qb |= a10_q5_hbit<SUB>(qhb);
+    }
+    wa = fma(half4(as_type<uchar4>(qa)), ds, nm);
+    wb = fma(half4(as_type<uchar4>(qb)), ds, nm);
+}
+
+// Exact GGUF IQ4_NL/IQ4_XS codebook (all integers in [-127, 113] are exact in IEEE fp16).
+static constant half a10_kvalues_iq4nl_h[16] = {
+    -127.0h, -104.0h, -83.0h, -65.0h, -49.0h, -35.0h, -22.0h, -10.0h,
+       1.0h,   13.0h,  25.0h,  38.0h,  53.0h,  69.0h,  89.0h, 113.0h,
+};
+
+static inline void a10_decode_iq4xs_pair(uint qw, half dl,
+                                         thread half4& wa, thread half4& wb) {
+    wa = half4(a10_kvalues_iq4nl_h[qw & 0xFu],
+               a10_kvalues_iq4nl_h[(qw >> 8u) & 0xFu],
+               a10_kvalues_iq4nl_h[(qw >> 16u) & 0xFu],
+               a10_kvalues_iq4nl_h[(qw >> 24u) & 0xFu]) * dl;
+    wb = half4(a10_kvalues_iq4nl_h[(qw >> 4u) & 0xFu],
+               a10_kvalues_iq4nl_h[(qw >> 12u) & 0xFu],
+               a10_kvalues_iq4nl_h[(qw >> 20u) & 0xFu],
+               a10_kvalues_iq4nl_h[(qw >> 28u) & 0xFu]) * dl;
+}
+
 static inline void a10_scale_min_k4(int j, device const uchar* q, thread float& d, thread float& m) {
     if (j < 4) {
         d = float(q[j] & 63);
@@ -106,7 +190,7 @@ static inline void a10_scale_min_k4(int j, device const uchar* q, thread float& 
 }
 
 // COOP_K4 paired 8-weight decoders: decodes k..k+3 -> a and k+16..k+19 -> b (k % 32 < 16, 4-aligned).
-// FMT: 0 = Q8_0, 1 = Q6_K, 2 = Q4_K, 3 = Q5_K, 5 = BF16, 6 = TileQ8_0_K8.
+// FMT: 0 = Q8_0, 1 = Q6_K, 2 = Q4_K, 3 = Q5_K, 4 = IQ4_XS, 5 = BF16, 6 = TileQ8_0_K8.
 template <int FMT> struct DenseA10DecodeW8;
 
 template <>
@@ -192,6 +276,26 @@ struct DenseA10DecodeW8<3> {
         const float4 hb = float4(as_type<uchar4>((qh[4] >> sh) & 0x01010101u)) * 16.0f;
         a = half4(d1 * (a10_nib4(ql[0], hi) + ha) - m1);
         b = half4(d1 * (a10_nib4(ql[4], hi) + hb) - m1);
+    }
+
+    static inline void run(device const uchar* w_base, ulong row_bytes, int /*ni*/, int n_col, int k,
+                           thread half4& a, thread half4& b) {
+        run_row(w_base + ulong(n_col) * row_bytes, k, a, b);
+    }
+};
+
+template <>
+struct DenseA10DecodeW8<4> {
+    static inline void run_row(device const uchar* wrow, int k,
+                               thread half4& a, thread half4& b) {
+        device const uchar* bl = wrow + ulong(k >> 8) * 136ul;
+        const uint j = uint(k & 255), sub = j >> 5u, l0 = j & 31u;
+        const uint sc_h = uint(*reinterpret_cast<device const ushort*>(bl + 2u));
+        const uint sc_l = *reinterpret_cast<device const uint*>(bl + 4u);
+        const int ls = int(((sc_l >> (4u * sub)) & 0xFu) | (((sc_h >> (2u * sub)) & 3u) << 4u)) - 32;
+        const half dl = half(clamp(a10_rdh(bl) * float(ls), -65504.0f, 65504.0f));
+        const uint qw = *reinterpret_cast<device const uint*>(bl + 8u + 16u * sub + l0);
+        a10_decode_iq4xs_pair(qw, dl, a, b);
     }
 
     static inline void run(device const uchar* w_base, ulong row_bytes, int /*ni*/, int n_col, int k,
@@ -351,79 +455,218 @@ kernel void poly_a10_ksg_coop(constant DenseA10Args& a [[buffer(0)]],
                     bl1 += 34ul;
                 }
             } else if constexpr (FMT == 1) {
-                device const uchar* bl0 = wrow0 + ulong(k_start >> 8) * 210ul;
-                device const uchar* bl1 = wrow1 + ulong(k_start >> 8) * 210ul;
-                for (int k_sb = k_start; k_sb < k_end; k_sb += 256) {
-                    const float d0 = v0 ? a10_rdh(bl0 + 208) : 0.0f;
-                    const float d1 = v1 ? a10_rdh(bl1 + 208) : 0.0f;
-#pragma clang loop unroll(full)
-                    for (int n = 0; n < 2; ++n) {
-                        uint l0a0 = 0u, l0b0 = 0u, l0a1 = 0u, l0b1 = 0u, h0a = 0u, h0b = 0u;
-                        char4 s0_lo = char4(0), s0_hi = char4(0);
-                        if (v0) {
-                            device const uchar* ql = bl0 + 64 * n + l0;
-                            device const uchar* qh = bl0 + 128 + 32 * n + l0;
-                            l0a0 = a10_rd32(ql);      l0b0 = a10_rd32(ql + 16);
-                            l0a1 = a10_rd32(ql + 32); l0b1 = a10_rd32(ql + 48);
-                            h0a  = a10_rd32(qh);      h0b  = a10_rd32(qh + 16);
-                            s0_lo = as_type<char4>(a10_rd32(bl0 + 192 + 8 * n));
-                            s0_hi = as_type<char4>(a10_rd32(bl0 + 196 + 8 * n));
-                        }
-                        uint l1a0 = 0u, l1b0 = 0u, l1a1 = 0u, l1b1 = 0u, h1a = 0u, h1b = 0u;
-                        char4 s1_lo = char4(0), s1_hi = char4(0);
-                        if (v1) {
-                            device const uchar* ql = bl1 + 64 * n + l1;
-                            device const uchar* qh = bl1 + 128 + 32 * n + l1;
-                            l1a0 = a10_rd32(ql);      l1b0 = a10_rd32(ql + 16);
-                            l1a1 = a10_rd32(ql + 32); l1b1 = a10_rd32(ql + 48);
-                            h1a  = a10_rd32(qh);      h1b  = a10_rd32(qh + 16);
-                            s1_lo = as_type<char4>(a10_rd32(bl1 + 192 + 8 * n));
-                            s1_hi = as_type<char4>(a10_rd32(bl1 + 196 + 8 * n));
-                        }
-#pragma clang loop unroll(full)
-                        for (int qd = 0; qd < 4; ++qd) {
-                            const uint sl = (qd >> 1) ? 4u : 0u;
-                            const uint shh = uint(2 * qd);
-                            half4 w0a = half4(0.0h), w0b = half4(0.0h);
-                            half4 w1a = half4(0.0h), w1b = half4(0.0h);
-                            if (v0) {
-                                const uint la = (qd & 1) ? l0a1 : l0a0;
-                                const uint lb = (qd & 1) ? l0b1 : l0b0;
-                                const char sca = (qd == 0) ? s0_lo.x : ((qd == 1) ? s0_lo.z : ((qd == 2) ? s0_hi.x : s0_hi.z));
-                                const char scb = (qd == 0) ? s0_lo.y : ((qd == 1) ? s0_lo.w : ((qd == 2) ? s0_hi.y : s0_hi.w));
-                                const float dsa = d0 * float(sca), dsb = d0 * float(scb);
-                                const uint4 qa = uint4(as_type<uchar4>((la >> sl) & 0x0F0F0F0Fu))
-                                               | (uint4(as_type<uchar4>((h0a >> shh) & 0x03030303u)) << 4);
-                                const uint4 qb = uint4(as_type<uchar4>((lb >> sl) & 0x0F0F0F0Fu))
-                                               | (uint4(as_type<uchar4>((h0b >> shh) & 0x03030303u)) << 4);
-                                w0a = half4(dsa * (float4(qa) - 32.0f));
-                                w0b = half4(dsb * (float4(qb) - 32.0f));
-                            }
-                            if (v1) {
-                                const uint la = (qd & 1) ? l1a1 : l1a0;
-                                const uint lb = (qd & 1) ? l1b1 : l1b0;
-                                const char sca = (qd == 0) ? s1_lo.x : ((qd == 1) ? s1_lo.z : ((qd == 2) ? s1_hi.x : s1_hi.z));
-                                const char scb = (qd == 0) ? s1_lo.y : ((qd == 1) ? s1_lo.w : ((qd == 2) ? s1_hi.y : s1_hi.w));
-                                const float dsa = d1 * float(sca), dsb = d1 * float(scb);
-                                const uint4 qa = uint4(as_type<uchar4>((la >> sl) & 0x0F0F0F0Fu))
-                                               | (uint4(as_type<uchar4>((h1a >> shh) & 0x03030303u)) << 4);
-                                const uint4 qb = uint4(as_type<uchar4>((lb >> sl) & 0x0F0F0F0Fu))
-                                               | (uint4(as_type<uchar4>((h1b >> shh) & 0x03030303u)) << 4);
-                                w1a = half4(dsa * (float4(qa) - 32.0f));
-                                w1b = half4(dsb * (float4(qb) - 32.0f));
-                            }
-                            rw[0] = w0a.x; rw[1] = w0a.y; rw[2] = w0a.z; rw[3] = w0a.w;
-                            rw[8] = w0b.x; rw[9] = w0b.y; rw[10] = w0b.z; rw[11] = w0b.w;
-                            rw[4] = w1a.x; rw[5] = w1a.y; rw[6] = w1a.z; rw[7] = w1a.w;
-                            rw[12] = w1b.x; rw[13] = w1b.y; rw[14] = w1b.z; rw[15] = w1b.w;
-                            const int k0 = k_sb + (4 * n + qd) * TK;
-                            auto mA = tX.slice(k0, 0);
-                            op.run(mA, rw, acc);
-                        }
-                    }
-                    bl0 += 210ul;
-                    bl1 += 210ul;
+                const bool full_tile = (n0 + TN <= cur_no);
+                const int sb_start = k_start >> 8;
+                const int sb_end = k_end >> 8;
+                const bool base_row_a4 = ((reinterpret_cast<ulong>(w_base) & 3ul) == 0ul) &&
+                                         ((a.row_bytes & 3ul) == 0ul);
+                const bool pair_a4 = base_row_a4 && ((sb_start & 1) == 0) && (((sb_end - sb_start) & 1) == 0);
+                device const uchar* bl0 = wrow0 + ulong(sb_start) * 210ul;
+                device const uchar* bl1 = wrow1 + ulong(sb_start) * 210ul;
+
+#define DA10_Q6_COOP_STEP(QD, L0A, L0B, H0A, H0B, L1A, L1B, H1A, H1B, DS0A, DS0B, DS1A, DS1B, K0) \
+                { \
+                    half4 w0a, w0b, w1a, w1b; \
+                    a10_q6_decode_pair_h<QD>(L0A, L0B, H0A, H0B, DS0A, DS0B, w0a, w0b); \
+                    a10_q6_decode_pair_h<QD>(L1A, L1B, H1A, H1B, DS1A, DS1B, w1a, w1b); \
+                    rw[0] = w0a.x; rw[1] = w0a.y; rw[2] = w0a.z; rw[3] = w0a.w; \
+                    rw[8] = w0b.x; rw[9] = w0b.y; rw[10] = w0b.z; rw[11] = w0b.w; \
+                    rw[4] = w1a.x; rw[5] = w1a.y; rw[6] = w1a.z; rw[7] = w1a.w; \
+                    rw[12] = w1b.x; rw[13] = w1b.y; rw[14] = w1b.z; rw[15] = w1b.w; \
+                    auto mA = tX.slice((K0), 0); \
+                    op.run(mA, rw, acc); \
                 }
+
+#define DA10_Q6_COOP_SB(ALIGN4, FULL_TILE, K_SB) \
+                { \
+                    const float d0 = (FULL_TILE || v0) ? float(*reinterpret_cast<device const half*>(bl0 + 208u)) : 0.0f; \
+                    const float d1 = (FULL_TILE || v1) ? float(*reinterpret_cast<device const half*>(bl1 + 208u)) : 0.0f; \
+                    for (int n = 0; n < 2; ++n) { \
+                        uint h0a = 0u, h0b = 0u, s0_lo = 0u, s0_hi = 0u; \
+                        uint h1a = 0u, h1b = 0u, s1_lo = 0u, s1_hi = 0u; \
+                        device const uchar* ql0 = bl0 + 64u * uint(n) + uint(l0); \
+                        device const uchar* ql1 = bl1 + 64u * uint(n) + uint(l1); \
+                        if (FULL_TILE || v0) { \
+                            device const uchar* qh0 = bl0 + 128u + 32u * uint(n) + uint(l0); \
+                            h0a   = a10_rd32_raw<ALIGN4>(qh0); \
+                            h0b   = a10_rd32_raw<ALIGN4>(qh0 + 16u); \
+                            s0_lo = a10_rd32_raw<ALIGN4>(bl0 + 192u + 8u * uint(n)); \
+                            s0_hi = a10_rd32_raw<ALIGN4>(bl0 + 196u + 8u * uint(n)); \
+                        } \
+                        if (FULL_TILE || v1) { \
+                            device const uchar* qh1 = bl1 + 128u + 32u * uint(n) + uint(l1); \
+                            h1a   = a10_rd32_raw<ALIGN4>(qh1); \
+                            h1b   = a10_rd32_raw<ALIGN4>(qh1 + 16u); \
+                            s1_lo = a10_rd32_raw<ALIGN4>(bl1 + 192u + 8u * uint(n)); \
+                            s1_hi = a10_rd32_raw<ALIGN4>(bl1 + 196u + 8u * uint(n)); \
+                        } \
+                        const half4 ds0_lo = half4(clamp(float4(as_type<char4>(s0_lo)) * d0, -65504.0f, 65504.0f)); \
+                        const half4 ds0_hi = half4(clamp(float4(as_type<char4>(s0_hi)) * d0, -65504.0f, 65504.0f)); \
+                        const half4 ds1_lo = half4(clamp(float4(as_type<char4>(s1_lo)) * d1, -65504.0f, 65504.0f)); \
+                        const half4 ds1_hi = half4(clamp(float4(as_type<char4>(s1_hi)) * d1, -65504.0f, 65504.0f)); \
+                        const int k_half = (K_SB) + 128 * n; \
+                        { \
+                            uint l0a = 0u, l0b = 0u, l1a = 0u, l1b = 0u; \
+                            if (FULL_TILE || v0) { l0a = a10_rd32_raw<ALIGN4>(ql0); l0b = a10_rd32_raw<ALIGN4>(ql0 + 16u); } \
+                            if (FULL_TILE || v1) { l1a = a10_rd32_raw<ALIGN4>(ql1); l1b = a10_rd32_raw<ALIGN4>(ql1 + 16u); } \
+                            DA10_Q6_COOP_STEP(0, l0a, l0b, h0a, h0b, l1a, l1b, h1a, h1b, ds0_lo.x, ds0_lo.y, ds1_lo.x, ds1_lo.y, k_half) \
+                            DA10_Q6_COOP_STEP(2, l0a, l0b, h0a, h0b, l1a, l1b, h1a, h1b, ds0_hi.x, ds0_hi.y, ds1_hi.x, ds1_hi.y, k_half + 64) \
+                        } \
+                        { \
+                            uint l0a = 0u, l0b = 0u, l1a = 0u, l1b = 0u; \
+                            if (FULL_TILE || v0) { l0a = a10_rd32_raw<ALIGN4>(ql0 + 32u); l0b = a10_rd32_raw<ALIGN4>(ql0 + 48u); } \
+                            if (FULL_TILE || v1) { l1a = a10_rd32_raw<ALIGN4>(ql1 + 32u); l1b = a10_rd32_raw<ALIGN4>(ql1 + 48u); } \
+                            DA10_Q6_COOP_STEP(1, l0a, l0b, h0a, h0b, l1a, l1b, h1a, h1b, ds0_lo.z, ds0_lo.w, ds1_lo.z, ds1_lo.w, k_half + 32) \
+                            DA10_Q6_COOP_STEP(3, l0a, l0b, h0a, h0b, l1a, l1b, h1a, h1b, ds0_hi.z, ds0_hi.w, ds1_hi.z, ds1_hi.w, k_half + 96) \
+                        } \
+                    } \
+                    bl0 += 210ul; \
+                    bl1 += 210ul; \
+                }
+
+#define DA10_Q6_COOP_LOOP(FULL_TILE) \
+                { \
+                    if (pair_a4) { \
+                        for (int sb = sb_start; sb < sb_end; sb += 2) { \
+                            DA10_Q6_COOP_SB(true,  FULL_TILE, sb << 8) \
+                            DA10_Q6_COOP_SB(false, FULL_TILE, (sb + 1) << 8) \
+                        } \
+                    } else { \
+                        for (int sb = sb_start; sb < sb_end; ++sb) { \
+                            DA10_Q6_COOP_SB(false, FULL_TILE, sb << 8) \
+                        } \
+                    } \
+                }
+
+                if (full_tile) { DA10_Q6_COOP_LOOP(true) }
+                else           { DA10_Q6_COOP_LOOP(false) }
+
+#undef DA10_Q6_COOP_LOOP
+#undef DA10_Q6_COOP_SB
+#undef DA10_Q6_COOP_STEP
+            } else if constexpr (FMT == 2 || FMT == 3) {
+                constexpr ulong SB_BYTES = (FMT == 2) ? 144ul : 176ul;
+                constexpr uint QL_BASE = (FMT == 2) ? 16u : 48u;
+                const bool full_tile = (n0 + TN <= cur_no);
+                device const uchar* bl0 = wrow0 + ulong(k_start >> 8) * SB_BYTES;
+                device const uchar* bl1 = wrow1 + ulong(k_start >> 8) * SB_BYTES;
+
+#define DA10_K45_COOP_STEP(SUB, L0A, L0B, H0A, H0B, L1A, L1B, H1A, H1B, D0, M0, D1, M1, K0) \
+                { \
+                    half4 w0a, w0b, w1a, w1b; \
+                    a10_decode_k45_pair<FMT, SUB>(L0A, L0B, H0A, H0B, D0, M0, w0a, w0b); \
+                    a10_decode_k45_pair<FMT, SUB>(L1A, L1B, H1A, H1B, D1, M1, w1a, w1b); \
+                    rw[0] = w0a.x; rw[1] = w0a.y; rw[2] = w0a.z; rw[3] = w0a.w; \
+                    rw[8] = w0b.x; rw[9] = w0b.y; rw[10] = w0b.z; rw[11] = w0b.w; \
+                    rw[4] = w1a.x; rw[5] = w1a.y; rw[6] = w1a.z; rw[7] = w1a.w; \
+                    rw[12] = w1b.x; rw[13] = w1b.y; rw[14] = w1b.z; rw[15] = w1b.w; \
+                    auto mA = tX.slice((K0), 0); \
+                    op.run(mA, rw, acc); \
+                }
+
+#define DA10_K45_COOP_CHUNK(C, D0A, M0A, D0B, M0B, D1A, M1A, D1B, M1B) \
+                { \
+                    uint l0a = 0u, l0b = 0u, l1a = 0u, l1b = 0u; \
+                    if (kFull || v0) { \
+                        device const uint* q0 = reinterpret_cast<device const uint*>(bl0 + QL_BASE + 32u * uint(C) + uint(l0)); \
+                        l0a = q0[0]; l0b = q0[4]; \
+                    } \
+                    if (kFull || v1) { \
+                        device const uint* q1 = reinterpret_cast<device const uint*>(bl1 + QL_BASE + 32u * uint(C) + uint(l1)); \
+                        l1a = q1[0]; l1b = q1[4]; \
+                    } \
+                    DA10_K45_COOP_STEP(2 * (C),     l0a, l0b, h0a, h0b, l1a, l1b, h1a, h1b, D0A, M0A, D1A, M1A, k_sb + (C) * 64) \
+                    DA10_K45_COOP_STEP(2 * (C) + 1, l0a, l0b, h0a, h0b, l1a, l1b, h1a, h1b, D0B, M0B, D1B, M1B, k_sb + (C) * 64 + 32) \
+                }
+
+#define DA10_K45_COOP_RUN(FULL_TILE) \
+                { \
+                    constexpr bool kFull = (FULL_TILE); \
+                    for (int k_sb = k_start; k_sb < k_end; k_sb += 256) { \
+                        half4 d0_lo = half4(0.0h), d0_hi = half4(0.0h), nm0_lo = half4(0.0h), nm0_hi = half4(0.0h); \
+                        half4 d1_lo = half4(0.0h), d1_hi = half4(0.0h), nm1_lo = half4(0.0h), nm1_hi = half4(0.0h); \
+                        uint h0a = 0u, h0b = 0u, h1a = 0u, h1b = 0u; \
+                        if (kFull || v0) { \
+                            a10_unpack_k45_all_scales(bl0, d0_lo, d0_hi, nm0_lo, nm0_hi); \
+                            if constexpr (FMT == 3) { \
+                                device const uint* qh0 = reinterpret_cast<device const uint*>(bl0 + 16u + uint(l0)); \
+                                h0a = qh0[0]; h0b = qh0[4]; \
+                            } \
+                        } \
+                        if (kFull || v1) { \
+                            a10_unpack_k45_all_scales(bl1, d1_lo, d1_hi, nm1_lo, nm1_hi); \
+                            if constexpr (FMT == 3) { \
+                                device const uint* qh1 = reinterpret_cast<device const uint*>(bl1 + 16u + uint(l1)); \
+                                h1a = qh1[0]; h1b = qh1[4]; \
+                            } \
+                        } \
+                        DA10_K45_COOP_CHUNK(0, d0_lo.x, nm0_lo.x, d0_lo.y, nm0_lo.y, d1_lo.x, nm1_lo.x, d1_lo.y, nm1_lo.y) \
+                        DA10_K45_COOP_CHUNK(1, d0_lo.z, nm0_lo.z, d0_lo.w, nm0_lo.w, d1_lo.z, nm1_lo.z, d1_lo.w, nm1_lo.w) \
+                        DA10_K45_COOP_CHUNK(2, d0_hi.x, nm0_hi.x, d0_hi.y, nm0_hi.y, d1_hi.x, nm1_hi.x, d1_hi.y, nm1_hi.y) \
+                        DA10_K45_COOP_CHUNK(3, d0_hi.z, nm0_hi.z, d0_hi.w, nm0_hi.w, d1_hi.z, nm1_hi.z, d1_hi.w, nm1_hi.w) \
+                        bl0 += SB_BYTES; \
+                        bl1 += SB_BYTES; \
+                    } \
+                }
+
+                if (full_tile) { DA10_K45_COOP_RUN(true) }
+                else           { DA10_K45_COOP_RUN(false) }
+
+#undef DA10_K45_COOP_RUN
+#undef DA10_K45_COOP_CHUNK
+#undef DA10_K45_COOP_STEP
+            } else if constexpr (FMT == 4) {
+                const bool full_tile = (n0 + TN <= cur_no);
+                device const uchar* bl0 = wrow0 + ulong(k_start >> 8) * 136ul;
+                device const uchar* bl1 = wrow1 + ulong(k_start >> 8) * 136ul;
+
+#define DA10_IQ4XS_COOP_RUN(FULL_TILE) \
+                { \
+                    constexpr bool kFull = (FULL_TILE); \
+                    for (int k_sb = k_start; k_sb < k_end; k_sb += 256) { \
+                        float d0_f = 0.0f, d1_f = 0.0f; \
+                        uint sh0 = 0u, sl0 = 0u, sh1 = 0u, sl1 = 0u; \
+                        if (kFull || v0) { \
+                            d0_f = float(*reinterpret_cast<device const half*>(bl0)); \
+                            sh0  = uint(*reinterpret_cast<device const ushort*>(bl0 + 2u)); \
+                            sl0  = *reinterpret_cast<device const uint*>(bl0 + 4u); \
+                        } \
+                        if (kFull || v1) { \
+                            d1_f = float(*reinterpret_cast<device const half*>(bl1)); \
+                            sh1  = uint(*reinterpret_cast<device const ushort*>(bl1 + 2u)); \
+                            sl1  = *reinterpret_cast<device const uint*>(bl1 + 4u); \
+                        } \
+                        for (uint sub = 0u; sub < 8u; ++sub) { \
+                            half4 w0a = half4(0.0h), w0b = half4(0.0h); \
+                            half4 w1a = half4(0.0h), w1b = half4(0.0h); \
+                            if (kFull || v0) { \
+                                const int ls0 = int(((sl0 >> (4u * sub)) & 0xFu) | (((sh0 >> (2u * sub)) & 3u) << 4u)) - 32; \
+                                const half dl0 = half(clamp(d0_f * float(ls0), -65504.0f, 65504.0f)); \
+                                const uint qw0 = *reinterpret_cast<device const uint*>(bl0 + 8u + 16u * sub + uint(l0)); \
+                                a10_decode_iq4xs_pair(qw0, dl0, w0a, w0b); \
+                            } \
+                            if (kFull || v1) { \
+                                const int ls1 = int(((sl1 >> (4u * sub)) & 0xFu) | (((sh1 >> (2u * sub)) & 3u) << 4u)) - 32; \
+                                const half dl1 = half(clamp(d1_f * float(ls1), -65504.0f, 65504.0f)); \
+                                const uint qw1 = *reinterpret_cast<device const uint*>(bl1 + 8u + 16u * sub + uint(l1)); \
+                                a10_decode_iq4xs_pair(qw1, dl1, w1a, w1b); \
+                            } \
+                            rw[0] = w0a.x; rw[1] = w0a.y; rw[2] = w0a.z; rw[3] = w0a.w; \
+                            rw[8] = w0b.x; rw[9] = w0b.y; rw[10] = w0b.z; rw[11] = w0b.w; \
+                            rw[4] = w1a.x; rw[5] = w1a.y; rw[6] = w1a.z; rw[7] = w1a.w; \
+                            rw[12] = w1b.x; rw[13] = w1b.y; rw[14] = w1b.z; rw[15] = w1b.w; \
+                            auto mA = tX.slice(k_sb + int(sub << 5u), 0); \
+                            op.run(mA, rw, acc); \
+                        } \
+                        bl0 += 136ul; \
+                        bl1 += 136ul; \
+                    } \
+                }
+
+                if (full_tile) { DA10_IQ4XS_COOP_RUN(true) }
+                else           { DA10_IQ4XS_COOP_RUN(false) }
+
+#undef DA10_IQ4XS_COOP_RUN
             } else if constexpr (FMT == 6) {
                 if (((k_start | k_end) & 255) == 0) {
                     const uint q0 = uint(l0) >> 2u;
@@ -1440,6 +1683,10 @@ A10_INST_D(q4_K, 2, 16, 4)
 A10_INST_D(q5_K, 3, 16, 2)
 A10_INST_D(q5_K, 3, 16, 4)
 
+// IQ4_XS (FMT=4)
+A10_INST_D(iq4_xs, 4, 16, 2)
+A10_INST_D(iq4_xs, 4, 16, 4)
+
 // BF16 (FMT=5, sk=1 only — safe inside ParallelScope alongside ws3)
 template [[host_name("poly_a10_ksg_coop_bf16_16_k4_d")]]
 kernel decltype(poly_a10_ksg_coop<5, 16, 4, false>) poly_a10_ksg_coop<5, 16, 4, false>;
@@ -2080,31 +2327,7 @@ DA10_INST_SIMT_H16_K1(8)
 //      - PIPE=true  (Q6K_V2=1): 2-half-SB software pipelining (cur + nxt A10Q6Half)
 //      - PIPE=false (Q6K_V2=2): low-register 1-half-SB (single cur A10Q6Half, 18 fewer live 32-bit regs)
 //   5) Zero-TG-barrier epilogue via per-SG s_out[NW][256] + simdgroup_barrier + coalesced float4 stores.
-
-template <bool ALIGN4>
-static inline uint a10_rd32_raw(device const uchar* p) {
-    if constexpr (ALIGN4) return *reinterpret_cast<device const uint*>(p);
-    else                  return as_type<uint>(ushort2(*reinterpret_cast<device const packed_ushort2*>(p)));
-}
-
-template <int QD>
-static inline uint a10_q6_hbit(uint qh) {
-    if constexpr (QD == 0)      return (qh << 4u) & 0x30303030u;
-    else if constexpr (QD == 1) return (qh << 2u) & 0x30303030u;
-    else if constexpr (QD == 2) return qh & 0x30303030u;
-    else                        return (qh >> 2u) & 0x30303030u;
-}
-
-template <int QD>
-static inline void a10_q6_decode_pair_h(uint qla, uint qlb, uint qha, uint qhb,
-                                        half dsa, half dsb,
-                                        thread half4& wa, thread half4& wb) {
-    constexpr bool HI = (QD >= 2);
-    const uint qa = (HI ? ((qla >> 4u) & 0x0F0F0F0Fu) : (qla & 0x0F0F0F0Fu)) | a10_q6_hbit<QD>(qha);
-    const uint qb = (HI ? ((qlb >> 4u) & 0x0F0F0F0Fu) : (qlb & 0x0F0F0F0Fu)) | a10_q6_hbit<QD>(qhb);
-    wa = half4(as_type<char4>(qa) - char4(32)) * dsa;
-    wb = half4(as_type<char4>(qb) - char4(32)) * dsb;
-}
+// (Shared a10_rd32_raw / a10_q6_hbit / a10_q6_decode_pair_h helpers are defined near top of file.)
 
 struct A10Q6Half {
     uint l0a0, l0b0, l0a1, l0b1, h0a, h0b, s0_lo, s0_hi;

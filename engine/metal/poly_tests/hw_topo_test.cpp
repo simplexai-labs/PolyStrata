@@ -947,6 +947,7 @@ void check_all_tier_defaults_baseline(const MetalTierDefaults& d) {
     CHECK(!d.gr_a10_v5_gz2);
     CHECK(!d.gr_a10_pad_arrive);
     CHECK(!d.gr_a10_down_inj_simt_k8);
+    CHECK(!d.gr_a10_allow_xq);
     CHECK(!d.router_a10_v3);
     CHECK(!d.route_desc_v3);
     CHECK(d.planar_q8_k8_mode == strata::poly::kPlanarQ8K8Off);
@@ -1187,6 +1188,7 @@ void check_all_tier_defaults_apple10_64g(const MetalTierDefaults& d, bool ultra_
     CHECK(d.gr_a10_v5_gz2);
     CHECK(d.gr_a10_pad_arrive);
     CHECK(d.gr_a10_down_inj_simt_k8 == verified_l2);
+    CHECK(d.gr_a10_allow_xq == ultra_96g);
     CHECK(d.router_a10_v3);
     CHECK(d.route_desc_v3);
     CHECK(d.planar_q8_k8_mode == strata::poly::kPlanarQ8K8Dense);
@@ -1767,6 +1769,7 @@ void test_gate1_tier_defaults_matrix() {
     if (!std::getenv("STRATA_METAL_A10_SMALL_N")) CHECK(a10_small_n_flag_val() == 3);
     if (parse_optional_bool_env("STRATA_METAL_GR_A10_V5_GZ2") < 0) CHECK(gr_a10_v5_gz2_flag_on());
     if (parse_optional_bool_env("STRATA_METAL_GR_A10_DOWN_INJ_SIMT_K8") < 0) CHECK(gr_a10_down_inj_simt_k8_flag_on());
+    if (parse_optional_bool_env("STRATA_METAL_GR_A10_ALLOW_XQ") < 0) CHECK(gr_a10_allow_xq_flag_on());
     if (!std::getenv("STRATA_METAL_GDN_A10")) CHECK(strata::poly::metal_gdn_a10_mode() == 2);
     if (parse_optional_bool_env("STRATA_METAL_GDN_STATE_BF16") < 0) CHECK(!gdn_state_bf16_flag_on());
     if (parse_optional_bool_env("STRATA_METAL_GDN_A10_TREE_ADJOINT") < 0) CHECK(gdn_a10_tree_adjoint_flag_on());
@@ -1925,6 +1928,7 @@ void test_gate1_tier_defaults_matrix() {
     if (!std::getenv("STRATA_METAL_A10_SMALL_N")) CHECK(a10_small_n_flag_val() == 0);
     if (parse_optional_bool_env("STRATA_METAL_GR_A10_V5_GZ2") < 0) CHECK(!gr_a10_v5_gz2_flag_on());
     if (parse_optional_bool_env("STRATA_METAL_GR_A10_DOWN_INJ_SIMT_K8") < 0) CHECK(!gr_a10_down_inj_simt_k8_flag_on());
+    if (parse_optional_bool_env("STRATA_METAL_GR_A10_ALLOW_XQ") < 0) CHECK(!gr_a10_allow_xq_flag_on());
     if (!std::getenv("STRATA_METAL_GDN_A10")) CHECK(strata::poly::metal_gdn_a10_mode() == 1);
     if (parse_optional_bool_env("STRATA_METAL_GDN_STATE_BF16") < 0) CHECK(!gdn_state_bf16_flag_on());
     if (parse_optional_bool_env("STRATA_METAL_GDN_A10_TREE_ADJOINT") < 0) CHECK(!gdn_a10_tree_adjoint_flag_on());

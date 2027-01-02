@@ -2468,6 +2468,271 @@ GR_A10_INST_UP_SIMT_R(8)
 
 #undef GR_A10_INST_UP_SIMT_R
 
+// ---- 0-TGSM 0-Barrier Pure-SIMT Q6_K GR Up + Gate Mean (rows=1..8 specialized + rows=9..32 tiled m8) ----
+// Grid: {(n_embd + 15) / 16, 1, 1} for r1..r8, {(n_embd + 15) / 16, (rows + 7) / 8, 1} for m8.
+// Threads: 256 (16 half-warps, 16 lanes per output column col).
+// Each lane covers 16 elements of each 256-elem block_q6_K (n6 = word >> 3, is = (word >> 2) & 1,
+// q = word & 3, l0 = is * 16 + q * 4; 4 quadrants x 4 elements).
+static inline void gr_a10_up_q6k_decode_16(device const uchar* bl, uint n6, uint is, uint l0,
+                                           thread half4& w0, thread half4& w1,
+                                           thread half4& w2, thread half4& w3) {
+    const float d_f = float(*reinterpret_cast<device const half*>(bl + 208u));
+    const char4 c0 = as_type<char4>(gr_a10_rd32_u16(bl + 192u + 8u * n6));
+    const char4 c1 = as_type<char4>(gr_a10_rd32_u16(bl + 196u + 8u * n6));
+    const float4 sc4 = is ? float4(c0.y, c0.w, c1.y, c1.w) : float4(c0.x, c0.z, c1.x, c1.z);
+    const half4 ds4 = half4(clamp(sc4 * d_f, float4(-65504.0f), float4(65504.0f)));
+    const uint ql0 = gr_a10_rd32_u16(bl + 64u * n6 + l0);
+    const uint ql1 = gr_a10_rd32_u16(bl + 64u * n6 + 32u + l0);
+    const uint qh  = gr_a10_rd32_u16(bl + 128u + 32u * n6 + l0);
+    const uint q0 = (ql0 & 0x0F0F0F0Fu)        | ((qh << 4u) & 0x30303030u);
+    const uint q1 = (ql1 & 0x0F0F0F0Fu)        | ((qh << 2u) & 0x30303030u);
+    const uint q2 = ((ql0 >> 4u) & 0x0F0F0F0Fu) | (qh & 0x30303030u);
+    const uint q3 = ((ql1 >> 4u) & 0x0F0F0F0Fu) | ((qh >> 2u) & 0x30303030u);
+    w0 = half4(as_type<char4>(q0) - char4(32)) * ds4.x;
+    w1 = half4(as_type<char4>(q1) - char4(32)) * ds4.y;
+    w2 = half4(as_type<char4>(q2) - char4(32)) * ds4.z;
+    w3 = half4(as_type<char4>(q3) - char4(32)) * ds4.w;
+}
+
+template <int ROWS>
+static inline void gr_a10_up_simt_q6_K_fixed(constant GrA10UpArgs& a, int col, int r0, uint word) {
+    const int nsb = a.hc_lr >> 8;
+    const ulong lo4_stride = ulong(a.hc_lr >> 2);
+    device const half4* lo4 = reinterpret_cast<device const half4*>(a.lo_h) + ulong(r0) * lo4_stride;
+    const ulong stream_stride = ulong(a.n_embd) * a.row_bytes;
+    device const uchar* w0_base = a.w_up + ulong(col) * a.row_bytes;
+
+    const uint n6 = word >> 3u;
+    const uint is = (word >> 2u) & 1u;
+    const uint q  = word & 3u;
+    const uint l0 = is * 16u + q * 4u;
+    const ulong lo_lane_off = ulong(n6) * 32ul + ulong(l0 >> 2u);
+
+    float acc0[ROWS], acc1[ROWS], acc2[ROWS], acc3[ROWS];
+#pragma clang loop unroll(full)
+    for (int r = 0; r < ROWS; ++r) {
+        acc0[r] = 0.0f;
+        acc1[r] = 0.0f;
+        acc2[r] = 0.0f;
+        acc3[r] = 0.0f;
+    }
+
+    if (nsb == 1) {
+        half4 xa[ROWS], xb[ROWS], xc[ROWS], xd[ROWS];
+#pragma clang loop unroll(full)
+        for (int r = 0; r < ROWS; ++r) {
+            device const half4* lp = lo4 + ulong(r) * lo4_stride + lo_lane_off;
+            xa[r] = lp[0];
+            xb[r] = lp[8];
+            xc[r] = lp[16];
+            xd[r] = lp[24];
+        }
+#pragma clang loop unroll(full)
+        for (int s = 0; s < 4; ++s) {
+            device const uchar* bl = w0_base + ulong(s) * stream_stride;
+            half4 w0, w1, w2, w3;
+            gr_a10_up_q6k_decode_16(bl, n6, is, l0, w0, w1, w2, w3);
+#pragma clang loop unroll(full)
+            for (int r = 0; r < ROWS; ++r) {
+                half4 pr = w0 * xa[r];
+                pr = fma(w1, xb[r], pr);
+                pr = fma(w2, xc[r], pr);
+                pr = fma(w3, xd[r], pr);
+                const float v = float(pr.x + pr.y) + float(pr.z + pr.w);
+                if (s == 0) acc0[r] = v;
+                else if (s == 1) acc1[r] = v;
+                else if (s == 2) acc2[r] = v;
+                else acc3[r] = v;
+            }
+        }
+    } else {
+        for (int sb = 0; sb < nsb; ++sb) {
+            const ulong off = ulong(sb) * 64ul + lo_lane_off;
+            half4 xa[ROWS], xb[ROWS], xc[ROWS], xd[ROWS];
+#pragma clang loop unroll(full)
+            for (int r = 0; r < ROWS; ++r) {
+                device const half4* lp = lo4 + ulong(r) * lo4_stride + off;
+                xa[r] = lp[0];
+                xb[r] = lp[8];
+                xc[r] = lp[16];
+                xd[r] = lp[24];
+            }
+#pragma clang loop unroll(full)
+            for (int s = 0; s < 4; ++s) {
+                device const uchar* bl = w0_base + ulong(s) * stream_stride + ulong(sb) * 210ul;
+                half4 w0, w1, w2, w3;
+                gr_a10_up_q6k_decode_16(bl, n6, is, l0, w0, w1, w2, w3);
+#pragma clang loop unroll(full)
+                for (int r = 0; r < ROWS; ++r) {
+                    half4 pr = w0 * xa[r];
+                    pr = fma(w1, xb[r], pr);
+                    pr = fma(w2, xc[r], pr);
+                    pr = fma(w3, xd[r], pr);
+                    const float v = float(pr.x + pr.y) + float(pr.z + pr.w);
+                    if (s == 0) acc0[r] += v;
+                    else if (s == 1) acc1[r] += v;
+                    else if (s == 2) acc2[r] += v;
+                    else acc3[r] += v;
+                }
+            }
+        }
+    }
+
+    float4 my_g = float4(0.0f);
+#pragma clang loop unroll(full)
+    for (int r = 0; r < ROWS; ++r) {
+        float g0 = acc0[r];
+        float g1 = acc1[r];
+        float g2 = acc2[r];
+        float g3 = acc3[r];
+        g0 += simd_shuffle_xor(g0, 8u); g0 += simd_shuffle_xor(g0, 4u);
+        g0 += simd_shuffle_xor(g0, 2u); g0 += simd_shuffle_xor(g0, 1u);
+        g1 += simd_shuffle_xor(g1, 8u); g1 += simd_shuffle_xor(g1, 4u);
+        g1 += simd_shuffle_xor(g1, 2u); g1 += simd_shuffle_xor(g1, 1u);
+        g2 += simd_shuffle_xor(g2, 8u); g2 += simd_shuffle_xor(g2, 4u);
+        g2 += simd_shuffle_xor(g2, 2u); g2 += simd_shuffle_xor(g2, 1u);
+        g3 += simd_shuffle_xor(g3, 8u); g3 += simd_shuffle_xor(g3, 4u);
+        g3 += simd_shuffle_xor(g3, 2u); g3 += simd_shuffle_xor(g3, 1u);
+        if (int(word) == r) {
+            my_g = float4(g0, g1, g2, g3);
+        }
+    }
+
+    if (int(word) < ROWS) {
+        const float4 sig_vec = gr_a10_fast_sig4(my_g);
+        const ulong ne = ulong(a.n_embd);
+        const int r_abs = r0 + int(word);
+        const ulong base = ulong(r_abs) * 4ul * ne + ulong(col);
+        const float4 x_vec = float4(
+            float(a.xn_h[base]),
+            float(a.xn_h[base + ne]),
+            float(a.xn_h[base + 2ul * ne]),
+            float(a.xn_h[base + 3ul * ne]));
+        const float mean = 0.25f * dot(x_vec, sig_vec);
+        const ulong out_idx = ulong(r_abs) * ne + ulong(col);
+        a.out_mixed[out_idx] = mean;
+        if (a.out_xh != nullptr) {
+            a.out_xh[out_idx] = half(clamp(mean, -65504.0f, 65504.0f));
+        }
+    }
+}
+
+template <int ROWS>
+kernel void poly_a10_gr_up_simt_q6_K_r_kernel(constant GrA10UpArgs& a [[buffer(0)]],
+                                              uint tg [[threadgroup_position_in_grid]],
+                                              uint tid [[thread_index_in_threadgroup]]) {
+    const uint half_id = tid >> 4u;
+    const uint word = tid & 15u;
+    const int col = int(tg) * 16 + int(half_id);
+    if (col >= a.n_embd) return;
+    gr_a10_up_simt_q6_K_fixed<ROWS>(a, col, 0, word);
+}
+
+#define GR_A10_INST_UP_SIMT_Q6K_R(R) \
+    template [[host_name("poly_a10_gr_up_simt_q6_K_r" #R)]] \
+    kernel decltype(poly_a10_gr_up_simt_q6_K_r_kernel<R>) poly_a10_gr_up_simt_q6_K_r_kernel<R>;
+
+GR_A10_INST_UP_SIMT_Q6K_R(1)
+GR_A10_INST_UP_SIMT_Q6K_R(2)
+GR_A10_INST_UP_SIMT_Q6K_R(3)
+GR_A10_INST_UP_SIMT_Q6K_R(4)
+GR_A10_INST_UP_SIMT_Q6K_R(5)
+GR_A10_INST_UP_SIMT_Q6K_R(6)
+GR_A10_INST_UP_SIMT_Q6K_R(7)
+GR_A10_INST_UP_SIMT_Q6K_R(8)
+
+#undef GR_A10_INST_UP_SIMT_Q6K_R
+
+kernel void poly_a10_gr_up_simt_q6_K_m8(constant GrA10UpArgs& a [[buffer(0)]],
+                                        uint2 tg [[threadgroup_position_in_grid]],
+                                        uint tid [[thread_index_in_threadgroup]]) {
+    const uint half_id = tid >> 4u;
+    const uint word = tid & 15u;
+    const int col = int(tg.x) * 16 + int(half_id);
+    if (col >= a.n_embd) return;
+    const int r0 = int(tg.y) * 8;
+    const int rm = min(8, a.rows - r0);
+    if (rm <= 0) return;
+    if (rm == 8) {
+        gr_a10_up_simt_q6_K_fixed<8>(a, col, r0, word);
+        return;
+    }
+
+    const int nsb = a.hc_lr >> 8;
+    const ulong lo4_stride = ulong(a.hc_lr >> 2);
+    device const half4* lo4 = reinterpret_cast<device const half4*>(a.lo_h) + ulong(r0) * lo4_stride;
+    const ulong stream_stride = ulong(a.n_embd) * a.row_bytes;
+    device const uchar* w0_base = a.w_up + ulong(col) * a.row_bytes;
+
+    const uint n6 = word >> 3u;
+    const uint is = (word >> 2u) & 1u;
+    const uint q  = word & 3u;
+    const uint l0 = is * 16u + q * 4u;
+    const ulong lo_lane_off = ulong(n6) * 32ul + ulong(l0 >> 2u);
+
+    float acc0[8], acc1[8], acc2[8], acc3[8];
+#pragma clang loop unroll(full)
+    for (int r = 0; r < 8; ++r) {
+        acc0[r] = 0.0f; acc1[r] = 0.0f; acc2[r] = 0.0f; acc3[r] = 0.0f;
+    }
+
+    for (int sb = 0; sb < nsb; ++sb) {
+        const ulong off = ulong(sb) * 64ul + lo_lane_off;
+#pragma clang loop unroll(full)
+        for (int s = 0; s < 4; ++s) {
+            device const uchar* bl = w0_base + ulong(s) * stream_stride + ulong(sb) * 210ul;
+            half4 w0, w1, w2, w3;
+            gr_a10_up_q6k_decode_16(bl, n6, is, l0, w0, w1, w2, w3);
+            for (int r = 0; r < rm; ++r) {
+                device const half4* lp = lo4 + ulong(r) * lo4_stride + off;
+                half4 pr = w0 * lp[0];
+                pr = fma(w1, lp[8], pr);
+                pr = fma(w2, lp[16], pr);
+                pr = fma(w3, lp[24], pr);
+                const float v = float(pr.x + pr.y) + float(pr.z + pr.w);
+                if (s == 0) acc0[r] += v;
+                else if (s == 1) acc1[r] += v;
+                else if (s == 2) acc2[r] += v;
+                else acc3[r] += v;
+            }
+        }
+    }
+
+    float4 my_g = float4(0.0f);
+    for (int r = 0; r < rm; ++r) {
+        float g0 = acc0[r]; float g1 = acc1[r]; float g2 = acc2[r]; float g3 = acc3[r];
+        g0 += simd_shuffle_xor(g0, 8u); g0 += simd_shuffle_xor(g0, 4u);
+        g0 += simd_shuffle_xor(g0, 2u); g0 += simd_shuffle_xor(g0, 1u);
+        g1 += simd_shuffle_xor(g1, 8u); g1 += simd_shuffle_xor(g1, 4u);
+        g1 += simd_shuffle_xor(g1, 2u); g1 += simd_shuffle_xor(g1, 1u);
+        g2 += simd_shuffle_xor(g2, 8u); g2 += simd_shuffle_xor(g2, 4u);
+        g2 += simd_shuffle_xor(g2, 2u); g2 += simd_shuffle_xor(g2, 1u);
+        g3 += simd_shuffle_xor(g3, 8u); g3 += simd_shuffle_xor(g3, 4u);
+        g3 += simd_shuffle_xor(g3, 2u); g3 += simd_shuffle_xor(g3, 1u);
+        if (int(word) == r) {
+            my_g = float4(g0, g1, g2, g3);
+        }
+    }
+
+    if (int(word) < rm) {
+        const float4 sig_vec = gr_a10_fast_sig4(my_g);
+        const ulong ne = ulong(a.n_embd);
+        const int r_abs = r0 + int(word);
+        const ulong base = ulong(r_abs) * 4ul * ne + ulong(col);
+        const float4 x_vec = float4(
+            float(a.xn_h[base]),
+            float(a.xn_h[base + ne]),
+            float(a.xn_h[base + 2ul * ne]),
+            float(a.xn_h[base + 3ul * ne]));
+        const float mean = 0.25f * dot(x_vec, sig_vec);
+        const ulong out_idx = ulong(r_abs) * ne + ulong(col);
+        a.out_mixed[out_idx] = mean;
+        if (a.out_xh != nullptr) {
+            a.out_xh[out_idx] = half(clamp(mean, -65504.0f, 65504.0f));
+        }
+    }
+}
+
 // =================================================================================================
 // Apple10 wide-M (M=9..16) TileQ8_0_K8 GR Down+Inject (exact 12-row) & Pipelined Up
 //   - poly_a10_gr_down_inj_simt_k8_ksg8_r12 (SIMT, grid_y=1, 1x weight read, 0 atomics, rows==12)

@@ -96,7 +96,8 @@ bool metal_gr_a10_bf16_up_enabled() noexcept;
 /// Test-only runtime override for STRATA_METAL_GR_A10_BF16_UP (-1 = env default, 0 = off, 1 = on).
 void metal_gr_a10_set_bf16_up_override(int v) noexcept;
 
-/// Opt-in gate (STRATA_METAL_GR_A10_ALLOW_XQ, default OFF, 0-VRAM):
+/// Gate (STRATA_METAL_GR_A10_ALLOW_XQ, 0-VRAM; default ON on verified apple10-ultra-96g+
+/// under STRATA_METAL_AUTOTUNE, opt-in elsewhere):
 /// Allows Qwen4::try_gr_a10 to enter metal_gr_a10_read / metal_gr_a10_b32_read when out_xq != nullptr
 /// (and (n_embd % 32) == 0), quantizing out_mixed into out_xq via native_quantize_q8_1.
 /// Requires metal_gr_a10_enabled() && flag ON.
@@ -248,6 +249,11 @@ void gr_a10_down_inj_simt_k8_raw(const void* w_down, const void* w_inj, bool has
 void gr_a10_up_simt_k8_raw(const void* w_up, const void* lo_h, const void* xn_h,
                            float* out_mixed, void* out_xh,
                            int n_embd, int hc_lr, int rows, void* stream);
+
+/// Direct 0-TGSM 0-barrier Pure-SIMT Q6_K GR Up + gate-mean launcher for rows in [1, 32] (M4 & Apple10).
+void gr_a10_up_simt_q6_k_raw(const void* w_up, const void* lo_h, const void* xn_h,
+                             float* out_mixed, void* out_xh,
+                             int n_embd, int hc_lr, int rows, void* stream);
 
 /// Exact-12 single-pass grid_y=1 Pure-SIMT TileQ8_0_K8 GR Down+Inject (rows == 12, 0 atomics; M4 & Apple10).
 void gr_a10_down_inj_simt_k8_r12_raw(const void* w_down, const void* w_inj, bool has_inject,
