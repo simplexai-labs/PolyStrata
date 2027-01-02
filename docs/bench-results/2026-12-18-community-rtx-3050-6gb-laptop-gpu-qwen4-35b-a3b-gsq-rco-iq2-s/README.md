@@ -2,6 +2,8 @@
 
 Measured on 2026-12-18 with `tools/strata_bench.py` (suite 1, 3 runs per test, medians with ranges). Speeds are the engine's own timings; first-token times are measured by the client over HTTP. Speed only: no correctness check was run.
 
+Full community page for this benchmark (all runs, long-prompt results and launch settings): https://prathat2006.github.io/Qwen4-on-rtx3050m-6gb-16gbram/
+
 ## Hardware and software
 
 - GPU and VRAM: NVIDIA GeForce RTX 3050 6GB Laptop GPU, 6 GiB VRAM
