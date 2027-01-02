@@ -1421,6 +1421,9 @@ class OmniSidecarClient:
 
     def close(self) -> None:
         """Lock-free shutdown: kills child first, joins reader, then closes pipe fds and work_dir after draining `_lock`."""
+        # On Windows an exiting startup thread can clear _work_dir while the
+        # child still holds it as its current directory (sharing violation).
+        startup_dir = self._work_dir if os.name == "nt" else None
         self._closed = True
         proc = self._proc
         reader = self._win_reader_thread if (proc is not None and self._win_reader_proc is proc) else None
@@ -1448,6 +1451,12 @@ class OmniSidecarClient:
                 self._lock.release()
         if wd is not None:
             shutil.rmtree(wd, ignore_errors=True)
+        elif got_wd and startup_dir is not None and proc is not None:
+            # Retry only the empty directory after the child has stopped.
+            try:
+                startup_dir.rmdir()
+            except OSError:
+                pass
 
 
 OmniCompanionBridge = OmniSidecarClient
