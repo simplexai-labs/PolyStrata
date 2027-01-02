@@ -40,7 +40,7 @@ bool fill(Q::Type t, std::vector<uint8_t>& w, int blocks, std::mt19937& rng) {
             case Q::Type::IQ3_S: case Q::Type::IQ2_XXS: case Q::Type::IQ2_XS: case Q::Type::IQ2_S:
             case Q::Type::IQ1_S: put(0); break;
             case Q::Type::Q2_K: put(80); put(82); break;
-            case Q::Type::Q4_K: case Q::Type::Q5_K: put(0); put(2); break;
+            case Q::Type::Q4_K: case Q::Type::Q5_K: case Q::Type::Q5_1: put(0); put(2); break;
             case Q::Type::Q6_K: put(208); break;
             case Q::Type::MXFP4: b[0] = (uint8_t) (118 + rng() % 18); break;
             case Q::Type::NVFP4: break;   // any UE4M3 scale byte decodes to a finite value (0x7F and bit 7 included)
@@ -115,7 +115,7 @@ bool run_e2e_batch_vs_solo(strata::poly::Workers& workers, Q::Type t, std::vecto
 }  // namespace
 
 int main() {
-    const Q::Type types[] = {Q::Type::Q4_0, Q::Type::Q8_0, Q::Type::MXFP4, Q::Type::Q4_K, Q::Type::Q5_K,
+    const Q::Type types[] = {Q::Type::Q4_0, Q::Type::Q5_1, Q::Type::Q8_0, Q::Type::MXFP4, Q::Type::Q4_K, Q::Type::Q5_K,
                              Q::Type::Q6_K, Q::Type::IQ4_XS, Q::Type::IQ3_XXS, Q::Type::IQ2_XXS, Q::Type::IQ2_XS,
                              Q::Type::IQ4_NL, Q::Type::Q3_K, Q::Type::Q2_K, Q::Type::IQ2_S, Q::Type::IQ3_S,
                              Q::Type::IQ1_S, Q::Type::NVFP4};
@@ -131,7 +131,8 @@ int main() {
         std::mt19937 rng(0x5eedu + (uint32_t) t);
         std::normal_distribution<float> nd(0.f, 1.f);
         int differ = 0, values = 0;
-        for (const int n : {256, 512, 1024, 2048, 2304, 4096}) {
+        for (const int n : {256, 512, 704, 1024, 2048, 2304, 4096}) {
+            if (n % ti->blck != 0) continue;
             const int blocks = n / ti->blck;
             const size_t row = Q::row_bytes((int) t, n);
             std::vector<uint8_t> w(4 * row), a(Q::row_bytes((int) ti->act, n));
@@ -172,7 +173,8 @@ int main() {
         std::normal_distribution<float> nd(0.f, 1.f);
         int differ = 0, values = 0;
         bool known = true;
-        for (const int n : {256, 512, 1024, 2048, 4096}) {
+        for (const int n : {256, 512, 704, 1024, 2048, 4096}) {
+            if (n % ti->blck != 0) continue;
             const int blocks = n / ti->blck;
             const size_t arow = Q::row_bytes((int) ti->act, n);
             std::vector<uint8_t> w(Q::row_bytes((int) t, n)), a(8 * arow);

@@ -38,6 +38,10 @@
 #include <numeric>
 #include <utility>
 
+#ifdef STRATA_POLY_HAVE_CPU_Q5_1_EXT
+#include "cpu_q5_1_ext.hpp"
+#endif
+
 namespace strata::poly {
 #ifdef STRATA_POLY_HAVE_IQ2XS_AVX2
 namespace detail {
@@ -72,6 +76,14 @@ quant::DotRowsFn cpu_dot_rows(quant::Type type, quant::Arith arith) noexcept {
 #ifdef STRATA_POLY_HAVE_CPU_NEMO_X4
     if (type == quant::Type::IQ1_S && arith == quant::Arith::Avx2 && quant::isa_ok(quant::Isa::Avx2))
         return cpu_nemo_dot_iq1_s_rows;
+#endif
+#ifdef STRATA_POLY_HAVE_CPU_Q5_1_EXT
+    if (type == quant::Type::Q5_1 && arith == quant::Arith::Avx2) {
+#ifdef STRATA_POLY_HAVE_CPU_IQ8_VNNI
+        if (quant::isa_ok(quant::Isa::AvxVnni)) return detail::cpu_q5_1_dot_rows_avxvnni;
+#endif
+        if (quant::isa_ok(quant::Isa::Avx2)) return detail::cpu_q5_1_dot_rows_avx2;
+    }
 #endif
     return quant::dot_rows_kernel(type, arith);
 }
@@ -232,6 +244,19 @@ Rows rows_of(int type) {
             default: break;
         }
     }
+#ifdef STRATA_POLY_HAVE_CPU_Q5_1_EXT
+    if (r.x4 == nullptr && arith == Q::Arith::Avx2) {
+#ifdef STRATA_POLY_HAVE_CPU_IQ8_VNNI
+        if (dot->isa == Q::Isa::AvxVnni) {
+            if (t->type == Q::Type::Q5_1) r.x4 = detail::cpu_q5_1_dot_x4_avxvnni;
+            else if (t->type == Q::Type::Q8_0) r.x4 = detail::cpu_q8_0_dot_x4_avxvnni;
+        } else
+#endif
+        if (dot->isa == Q::Isa::Avx2 && t->type == Q::Type::Q5_1) {
+            r.x4 = detail::cpu_q5_1_dot_x4_avx2;
+        }
+    }
+#endif
     r.act = act->fn;
     r.blck = t->blck;
     r.act_blck = a->blck;
