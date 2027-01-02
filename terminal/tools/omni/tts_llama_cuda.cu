@@ -425,6 +425,7 @@ __global__ void tts_causal_attn_decode_f32_kernel(const float* __restrict__ q_f3
 
 // Decode-specialized (M == 1, HD == 64) 4-warp ordered causal attention with vectorized __half2 KV loads.
 // Grid = (1, H), block = 128 (4 warps/head); deterministic warp 0..3 log-sum-exp merge (zero atomics).
+template <int Tile>
 __global__ void tts_causal_attn_decode_hd64_f32_kernel(const float* __restrict__ q_f32,
                                                        const __half* __restrict__ k_cache,
                                                        const __half* __restrict__ v_cache,
@@ -461,21 +462,31 @@ __global__ void tts_causal_attn_decode_hd64_f32_kernel(const float* __restrict__
     float a0_w = 0.0f;
     float a1_w = 0.0f;
 
-    for (uint32_t k = k_start; k < k_stop; ++k) {
-        const __half2* kp2 = reinterpret_cast<const __half2*>(
-            k_cache + kv_head_base + static_cast<size_t>(k) * 64u);
-        const float2 kf = __half22float2(kp2[lane]);
-        const float s = warp_sum_f32(q0 * kf.x + q1 * kf.y);
-        const float m_new = (k == k_start) ? s : fmaxf(m_w, s);
-        const float alpha = (k == k_start) ? 0.0f : expf(m_w - m_new);
-        const float p = expf(s - m_new);
-        l_w = l_w * alpha + p;
-        const __half2* vp2 = reinterpret_cast<const __half2*>(
-            v_cache + kv_head_base + static_cast<size_t>(k) * 64u);
-        const float2 vf = __half22float2(vp2[lane]);
-        a0_w = a0_w * alpha + p * vf.x;
-        a1_w = a1_w * alpha + p * vf.y;
-        m_w = m_new;
+    // Issue independent K/V reads and scores before the serial softmax.
+    // Preserve the four warp ranges and their accumulation order, including partial tiles.
+    for (uint32_t k = k_start; k < k_stop; k += Tile) {
+        float scores[Tile];
+        float2 values[Tile];
+#pragma unroll
+        for (int j = 0; j < Tile; ++j) {
+            if (k + j >= k_stop) break;
+            const size_t off = kv_head_base + static_cast<size_t>(k + j) * 64u;
+            const float2 kf = __half22float2(reinterpret_cast<const __half2*>(k_cache + off)[lane]);
+            values[j] = __half22float2(reinterpret_cast<const __half2*>(v_cache + off)[lane]);
+            scores[j] = warp_sum_f32(q0 * kf.x + q1 * kf.y);
+        }
+#pragma unroll
+        for (int j = 0; j < Tile; ++j) {
+            if (k + j >= k_stop) break;
+            const float s = scores[j];
+            const float m_new = (k + j == k_start) ? s : fmaxf(m_w, s);
+            const float alpha = (k + j == k_start) ? 0.0f : expf(m_w - m_new);
+            const float p = expf(s - m_new);
+            l_w = l_w * alpha + p;
+            a0_w = a0_w * alpha + p * values[j].x;
+            a1_w = a1_w * alpha + p * values[j].y;
+            m_w = m_new;
+        }
     }
 
     __shared__ float sm_m[4];
@@ -560,6 +571,7 @@ public:
 
     // CUDA Graph cache for M == 1 single-token decode (invalidated in free_scratch()).
     bool graph_enabled = true;
+    bool stage_attention = false;
     bool graph_warned = false;
     cudaGraphExec_t decode_graph_no_logits = nullptr;
     cudaGraphExec_t decode_graph_logits = nullptr;
@@ -707,6 +719,8 @@ public:
               const TtsLlamaCudaLayout& layout_in,
               std::string& err) {
         cfg = cfg_in;
+        const char* fast = std::getenv("STRATA_OMNI_CUDA_TTS_FAST");
+        stage_attention = fast && std::strcmp(fast, "1") == 0;
         layout = layout_in;
         if (const char* env_g = std::getenv("STRATA_OMNI_TTS_CUDA_GRAPH")) {
             if (std::strcmp(env_g, "0") == 0) {
@@ -893,8 +907,13 @@ public:
             if (!cuda_check(cudaGetLastError(), "tts_rope_kv_decode_f32", err)) return false;
 
             if (cfg.head_dim == 64) {
-                tts_causal_attn_decode_hd64_f32_kernel<<<grid_attn, 128, 0, stream>>>(
-                    d_q_f32, kc, vc, d_attn_f32, H_u, KVH_u, d_n_past, n_ctx_u, attn_scale);
+                if (stage_attention) {
+                    tts_causal_attn_decode_hd64_f32_kernel<4><<<grid_attn, 128, 0, stream>>>(
+                        d_q_f32, kc, vc, d_attn_f32, H_u, KVH_u, d_n_past, n_ctx_u, attn_scale);
+                } else {
+                    tts_causal_attn_decode_hd64_f32_kernel<1><<<grid_attn, 128, 0, stream>>>(
+                        d_q_f32, kc, vc, d_attn_f32, H_u, KVH_u, d_n_past, n_ctx_u, attn_scale);
+                }
                 if (!cuda_check(cudaGetLastError(), "tts_causal_attn_decode_hd64_f32", err)) return false;
             } else {
                 tts_causal_attn_decode_f32_kernel<<<grid_attn, 32, 0, stream>>>(
