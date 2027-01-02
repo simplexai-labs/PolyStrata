@@ -68,6 +68,10 @@ struct NemochonkTestAccess {
             if (g) ++n;
         return n;
     }
+    static float* basin_part_out(const Engine& e) {
+        const auto* nc = dynamic_cast<const Nemochonk*>(&e);
+        return nc ? nc->part_out_ : nullptr;
+    }
 };
 }  // namespace strata::poly
 
@@ -680,6 +684,38 @@ void test_basinkv_batch_gt_1(const fs::path& model_path) {
     std::printf("PASS: BasinKV (sphere + wht_int4) + batch=3 concurrent step() and packed snapshot round-trip\n");
 }
 
+void test_basinkv_prompt_scratch_bounds(const fs::path& model_path) {
+    // attend_batch() takes rows * heads * (dim + dim / 2 + 3) + 1 floats of work.  With less, a prompt batch past the
+    // resident window wrote over part_out_, which lies behind it and holds the later stage windows' results.
+    // A context of one stage window leaves part_out_ unused, so nothing may change what is put there.
+    constexpr int kRows = 512;
+    Options o = base_opts(model_path);
+    o.max_context = 2048;
+    o.prompt_batch = kRows;
+    o.basinkv = true;
+    o.basinkv_resident = 256;
+    o.draft = false;
+    o.window = 1;
+    auto e = Engine::open(o);
+
+    std::vector<int32_t> prompt(2 * kRows);
+    for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = (int32_t) ((i * 11 + 3) % kVocab);
+    e->eval(prompt.data(), kRows, false);   // the prompt batch's scratch is laid out from here on
+
+    float* const part = NemochonkTestAccess::basin_part_out(*e);
+    CHECK(part != nullptr, "basinkv scratch: part_out_ is laid out");
+    std::vector<uint8_t> after((size_t) kRows * kHeadAttn * kHeadDim * sizeof(float));
+    CHECK(cudaMemset(part, 0x5A, after.size()) == cudaSuccess, "basinkv scratch: fill part_out_");
+    e->eval(prompt.data() + kRows, kRows, true);
+    CHECK(NemochonkTestAccess::basin_part_out(*e) == part, "basinkv scratch: part_out_ stayed where it was");
+    CHECK(cudaMemcpy(after.data(), part, after.size(), cudaMemcpyDeviceToHost) == cudaSuccess,
+          "basinkv scratch: read part_out_");
+    size_t touched = 0;
+    for (const uint8_t b : after) touched += b != 0x5A;
+    CHECK(touched == 0, "basinkv scratch: a prompt batch's attention stays inside awork_");
+    std::printf("PASS: BasinKV prompt batch attention stays inside its scratch\n");
+}
+
 void test_idx_select_smem_and_layer_split(const fs::path& model_path) {
     // Verify idx_select() pre-capture SMEM config (rows=0, n_top=2048 -> >48 KiB SMEM on sm_120) succeeds cleanly.
     cudaStream_t st = nullptr;
@@ -1217,6 +1253,7 @@ int main() {
     test_kv_q8_and_snapshot_roundtrip(model_path, draft_path);
     test_restore_after_kv_trim(model_path);
     test_basinkv_batch_gt_1(model_path);
+    test_basinkv_prompt_scratch_bounds(model_path);
     test_idx_select_smem_and_layer_split(model_path);
     test_ro_verify_and_look32_burst(model_path);
     test_tc_prompt_attention();
