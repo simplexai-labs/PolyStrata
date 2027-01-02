@@ -346,7 +346,7 @@ poly_moe_group_par_tiled_kernel(const int32_t* ids_, int count, int n_used, Poly
 
 bool fmt_ok(int t) noexcept {
     switch (t) {
-        case 8: case 10: case 11: case 12: case 13: case 14:
+        case 7: case 8: case 10: case 11: case 12: case 13: case 14:
         case 16: case 17: case 18: case 19: case 21: case 22: case 23: case 29:
             return true;
         default:
@@ -355,11 +355,12 @@ bool fmt_ok(int t) noexcept {
 }
 
 int fmt_qk(int t) noexcept {
-    return t == 8 ? 32 : 256;
+    return (t == 7 || t == 8) ? 32 : 256;
 }
 
 size_t fmt_row_bytes(int t, int n_in) noexcept {
     switch (t) {
+        case 7:  return static_cast<size_t>(n_in / 32)  * sizeof(block_q5_1);
         case 8:  return static_cast<size_t>(n_in / 32)  * sizeof(block_q8_0);
         case 10: return static_cast<size_t>(n_in / 256) * sizeof(block_q2_K);
         case 11: return static_cast<size_t>(n_in / 256) * sizeof(block_q3_K);
@@ -427,39 +428,43 @@ void launch_gu(int gu_type, dim3 grid, size_t sh, cudaStream_t s,
                const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                const float* gate_scale, const float* up_scale,
-               float limit, int rr, int n_used, int n_embd, int n_ff) {
+               float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false) {
     switch (gu_type) {
+        case 7:
+            launch_gu_ty<7, NT, MAX_CN>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale,
+                                        limit, rr, n_used, n_embd, n_ff, gelu);
+            return;
         case 8:
             launch_gu_ty<8, NT, MAX_CN>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale,
-                                        limit, rr, n_used, n_embd, n_ff);
+                                        limit, rr, n_used, n_embd, n_ff, gelu);
             return;
         case 10:
             launch_gu_ty<10, NT, MAX_CN>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale,
-                                         limit, rr, n_used, n_embd, n_ff);
+                                         limit, rr, n_used, n_embd, n_ff, gelu);
             return;
         case 11:
             launch_gu_ty<11, NT, MAX_CN>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq, gate_scale, up_scale,
-                                         limit, rr, n_used, n_embd, n_ff);
+                                         limit, rr, n_used, n_embd, n_ff, gelu);
             return;
         case 12:
         case 13:
         case 14:
             (void) launch_gu_kquant(gu_type, NT, MAX_CN, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq,
-                                    gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                                    gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
             return;
         case 16:
         case 17:
         case 22:
         case 23:
             (void) launch_gu_iq2(gu_type, NT, MAX_CN, /*q3_opt=*/false, grid, sh, s, table, ids, grp, up_off, gu_row,
-                                 xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                                 xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
             return;
         case 18:
         case 19:
         case 21:
         case 29:
             (void) launch_gu_iq13(gu_type, NT, MAX_CN, /*q3_opt=*/false, grid, sh, s, table, ids, grp, up_off, gu_row,
-                                  xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                                  xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
             return;
         default:
             return;
@@ -471,15 +476,15 @@ void launch_gu_kstage(int gu_type, dim3 grid, size_t sh, cudaStream_t s,
                       const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                       size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                       const float* gate_scale, const float* up_scale,
-                      float limit, int rr, int n_used, int n_embd, int n_ff) {
+                      float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false) {
     if (gu_type == 8) {
         launch_gu_ty<8, 256, kLdsNt, false, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq,
-                                                  gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                                                  gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
         return;
     }
     if (gu_type == 12 || gu_type == 13 || gu_type == 14) {
         (void) launch_gu_kquant_kstage(gu_type, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq,
-                                       gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                                       gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
     }
 }
 #endif
@@ -490,6 +495,9 @@ void launch_down(int d_type, dim3 grid, size_t sh, cudaStream_t s,
                  size_t down_off, size_t d_row, const block_q8_1* hq, float* out,
                  int rr, int n_ff, int n_embd) {
     switch (d_type) {
+        case 7:
+            launch_down_ty<7, NT, MAX_CN>(grid, sh, s, table, ids, grp, down_off, d_row, hq, out, rr, n_ff, n_embd);
+            return;
         case 8:
             launch_down_ty<8, NT, MAX_CN>(grid, sh, s, table, ids, grp, down_off, d_row, hq, out, rr, n_ff, n_embd);
             return;
@@ -531,24 +539,24 @@ void launch_gu_q3(int gu_type, dim3 grid, size_t sh, cudaStream_t s,
                   const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
                   size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
                   const float* gate_scale, const float* up_scale,
-                  float limit, int rr, int n_used, int n_embd, int n_ff) {
+                  float limit, int rr, int n_used, int n_embd, int n_ff, bool gelu = false) {
     if (gu_type == 11) {
         launch_gu_ty<11, NT, MAX_CN, true>(grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq,
-                                           gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                                           gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
         return;
     }
     if (gu_type == 23) {
         (void) launch_gu_iq2(gu_type, NT, MAX_CN, /*q3_opt=*/true, grid, sh, s, table, ids, grp, up_off, gu_row,
-                             xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                             xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
         return;
     }
     if (gu_type == 18 || gu_type == 21) {
         (void) launch_gu_iq13(gu_type, NT, MAX_CN, /*q3_opt=*/true, grid, sh, s, table, ids, grp, up_off, gu_row,
-                              xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                              xq, hq, gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
         return;
     }
     launch_gu<NT, MAX_CN>(gu_type, grid, sh, s, table, ids, grp, up_off, gu_row, xq, hq,
-                          gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff);
+                          gate_scale, up_scale, limit, rr, n_used, n_embd, n_ff, gelu);
 }
 
 template <int NT, int MAX_CN>
@@ -707,7 +715,7 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
     const cudaStream_t s = cs(stream);
     const int fg = g_force_group_override.load(std::memory_order_relaxed);
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
-    if (fg != 0 && !a.grp_ready && a.grp_buf != nullptr && a.grp_bytes >= kPolyMoeGroupBytes &&
+    if (!a.gelu && fg != 0 && !a.grp_ready && a.grp_buf != nullptr && a.grp_bytes >= kPolyMoeGroupBytes &&
         a.n_tok > 32 && rr <= kMaxGroupSlots && poly_moe_hybrid_tc_enabled()) {
         if (detail::poly_moe_hybrid_tc_run(gu_type, d_type, a, stream)) return true;
     }
@@ -816,12 +824,12 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
             if (nt512_gu) {
                 launch_gu_q3<512, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                      static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                     a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                     a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
                 check_launch("poly_gu_fused_kernel<512,8,q3>");
             } else {
                 launch_gu_q3<256, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                      static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                     a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                     a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
                 check_launch("poly_gu_fused_kernel<256,8,q3>");
             }
             if (nt512_dn && a.n_tok < 48) {
@@ -838,17 +846,17 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
         if (nt512_gu) {
             launch_gu_q3<512, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                       static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                      a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                      a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<512,q3>");
         } else if (chunk_nt == 1) {
             launch_gu_q3<256, 1>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                  static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                 a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                 a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<256,1,q3>");
         } else {
             launch_gu_q3<256, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                       static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                      a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                      a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<256,4,q3>");
         }
         if (nt512_dn) {
@@ -879,12 +887,12 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
         if (gu_nt512) {
             launch_gu<512, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<512,8>");
         } else {
             launch_gu<256, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<256,8>");
         }
         if (dn_nt512 && a.n_tok < 48) {
@@ -907,7 +915,7 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
     if (gu_nt512) {
         launch_gu<512, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                               a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                               a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
         check_launch("poly_gu_fused_kernel<512>");
         gu_launched = true;
     }
@@ -916,30 +924,30 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
         if (chunk_nt == 1) {
             launch_gu<256, 1>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<256,1>");
         } else if (chunk_nt == 2) {
             launch_gu<256, 2>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<256,2>");
         } else if (chunk_nt == 4) {
 #if defined(__HIPCC__)
             if (use_6p_gu && (gu_type == 12 || gu_type == 13)) {
                 (void) launch_gu_kquant(gu_type, 512, 4, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                         static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                        a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                        a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
                 check_launch("poly_gu_fused_kernel<512,4>");
             } else {
                 launch_gu<256, 4>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                   static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                  a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                  a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
                 check_launch("poly_gu_fused_kernel<256,4>");
             }
 #else
             launch_gu<256, 4>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<256,4>");
 #endif
         } else {
@@ -947,18 +955,18 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
             if (kstage_gu) {
                 launch_gu_kstage(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                  static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                 a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                 a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
                 check_launch("poly_gu_fused_kernel<kstage>");
             } else {
                 launch_gu<256, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                        static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                       a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                       a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
                 check_launch("poly_gu_fused_kernel<256,8>");
             }
 #else
             launch_gu<256, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                                    static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                                   a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                                   a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<256,8>");
 #endif
         }
@@ -1066,12 +1074,12 @@ bool poly_moe_fused_run_cold(int gu_type, int d_type, const PolyMoeFusedArgs& a,
         if (nt512) {
             launch_gu<512, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<512,8>(cold)");
         } else {
             launch_gu<256, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                              a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
             check_launch("poly_gu_fused_kernel<256,8>(cold)");
         }
         if (nt512 && a.n_tok < 48) {
@@ -1086,7 +1094,7 @@ bool poly_moe_fused_run_cold(int gu_type, int d_type, const PolyMoeFusedArgs& a,
     } else if (nt512) {
         launch_gu<512, 4>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                           static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                          a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                          a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
         check_launch("poly_gu_fused_kernel<512,4>(cold)");
         launch_down<512, 4>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
                             static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
@@ -1094,7 +1102,7 @@ bool poly_moe_fused_run_cold(int gu_type, int d_type, const PolyMoeFusedArgs& a,
     } else {
         launch_gu<256, 4>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
                           static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
-                          a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                          a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff, a.gelu);
         check_launch("poly_gu_fused_kernel<256,4>(cold)");
         launch_down<256, 4>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
                             static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);

@@ -21490,7 +21490,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
         }
         defer_nvfp4_route = false;
     }
-    if (!fused_done && poly_moe_fused_enabled() && !L.mixed() && !(situ_beta_ > 0) && !gelu_ &&
+    if (!fused_done && poly_moe_fused_enabled() && !L.mixed() && !(situ_beta_ > 0) &&
         poly_moe_fused_supported((int) L.gu_type, (int) L.d_type, n_embd_, n_ff_exp_)) {
         const ExpertScales es = expert_scales(L, d_ids_);
         const size_t up_off = L.u_bytes ? L.gu_bytes : (L.gu_bytes / 2);
@@ -21518,6 +21518,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
             fa.n_used = n_used_;
             fa.n_embd = n_embd_;
             fa.n_ff = n_ff_exp_;
+            fa.gelu = gelu_;
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
             fa.residency_verified = all_cached() && !cuda_detail::is_cuda_multi_gpu(split_, opt_.expert_gpu);
@@ -21548,6 +21549,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
                 fa.n_used = n_used_;
                 fa.n_embd = n_embd_;
                 fa.n_ff = n_ff_exp_;
+                fa.gelu = gelu_;
                 if (!poly_moe_fused_run((int) L.gu_type, (int) L.d_type, fa, st_)) {
                     all_ok = false;
                     break;
