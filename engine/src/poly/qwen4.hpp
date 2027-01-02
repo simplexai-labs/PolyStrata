@@ -1127,7 +1127,7 @@ private:
         const float* lo_in = has_split ? gr_lo_inj_ : gr_lo_;
         float* lo_scratch = has_split ? gr_lo_ : gr_lo_inj_;
         return metal_gr_mpp_up_gate_mean(has_split, lo_in, lo_scratch, has_split ? out_inj : nullptr,
-                                         w.up.p, gr_gate_, mqx_, out_mixed, n_embd_, hc_, hc_lr_, n, st_);
+                                         w.up.p, gr_gate_, mqx_, out_mixed, n_embd_, hc_, hc_lr_, n, st_, w.up.type);
     }
     bool metal_try_gr_half_read(bool write_prev, const GrWeights& w, float* r_io, const float* block_out,
                                 const float* prev_inj, float* out_mixed, void* out_xq, float* out_inj, int n) {

@@ -38,12 +38,16 @@ namespace q = strata::quant;
 namespace {
 
 constexpr int kT_Q8_0    = 8;
+constexpr int kT_Q2_K    = 10;
 constexpr int kT_Q3_K    = 11;
 constexpr int kT_Q4_K    = 12;
 constexpr int kT_Q5_K    = 13;
 constexpr int kT_Q6_K    = 14;
+constexpr int kT_IQ2_XXS = 16;
+constexpr int kT_IQ2_XS  = 17;
 constexpr int kT_IQ3_XXS = 18;
 constexpr int kT_IQ3_S   = 21;
+constexpr int kT_IQ2_S   = 22;
 constexpr int kT_IQ4_XS  = 23;
 
 uint64_t splitmix64(uint64_t& st) {
@@ -67,12 +71,16 @@ std::vector<float> rand_vec(size_t n, float scale, uint64_t seed) {
 const char* type_name(int t) {
     switch (t) {
     case kT_Q8_0:    return "q8_0";
+    case kT_Q2_K:    return "q2_K";
     case kT_Q3_K:    return "q3_K";
     case kT_Q4_K:    return "q4_K";
     case kT_Q5_K:    return "q5_K";
     case kT_Q6_K:    return "q6_K";
+    case kT_IQ2_XXS: return "iq2_xxs";
+    case kT_IQ2_XS:  return "iq2_xs";
     case kT_IQ3_XXS: return "iq3_xxs";
     case kT_IQ3_S:   return "iq3_s";
+    case kT_IQ2_S:   return "iq2_s";
     case kT_IQ4_XS:  return "iq4_xs";
     default: return "?";
     }
@@ -544,7 +552,31 @@ int test_policy_and_zero_vram(g::Stream s) {
     p::metal_moe_mpp_a10_set_override(4);
     p::metal_moe_mpp_a10_set_q3_override(-1);
     if (!std::getenv("STRATA_METAL_PREFILL_A10_MOE_Q3")) {
-        expect(!p::metal_moe_mpp_a10_q3_enabled(), "STRATA_METAL_PREFILL_A10_MOE_Q3 must default OFF when unset");
+        // Under active non_a10 override, tier default prefill_a10 is false -> Q2/Q3/IQ4 stays OFF.
+        expect(!p::metal_moe_mpp_a10_q3_enabled(), "non-Apple10 STRATA_METAL_PREFILL_A10_MOE_Q3 must default OFF when unset");
+        md::MetalHwTopo a10_q3{};
+        a10_q3.is_apple10 = true;
+        a10_q3.gpu_gen = 17;
+        a10_q3.gpu_cores = 40;
+        a10_q3.host_ram_bytes = uint64_t(128) << 30;
+        md::set_hw_topo_override_for_test(&a10_q3);
+        md::set_metal_autotune_override_for_test(1);
+        expect(p::metal_moe_mpp_a10_q3_enabled() == has_m4,
+               "apple10 prefill_a10 tier must default Q2/Q3/IQ4 ON iff Metal 4 MPP available");
+        md::set_metal_moe_gu_f16_tn16_for_test(0);
+        md::set_metal_moe_gu_f16_k256_for_test(0);
+        p::warm_moe_mpp_a10_pipelines();
+        expect(md::moe_mpp_a10_warmed_q3_pipelines_for_test() == 0,
+               "implicit default-ON Q2/Q3/IQ4 warm must remain lazy (0 Q3 pipelines eagerly warmed)");
+        expect(md::moe_mpp_a10_warmed_k256_pipelines_for_test() == 0,
+               "implicit default-ON Q2/Q3/IQ4 warm must compile 0 K256 pipelines");
+        md::set_metal_moe_gu_f16_tn16_for_test(-1);
+        md::set_metal_moe_gu_f16_k256_for_test(-1);
+        md::set_metal_autotune_override_for_test(0);
+        expect(!p::metal_moe_mpp_a10_q3_enabled(),
+               "apple10 autotune=0 must roll back default Q2/Q3/IQ4 to OFF");
+        md::set_metal_autotune_override_for_test(-1);
+        md::set_hw_topo_override_for_test(&non_a10);
     } else {
         std::string ev(std::getenv("STRATA_METAL_PREFILL_A10_MOE_Q3"));
         for (char& ch : ev) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -751,6 +783,9 @@ int test_policy_and_zero_vram(g::Stream s) {
     // 6. Shape/type/alignment rejections (including Q3/IQ4 while Default-OFF) must return false without allocating scratch.
     p::metal_moe_mpp_a10_set_override(4);
     expect(!p::metal_moe_mpp_a10_ready_for(2, kT_Q6_K, 256, 2048, 512), "Q4_0 must be rejected");
+    expect(!p::metal_moe_mpp_a10_ready_for(kT_Q2_K, kT_Q2_K, 256, 2048, 512), "Q2_K must be rejected when Q3 gate OFF");
+    expect(!p::metal_moe_mpp_a10_ready_for(kT_IQ2_XXS, kT_IQ2_XXS, 256, 2048, 512), "IQ2_XXS must be rejected when Q3 gate OFF");
+    expect(!p::metal_moe_mpp_a10_ready_for(kT_IQ2_XS, kT_IQ2_S, 256, 2048, 512), "IQ2_XS+IQ2_S must be rejected when Q3 gate OFF");
     expect(!p::metal_moe_mpp_a10_ready_for(kT_Q3_K, kT_Q3_K, 256, 2048, 512), "Q3_K must be rejected when Q3 gate OFF");
     expect(!p::metal_moe_mpp_a10_ready_for(kT_IQ3_XXS, kT_IQ3_XXS, 256, 2048, 512), "IQ3_XXS must be rejected when Q3 gate OFF");
     expect(!p::metal_moe_mpp_a10_ready_for(kT_Q4_K, kT_IQ3_S, 256, 2048, 512), "IQ3_S must be rejected when Q3 gate OFF");
@@ -792,15 +827,31 @@ int test_policy_and_zero_vram(g::Stream s) {
            "Q3_K+Q6_K(planar_q6_n8=true) ready_for");
     expect(!p::metal_moe_mpp_a10_ready_for(kT_Q3_K,   kT_IQ4_XS,  256, 2048, 512, /*planar_q6_n8=*/true),
            "Q3_K+IQ4_XS(planar_q6_n8=true) must fail closed");
-    expect(!p::metal_moe_mpp_a10_ready_for(10, kT_Q3_K, 256, 2048, 512), "Q2_K(10) must stay rejected when Q3 enabled");
-    expect(!p::metal_moe_mpp_a10_ready_for(16, kT_IQ3_XXS, 256, 2048, 512), "IQ2_XXS(16) must stay rejected when Q3 enabled");
-    expect(!p::metal_moe_mpp_a10_ready_for(kT_IQ3_S, 22, 256, 2048, 512), "IQ2_S(22) must stay rejected when Q3 enabled");
+    expect(p::metal_moe_mpp_a10_ready_for(kT_Q2_K,    kT_Q2_K,    256, 2048, 512) == has_m4, "Q2_K+Q2_K ready_for");
+    expect(p::metal_moe_mpp_a10_ready_for(kT_IQ2_XXS, kT_IQ2_XXS, 256, 2048, 512) == has_m4, "IQ2_XXS+IQ2_XXS ready_for");
+    expect(p::metal_moe_mpp_a10_ready_for(kT_IQ2_XS,  kT_IQ2_S,   256, 2048, 512) == has_m4, "IQ2_XS+IQ2_S ready_for");
+    expect(p::metal_moe_mpp_a10_ready_for(kT_IQ2_S,   kT_IQ3_XXS, 256, 2048, 512) == has_m4, "IQ2_S+IQ3_XXS ready_for");
+    expect(p::metal_moe_mpp_a10_ready_for(kT_IQ2_XS,  kT_Q4_K,    256, 2048, 512) == has_m4, "IQ2_XS+Q4_K ready_for");
+    expect(!p::metal_moe_mpp_a10_ready_for(kT_IQ2_XS, kT_IQ2_S,   256, 2048, 512, /*planar_q6_n8=*/true),
+           "IQ2_XS+IQ2_S(planar_q6_n8=true) must fail closed");
+    expect(!p::metal_moe_mpp_a10_ready_for(19, kT_Q3_K, 256, 2048, 512), "IQ1_S(19) must stay rejected when Q3 enabled");
+    expect(!p::metal_moe_mpp_a10_ready_for(kT_IQ3_S, 3, 256, 2048, 512), "Q4_1(3) must stay rejected when Q3 enabled");
     expect(p::metal_moe_mpp_a10_off_aligned(kT_Q4_K, 16) && !p::metal_moe_mpp_a10_off_aligned(kT_Q4_K, 8), "off_aligned Q4_K=16B");
     expect(p::metal_moe_mpp_a10_off_aligned(kT_IQ4_XS, 8) && !p::metal_moe_mpp_a10_off_aligned(kT_IQ4_XS, 4), "off_aligned IQ4_XS=8B");
     expect(p::metal_moe_mpp_a10_off_aligned(kT_Q3_K, 2) && !p::metal_moe_mpp_a10_off_aligned(kT_Q3_K, 1), "off_aligned Q3_K=2B");
     expect(p::metal_moe_mpp_a10_off_aligned(kT_IQ3_XXS, 2) && !p::metal_moe_mpp_a10_off_aligned(kT_IQ3_XXS, 1), "off_aligned IQ3_XXS=2B");
     expect(p::metal_moe_mpp_a10_off_aligned(kT_IQ3_S, 2) && !p::metal_moe_mpp_a10_off_aligned(kT_IQ3_S, 1), "off_aligned IQ3_S=2B");
-    expect(!p::metal_moe_mpp_a10_off_aligned(10, 16), "off_aligned unsupported Q2_K=false");
+    expect(p::metal_moe_mpp_a10_off_aligned(kT_Q2_K, 2) && !p::metal_moe_mpp_a10_off_aligned(kT_Q2_K, 1), "off_aligned Q2_K=2B");
+    expect(p::metal_moe_mpp_a10_off_aligned(kT_IQ2_XXS, 2) && !p::metal_moe_mpp_a10_off_aligned(kT_IQ2_XXS, 1), "off_aligned IQ2_XXS=2B");
+    expect(p::metal_moe_mpp_a10_off_aligned(kT_IQ2_XS, 2) && !p::metal_moe_mpp_a10_off_aligned(kT_IQ2_XS, 1), "off_aligned IQ2_XS=2B");
+    expect(p::metal_moe_mpp_a10_off_aligned(kT_IQ2_S, 2) && !p::metal_moe_mpp_a10_off_aligned(kT_IQ2_S, 1), "off_aligned IQ2_S=2B");
+    expect(!p::metal_moe_mpp_a10_off_aligned(19, 16), "off_aligned unsupported IQ1_S=false");
+    expect(!p::metal_moe_mpp_a10_run(dummy_table.as<const void*>(), kT_IQ2_XS, kT_IQ2_S, 1, 0, 16, 8, 256, 256, 16, 0.0f,
+                                     dummy_x.as(), dummy_ids.as<int32_t>(), dummy_wts.as(), dummy_fo.as(), s),
+           "misaligned IQ2_XS up_off=1 (<2B aligned) must return false");
+    expect(!p::metal_moe_mpp_a10_run(dummy_table.as<const void*>(), kT_IQ2_XS, kT_IQ2_S, 0, 1, 16, 8, 256, 256, 16, 0.0f,
+                                     dummy_x.as(), dummy_ids.as<int32_t>(), dummy_wts.as(), dummy_fo.as(), s),
+           "misaligned IQ2_S down_off=1 (<2B aligned) must return false");
     expect(!p::metal_moe_mpp_a10_run(dummy_table.as<const void*>(), kT_IQ4_XS, kT_IQ4_XS, 4, 0, 16, 8, 256, 256, 16, 0.0f,
                                      dummy_x.as(), dummy_ids.as<int32_t>(), dummy_wts.as(), dummy_fo.as(), s),
            "misaligned IQ4_XS up_off=4 (<8B aligned) must return false");
@@ -1249,7 +1300,46 @@ int test_compile_all_pipelines() {
             }
         }
     }
-    if (bad == 0) std::printf("PASS compile_all_pipelines (72 core + 14 n16 kernels, all >= required th/TG)\n");
+    // Q2_K / IQ2_XXS / IQ2_XS / IQ2_S library (20 kernels: 8 SLC INT8 DQ + 12 FP16 MPP)
+    {
+        const auto& q2_src = md::moe_mpp_a10_q2_source();
+        const char* q2_fmts[] = {"q2_K", "iq2_xxs", "iq2_xs", "iq2_s"};
+        std::printf("Q2/IQ2 SLC INT8 DQ kernels compile & max_threads (fast_math=false):\n");
+        for (const char* pfx_name : dq_pfx) {
+            std::printf("  %-26s:", pfx_name);
+            for (const char* f : q2_fmts) {
+                const std::string kn = std::string(pfx_name) + f;
+                auto* pipe = g::metal::pipeline("poly_moe_mpp_a10_q2", q2_src.c_str(), kn.c_str(), err, false);
+                if (!pipe) {
+                    std::printf(" %s=FAIL(%s)", f, err.c_str());
+                    ++bad;
+                } else {
+                    const uint32_t mt = g::metal::max_threads(pipe);
+                    std::printf(" %s=%u", f, mt);
+                    if (mt < 256u) ++bad;
+                }
+            }
+            std::printf("\n");
+        }
+        std::printf("Q2/IQ2 FP16 MPP kernels compile & max_threads (fast_math=true):\n");
+        for (const char* pfx_name : pfx) {
+            std::printf("  %-26s:", pfx_name);
+            for (const char* f : q2_fmts) {
+                const std::string kn = std::string(pfx_name) + f;
+                auto* pipe = g::metal::pipeline("poly_moe_mpp_a10_q2", q2_src.c_str(), kn.c_str(), err, true);
+                if (!pipe) {
+                    std::printf(" %s=FAIL(%s)", f, err.c_str());
+                    ++bad;
+                } else {
+                    const uint32_t mt = g::metal::max_threads(pipe);
+                    std::printf(" %s=%u", f, mt);
+                    if (mt < 256u) ++bad;
+                }
+            }
+            std::printf("\n");
+        }
+    }
+    if (bad == 0) std::printf("PASS compile_all_pipelines (72 core + 14 n16 + 20 q2 kernels, all >= required th/TG)\n");
     return bad;
 }
 
@@ -2251,6 +2341,143 @@ int test_q3_iq4_parity(g::Stream s) {
                 poison_mat(blob.data(),          sh.ff,   sh.embd, hf.sb_b, hf.d_off);
                 poison_mat(blob.data() + up_off, sh.ff,   sh.embd, hf.sb_b, hf.d_off);
                 poison_mat(blob.data() + dn_off, sh.embd, sh.ff,   hf.sb_b, hf.d_off);
+                Buffer d_blob(blob.size());
+                d_blob.put(blob.data(), blob.size());
+                std::vector<const void*> h_tab(size_t(n_exp), d_blob.ptr);
+                Buffer d_tab(size_t(n_exp) * sizeof(void*));
+                d_tab.put(h_tab.data(), size_t(n_exp) * sizeof(void*));
+                ck(g::metal::register_indirect(d_tab.ptr, h_tab.data(), h_tab.size()));
+
+                for (int mode : {2, 4}) {
+                    ck(g::memset_async(d_fo.ptr, 0, size_t(n) * size_t(sh.embd) * sizeof(float), s));
+                    const bool ok = md::moe_mpp_a10_run_mode(
+                        mode, d_tab.as<const void*>(), hf.t, hf.t, up_off, dn_off, n_exp, n_used,
+                        sh.embd, sh.ff, n, 0.0f, d_xn.as(), d_ids.as<int32_t>(), d_wts.as(), d_fo.as(),
+                        s, nullptr, /*add_to_out=*/false, /*unchunked=*/true, false);
+                    ck(g::stream_synchronize(s));
+                    auto out = d_fo.read(size_t(n) * size_t(sh.embd));
+                    int nf = 0;
+                    for (float v : out) if (!std::isfinite(v)) ++nf;
+                    const bool pass = ok && nf == 0;
+                    std::printf("%s hostile_d %s %s mode=%d: ok=%d non_finite=%d\n",
+                                pass ? "PASS" : "FAIL", hf.name, sh.tag, mode, int(ok), nf);
+                    if (!pass) ++bad;
+                }
+            }
+        }
+    }
+
+    md::set_moe_mpp_a10_i8_min_n_for_test(-1);
+    p::metal_moe_mpp_a10_set_q3_override(-1);
+    p::metal_moe_mpp_a10_release_scratch(s);
+    return bad;
+}
+
+int test_q2_iq2_parity(g::Stream s) {
+    int bad = 0;
+    p::metal_moe_mpp_a10_set_q3_override(1);
+    md::set_moe_mpp_a10_i8_min_n_for_test(1);
+
+    // A. Qwen4 shape (n_embd=2048, n_ff=512, n_exp=256, n_used=8): pure + mixed Q2/IQ2/IQ3/Q4_K pairs across modes 1..4.
+    const struct { int gu; int dn; const char* name; } q2_pairs[] = {
+        {kT_Q2_K,    kT_Q2_K,    "Q2K+Q2K"},
+        {kT_IQ2_XXS, kT_IQ2_XXS, "IQ2XXS+IQ2XXS"},
+        {kT_IQ2_XS,  kT_IQ2_XS,  "IQ2XS+IQ2XS"},
+        {kT_IQ2_S,   kT_IQ2_S,   "IQ2S+IQ2S"},
+        {kT_IQ2_XS,  kT_IQ2_S,   "IQ2XS+IQ2S"},
+        {kT_IQ2_S,   kT_IQ3_XXS, "IQ2S+IQ3XXS"},
+        {kT_IQ2_XS,  kT_Q4_K,    "IQ2XS+Q4K"},
+        {kT_Q4_K,    kT_IQ2_S,   "Q4K+IQ2S"},
+    };
+    for (int pi = 0; pi < 8; ++pi) {
+        ExpertPool pool;
+        pool.init(q2_pairs[pi].gu, q2_pairs[pi].dn, 256, 2048, 512, /*distinct=*/6,
+                  191000ULL + uint64_t(pi) * 1000ULL);
+        char tag63[96], tag256[96], tag512[96];
+        std::snprintf(tag63,  sizeof(tag63),  "%s zipf n=63(inv)",             q2_pairs[pi].name);
+        std::snprintf(tag256, sizeof(tag256), "%s zipf n=256(h16,clamp7,add0)", q2_pairs[pi].name);
+        std::snprintf(tag512, sizeof(tag512), "%s zipf n=512(ec=1,2s)",         q2_pairs[pi].name);
+        bad += run_parity_case(s, pool, 63,  8, 0.0f, true,  false, true,  192000ULL + uint64_t(pi) * 200ULL + 1ULL, tag63);
+        bad += run_parity_case(s, pool, 256, 8, 7.0f, false, true,  true,  192000ULL + uint64_t(pi) * 200ULL + 2ULL, tag256);
+        bad += run_parity_case(s, pool, 512, 8, 0.0f, true,  false, false, 192000ULL + uint64_t(pi) * 200ULL + 3ULL, tag512, /*unchunked=*/true);
+    }
+
+    // B. Generic 2-pass shape (n_embd=768 [n_sb=3], n_ff=256 [n_sb=1], ne=37, n=256): exercises a10_sb_amax_4th + slc4_dyn + 2B strides.
+    const struct { int t; const char* name; bool add; bool h16; float clamp; } gen_q2[] = {
+        {kT_Q2_K,    "Q2K+Q2K",       true,  false, 0.0f},
+        {kT_IQ2_XXS, "IQ2XXS+IQ2XXS", false, true,  7.0f},
+        {kT_IQ2_XS,  "IQ2XS+IQ2XS",   true,  false, 0.0f},
+        {kT_IQ2_S,   "IQ2S+IQ2S",     false, true,  7.0f},
+    };
+    for (int gi = 0; gi < 4; ++gi) {
+        ExpertPool pool;
+        pool.init(gen_q2[gi].t, gen_q2[gi].t, /*ne=*/37, /*embd=*/768, /*ff=*/256, /*distinct=*/4,
+                  194000ULL + uint64_t(gi) * 500ULL);
+        char tag[112];
+        std::snprintf(tag, sizeof(tag), "generic_2pass(768,256) %s add=%d h16=%d",
+                      gen_q2[gi].name, int(gen_q2[gi].add), int(gen_q2[gi].h16));
+        bad += run_parity_case(s, pool, 256, 8, gen_q2[gi].clamp, gen_q2[gi].add,
+                               gen_q2[gi].h16, /*include_invalid=*/true,
+                               194500ULL + uint64_t(gi) * 500ULL, tag, /*unchunked=*/true);
+    }
+
+    // C. Hostile superblock scale d/dmin (qNaN, +Inf, -Inf, subnormal, max-f16, all-zero) across Q2/IQ2 in mode=2 & mode=4.
+    {
+        const struct { int t; size_t sb_b; size_t d_off; bool has_dmin; const char* name; } hostile_fmts[] = {
+            {kT_Q2_K,    84, 80, true,  "Q2_K"},
+            {kT_IQ2_XXS, 66,  0, false, "IQ2_XXS"},
+            {kT_IQ2_XS,  74,  0, false, "IQ2_XS"},
+            {kT_IQ2_S,   82,  0, false, "IQ2_S"},
+        };
+        const struct { int embd; int ff; const char* tag; } hostile_shapes[] = {
+            {2048, 512, "1pass(2048,512)"},
+            { 768, 256, "2pass(768,256)"},
+        };
+        constexpr int n = 256, n_exp = 8, n_used = 8;
+        std::vector<int32_t> ids;
+        std::vector<float> wts;
+        make_zipf_routing(n, n_exp, n_used, 196500ULL, ids, wts, false);
+        Buffer d_ids(ids.size() * sizeof(int32_t));
+        d_ids.put(ids.data(), ids.size() * sizeof(int32_t));
+        Buffer d_wts(wts);
+
+        const uint16_t d_base = 0x2E66u;
+        const uint16_t d_rows[5] = {0x7E00u, 0x7C00u, 0xFC00u, 0x0001u, 0x7BFFu};
+        const uint16_t d_mix[5]  = {0x7E00u, 0x7C00u, 0xFC00u, 0x0001u, 0x2E66u};
+        auto put_u16 = [](uint8_t* dst, uint16_t v) { std::memcpy(dst, &v, 2); };
+        auto poison_mat = [&](uint8_t* mat, int rows, int cols, size_t sb_b, size_t d_off, bool has_dmin) {
+            const int n_sb = cols / 256;
+            const size_t rb = size_t(n_sb) * sb_b;
+            std::memset(mat, 0x5A, size_t(rows) * rb);
+            for (int r = 0; r < rows; ++r) {
+                uint8_t* rp = mat + size_t(r) * rb;
+                if (r == 5) {
+                    std::memset(rp, 0, rb);
+                    continue;
+                }
+                for (int sb = 0; sb < n_sb; ++sb) {
+                    uint16_t dv = d_base;
+                    if (r < 5)       dv = d_rows[r];
+                    else if (r == 6) dv = d_mix[sb % 5];
+                    put_u16(rp + size_t(sb) * sb_b + d_off, dv);
+                    if (has_dmin) put_u16(rp + size_t(sb) * sb_b + d_off + 2u, dv);
+                }
+            }
+        };
+
+        for (const auto& sh : hostile_shapes) {
+            auto xn = rand_vec(size_t(n) * size_t(sh.embd), 0.75f, 196600ULL + uint64_t(sh.embd));
+            Buffer d_xn(xn);
+            Buffer d_fo(size_t(n) * size_t(sh.embd) * sizeof(float));
+            for (const auto& hf : hostile_fmts) {
+                const size_t gu_b = q::row_bytes(hf.t, sh.embd) * size_t(sh.ff);
+                const size_t dn_b = q::row_bytes(hf.t, sh.ff) * size_t(sh.embd);
+                const size_t up_off = gu_b;
+                const size_t dn_off = 2ULL * gu_b;
+                std::vector<uint8_t> blob(dn_off + dn_b, 0);
+                poison_mat(blob.data(),          sh.ff,   sh.embd, hf.sb_b, hf.d_off, hf.has_dmin);
+                poison_mat(blob.data() + up_off, sh.ff,   sh.embd, hf.sb_b, hf.d_off, hf.has_dmin);
+                poison_mat(blob.data() + dn_off, sh.embd, sh.ff,   hf.sb_b, hf.d_off, hf.has_dmin);
                 Buffer d_blob(blob.size());
                 d_blob.put(blob.data(), blob.size());
                 std::vector<const void*> h_tab(size_t(n_exp), d_blob.ptr);
@@ -3835,8 +4062,9 @@ int main(int argc, char** argv) {
     // 3b. Dedicated mode=4 edge cases (extreme skew, non-multiple e_chunk, all 3 m_rows branches, generic K!=512/2048).
     bad += test_mode4_edge_cases(s);
 
-    // 3c. Opt-in Q3_K / IQ3_XXS / IQ3_S / IQ4_XS parity across all 4 modes (fast n_sb==8/2 + generic 2-pass + fallback).
+    // 3c. Q3_K / IQ3_XXS / IQ3_S / IQ4_XS and Q2_K / IQ2_XXS / IQ2_XS / IQ2_S parity across all 4 modes.
     bad += test_q3_iq4_parity(s);
+    bad += test_q2_iq2_parity(s);
 
     // 3c2. Opt-in STRATA_METAL_MOE_GU_F16_TN16=1 (2-SG 4 KiB TN=16 GU + zero-VRAM indirect gy) parity across all 4 formats.
     bad += test_gu_f16_tn16_parity(s);

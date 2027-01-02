@@ -46,6 +46,9 @@ constexpr const char* kSafePipelines[] = {
     "poly_a10_gr_split_silu_h",
     "poly_a10_gr_silu_h",
     "poly_a10_dequant_q8_0_to_half",
+    "poly_a10_dequant_q4_K_to_half",
+    "poly_a10_dequant_q5_K_to_half",
+    "poly_a10_dequant_q6_K_to_half",
 };
 
 constexpr const char* kI8SafePipelines[] = {
@@ -73,6 +76,9 @@ constexpr const char* kI8SafePipelines[] = {
     "poly_a10_gr_silu_i8_k256",
     "poly_a10_dequant_q8_0_to_i8_k256",
     "poly_a10_dequant_q8_0_k8_to_i8_k256",
+    "poly_a10_dequant_q4_K_to_i8_k256",
+    "poly_a10_dequant_q5_K_to_i8_k256",
+    "poly_a10_dequant_q6_K_to_i8_k256",
 };
 
 struct HalfToI8ArgsHost {
@@ -837,6 +843,7 @@ int test_norm_half_4s_i8_and_xcache(g::Stream s, bool is_a10) {
         Buffer d_y(size_t(rows) * size_t(nr) * sizeof(float));
 
         const size_t cap0 = md::dq_store_cap_bytes();
+        md::metal_dense_i8_wcache_set_override(0);
         p::metal_gr_mpp_write_norm_half_4s(d_r.as(), d_bo.as(), d_pinj.as(), d_wn.as(), nullptr, d_mq.ptr,
                                            n_embd, hc, rows, eps, s, d_inv.as());
         const size_t cap1 = md::dq_store_cap_bytes();
@@ -847,6 +854,7 @@ int test_norm_half_4s_i8_and_xcache(g::Stream s, bool is_a10) {
             mmq.mul(d_w1.ptr, 8, nr, nc, 0, 1, d_mq.ptr, nullptr, nullptr, rows, rows, d_y.as(), nr, s);
         }
         ck(g::stream_synchronize(s));
+        md::metal_dense_i8_wcache_set_override(-1);
         const size_t cap2 = md::dq_store_cap_bytes();
         const uint64_t h1 = md::dense_i8_x_cache_hits();
         const uint64_t m1 = md::dense_i8_x_cache_misses();
@@ -1617,6 +1625,7 @@ int test_up_gate_mean_i8_parity(g::Stream s, bool is_a10) {
                     e_cpu.cos, e_cpu.rel_err, e_cpu.max_abs, full_non_finite);
         if (!ok) ++bad;
         ++checks;
+        md::metal_dense_i8_wcache_invalidate_range(d_wup.ptr, w_up.raw.size());
     }
 
     p::metal_gr_prefill_i8_v2_set_override(-1);
@@ -1886,6 +1895,7 @@ int test_up_gate_mean_i8_v2_parity(g::Stream s, bool is_a10) {
                         e_v1.rel_err, e_cpu.cos, e_cpu.rel_err);
             if (!ok) ++bad;
             ++checks;
+            md::metal_dense_i8_wcache_invalidate_range(d_wup.ptr, w_up.raw.size());
         }
     }
 
@@ -1940,6 +1950,7 @@ int test_up_gate_mean_i8_v2_parity(g::Stream s, bool is_a10) {
                 ++bad;
             }
             ++checks;
+            md::metal_dense_i8_wcache_invalidate_range(d_wup.ptr, w_up.raw.size());
         }
     }
 
@@ -2101,12 +2112,232 @@ int test_q8_k8_parity(g::Stream s, bool is_a10) {
             if (!ok) ++bad;
         }
         p::metal_planar_pack_unregister_range(d_wup.ptr, w_up.raw.size());
+        md::metal_dense_i8_wcache_invalidate_range(d_wup.ptr, w_up.raw.size());
     }
 
     p::metal_gr_prefill_i8_v2_set_override(-1);
     p::metal_gr_prefill_i8_set_override(-1);
     p::metal_prefill_a10_gr_set_override(-1);
     md::set_prefill_a10_for_test(-1);
+    return bad;
+}
+
+// 4d-2) K-quant (Q4_K / Q5_K / Q6_K) GR-Up dequant (FP16 & K=256 INT8), hostile scale guard,
+//       fail-closed preconditions, and full metal_gr_mpp_up_gate_mean parity across FP16, INT8 V1, and INT8 V2.
+int test_kquant_gr_up_parity(g::Stream s, bool is_a10) {
+    int bad = 0;
+    const float eps = 1e-6f;
+    std::mt19937 rng(26262027u);
+
+    struct Guard {
+        ~Guard() {
+            p::metal_gr_prefill_i8_v2_set_override(-1);
+            p::metal_gr_prefill_i8_set_override(-1);
+            p::metal_prefill_a10_gr_set_override(-1);
+            md::set_prefill_a10_for_test(-1);
+        }
+    } restore;
+
+    md::set_prefill_a10_for_test(1, 0, /*force_non_a10=*/!is_a10);
+    p::metal_prefill_a10_gr_set_override(1);
+
+    auto make_kquant_weight = [&](int type, int n_in, int n_out, float scale) -> WeightQ8 {
+        WeightQ8 w;
+        const auto gt = static_cast<ggml_type>(type);
+        ggml_quantize_init(gt);
+        const size_t total = size_t(n_out) * size_t(n_in);
+        auto src = rand_vec(total, rng, scale);
+        const size_t rb = q::row_bytes(type, n_in);
+        w.raw.resize(size_t(n_out) * rb);
+        w.fp32.resize(total);
+        std::vector<float> imp(size_t(n_in), 1.0f);
+        ggml_quantize_chunk(gt, src.data(), w.raw.data(), 0, n_out, n_in, imp.data());
+        ggml_get_type_traits(gt)->to_float(w.raw.data(), w.fp32.data(), int64_t(total));
+        return w;
+    };
+
+    const struct { int t; size_t sb_b; size_t d_off; bool has_dmin; const char* name; } fmts[] = {
+        {12, 144,   0, true,  "Q4_K"},
+        {13, 176,   0, true,  "Q5_K"},
+        {14, 210, 208, false, "Q6_K"},
+    };
+
+    // 1) Raw K-quant dequant parity (to_half & to_i8_k256) + hostile scale guard.
+    for (const auto& f : fmts) {
+        const int no = 1024, ni = 256;
+        auto w = make_kquant_weight(f.t, ni, no, 0.14f);
+        Buffer d_w(w.raw.size());
+        d_w.put(w.raw.data(), w.raw.size());
+        Buffer d_h(size_t(no) * size_t(ni) * sizeof(uint16_t));
+        Buffer d_i8(size_t(no) * size_t(ni));
+        Buffer d_s(size_t(no) * sizeof(float));
+        ck(g::memset_async(d_h.ptr, 0xFF, size_t(no) * size_t(ni) * sizeof(uint16_t), s));
+        ck(g::memset_async(d_i8.ptr, 0x5A, size_t(no) * size_t(ni), s));
+        ck(g::memset_async(d_s.ptr, 0xFF, size_t(no) * sizeof(float), s));
+
+        md::gr_mpp_dequant_kquant_to_half_raw(f.t, d_w.ptr, d_h.ptr, no, ni, s);
+        md::gr_mpp_dequant_kquant_to_i8_k256_raw(f.t, d_w.ptr, d_i8.ptr, d_s.ptr, no, ni, s);
+        ck(g::stream_synchronize(s));
+
+        auto got_h = fp16_to_f32_vec(d_h.read<uint16_t>(size_t(no) * size_t(ni)));
+        auto eh = eval_err(got_h, w.fp32);
+        auto got_i8 = d_i8.read<int8_t>(size_t(no) * size_t(ni));
+        auto got_s = d_s.read(size_t(no));
+        std::vector<float> deq_i8(size_t(no) * size_t(ni));
+        for (int r = 0; r < no; ++r) {
+            const float sc = got_s[size_t(r)];
+            for (int c = 0; c < ni; ++c) deq_i8[size_t(r) * size_t(ni) + size_t(c)] = float(got_i8[size_t(r) * size_t(ni) + size_t(c)]) * sc;
+        }
+        auto ei = eval_err(deq_i8, w.fp32);
+        const bool ok_raw = eh.finite && eh.max_abs < 5e-3f && eh.rel_err < 2e-3f &&
+                            ei.finite && ei.cos >= 0.9999 && ei.rel_err < 0.02f;
+        std::printf("%s kquant raw dequant [%s]: f16_max=%.3e i8_cos=%.6f i8_rel=%.3e\n",
+                    ok_raw ? "PASS" : "FAIL", f.name, eh.max_abs, ei.cos, ei.rel_err);
+        if (!ok_raw) ++bad;
+
+        // Hostile scale check (qNaN / +Inf / -Inf / subnormal / all-zero -> 0 non-finite).
+        std::vector<uint8_t> poison(size_t(32) * f.sb_b, 0x5A);
+        const uint16_t bad_d[5] = {0x7E00u, 0x7C00u, 0xFC00u, 0x0001u, 0x7BFFu};
+        for (int r = 0; r < 6; ++r) {
+            uint8_t* rp = poison.data() + size_t(r) * f.sb_b;
+            if (r == 5) {
+                std::memset(rp, 0, f.sb_b);
+            } else {
+                std::memcpy(rp + f.d_off, &bad_d[r], 2);
+                if (f.has_dmin) std::memcpy(rp + f.d_off + 2u, &bad_d[r], 2);
+            }
+        }
+        Buffer d_p(poison.size()), d_ph(size_t(32) * size_t(ni) * sizeof(uint16_t));
+        Buffer d_pi8(size_t(32) * size_t(ni)), d_ps(size_t(32) * sizeof(float));
+        d_p.put(poison.data(), poison.size());
+        md::gr_mpp_dequant_kquant_to_half_raw(f.t, d_p.ptr, d_ph.ptr, 32, ni, s);
+        md::gr_mpp_dequant_kquant_to_i8_k256_raw(f.t, d_p.ptr, d_pi8.ptr, d_ps.ptr, 32, ni, s);
+        ck(g::stream_synchronize(s));
+        size_t nf_h = 0, nf_s = 0;
+        for (float v : fp16_to_f32_vec(d_ph.read<uint16_t>(size_t(32) * size_t(ni)))) if (!std::isfinite(v)) ++nf_h;
+        for (float v : d_ps.read(32)) if (!std::isfinite(v)) ++nf_s;
+        if (nf_h != 0 || nf_s != 0) {
+            std::printf("FAIL kquant hostile_d [%s]: nf_h=%zu nf_s=%zu\n", f.name, nf_h, nf_s);
+            ++bad;
+        }
+    }
+
+    // 2) Full metal_gr_mpp_up_gate_mean parity for Q4_K / Q5_K / Q6_K across FP16, INT8 V1, INT8 V2 + fail-closed guards.
+    {
+        const int rows = 256, n_embd = 2048, hc = 4, hc_dim = hc * n_embd, hc_lr = 256;
+        auto r_h = rand_vec(size_t(rows) * size_t(hc_dim), rng, 1.2f);
+        auto wn_h = rand_vec(size_t(hc_dim), rng, 0.25f);
+        for (float& v : wn_h) v += 1.0f;
+        auto lo_in_h = rand_vec(size_t(rows) * size_t(hc_lr + hc), rng, 2.0f);
+
+        Buffer d_r(r_h), d_wn(wn_h), d_lo_in(lo_in_h);
+        Buffer d_mq(size_t(rows) * size_t(hc_dim) * sizeof(uint16_t));
+        Buffer d_inv(size_t(rows) * size_t(hc) * sizeof(float));
+        Buffer d_lo_sc(size_t(rows) * size_t(hc_lr + hc) * sizeof(float));
+        Buffer d_gate(size_t(rows) * size_t(hc_dim) * sizeof(float));
+        Buffer d_mix(size_t(rows) * size_t(n_embd) * sizeof(float));
+        Buffer d_inj(size_t(rows) * size_t(hc) * sizeof(float));
+
+        p::metal_gr_prefill_i8_set_override(0);
+        p::metal_gr_prefill_i8_v2_set_override(0);
+        p::q4_gr_norm_half(d_r.as(), d_wn.as(), nullptr, d_mq.ptr, n_embd, hc, rows, eps, s, d_inv.as());
+        ck(g::stream_synchronize(s));
+        auto inv_host = d_inv.read(size_t(rows) * size_t(hc));
+
+        // Gate/fail-closed checks on metal_gr_mpp_up_can_run & metal_gr_mpp_up_gate_mean:
+        for (uint32_t kt : {12u, 13u, 14u}) {
+            if (!p::metal_gr_mpp_up_can_run(true, true, nullptr, 4, d_r.ptr, 1.0f, kt, 256, hc_dim, 256, hc_dim, n_embd,
+                                            rows, 128, d_lo_sc.ptr, d_lo_in.ptr, d_gate.ptr, d_mq.ptr, d_mix.ptr)) {
+                std::printf("FAIL kquant can_run(type=%u, hc_lr=256) returned false\n", kt);
+                ++bad;
+            }
+            if (p::metal_gr_mpp_up_can_run(true, true, nullptr, 4, d_r.ptr, 1.0f, kt, 128, hc_dim, 128, hc_dim, n_embd,
+                                           rows, 128, d_lo_sc.ptr, d_lo_in.ptr, d_gate.ptr, d_mq.ptr, d_mix.ptr)) {
+                std::printf("FAIL kquant can_run(type=%u, hc_lr=128) must return false\n", kt);
+                ++bad;
+            }
+        }
+        if (p::metal_gr_mpp_up_can_run(true, true, nullptr, 4, d_r.ptr, 1.0f, 11u, 256, hc_dim, 256, hc_dim, n_embd,
+                                       rows, 128, d_lo_sc.ptr, d_lo_in.ptr, d_gate.ptr, d_mq.ptr, d_mix.ptr)) {
+            std::printf("FAIL kquant can_run(unsupported Q3_K=11) must return false\n");
+            ++bad;
+        }
+
+        std::vector<int> srows = {0, 1, 31, 64, rows / 2, rows - 2, rows - 1};
+        std::vector<double> lo_row(static_cast<size_t>(hc_lr));
+        for (const auto& f : fmts) {
+            auto w_up = make_kquant_weight(f.t, hc_lr, hc_dim, 0.12f);
+            Buffer d_wup(w_up.raw.size() + 16u);
+            d_wup.put(w_up.raw.data(), w_up.raw.size());
+
+            // Fail-closed: non-None PlanarPackFormat must be rejected for K-quant w_up.
+            p::metal_planar_pack_register(d_wup.ptr, w_up.raw.size(), p::PlanarPackFormat::Q6_K_N8, hc_lr, hc_dim);
+            if (p::metal_gr_mpp_up_gate_mean(true, d_lo_in.as(), d_lo_sc.ptr, d_inj.as(),
+                                             d_wup.ptr, d_gate.ptr, d_mq.ptr, d_mix.as(),
+                                             n_embd, hc, hc_lr, rows, s, uint32_t(f.t))) {
+                std::printf("FAIL kquant [%s]: planar-registered w_up must fail closed\n", f.name);
+                ++bad;
+            }
+            p::metal_planar_pack_unregister_range(d_wup.ptr, w_up.raw.size());
+
+            std::vector<float> cpu_ref(srows.size() * size_t(n_embd));
+            for (size_t ri = 0; ri < srows.size(); ++ri) {
+                const int t = srows[ri];
+                for (int k = 0; k < hc_lr; ++k) {
+                    const double v = double(lo_in_h[size_t(t) * size_t(hc_lr + hc) + size_t(k)]) * 0.25;
+                    lo_row[size_t(k)] = v * sig64(v);
+                }
+                for (int d = 0; d < n_embd; ++d) {
+                    double acc = 0.0;
+                    for (int c = 0; c < hc; ++c) {
+                        const size_t x_off = (size_t(t) * 4u + size_t(c)) * size_t(n_embd) + size_t(d);
+                        const double xn_v = double(r_h[x_off]) * double(inv_host[size_t(t) * 4u + size_t(c)]) *
+                                            double(wn_h[size_t(c) * size_t(n_embd) + size_t(d)]);
+                        const float* wu = w_up.fp32.data() + (size_t(c) * size_t(n_embd) + size_t(d)) * size_t(hc_lr);
+                        double g_val = 0.0;
+                        for (int k = 0; k < hc_lr; ++k) g_val += double(wu[k]) * lo_row[size_t(k)];
+                        acc += xn_v * sig64(g_val);
+                    }
+                    cpu_ref[ri * size_t(n_embd) + size_t(d)] = float(0.25 * acc);
+                }
+            }
+
+            const struct { int i8; int v2; const char* tag; float rel_lim; } modes[] = {
+                {0, 0, "FP16",    2e-3f},
+                {1, 0, "INT8_V1", 0.025f},
+                {1, 1, "INT8_V2", 0.025f},
+            };
+            for (const auto& m : modes) {
+                p::metal_gr_prefill_i8_set_override(m.i8);
+                p::metal_gr_prefill_i8_v2_set_override(m.v2);
+                ck(g::memset_async(d_mix.ptr, 0xFF, size_t(rows) * size_t(n_embd) * sizeof(float), s));
+                const bool ran = p::metal_gr_mpp_up_gate_mean(
+                    true, d_lo_in.as(), d_lo_sc.ptr, d_inj.as(),
+                    d_wup.ptr, d_gate.ptr, d_mq.ptr, d_mix.as(),
+                    n_embd, hc, hc_lr, rows, s, uint32_t(f.t));
+                ck(g::stream_synchronize(s));
+                if (!ran) {
+                    std::printf("FAIL kquant [%s] gr_mpp_up_gate_mean(%s) returned false\n", f.name, m.tag);
+                    ++bad;
+                    continue;
+                }
+                auto mix_got = d_mix.read(size_t(rows) * size_t(n_embd));
+                std::vector<float> got_sub(srows.size() * size_t(n_embd));
+                for (size_t ri = 0; ri < srows.size(); ++ri) {
+                    std::memcpy(got_sub.data() + ri * size_t(n_embd),
+                                mix_got.data() + size_t(srows[ri]) * size_t(n_embd),
+                                size_t(n_embd) * sizeof(float));
+                }
+                auto e = eval_err(got_sub, cpu_ref);
+                const bool ok = e.finite && e.cos >= 0.999 && e.rel_err <= m.rel_lim;
+                std::printf("%s kquant [%s] gr_mpp_up_gate_mean (%s): cos=%.6f rel=%.3e max=%.3e\n",
+                            ok ? "PASS" : "FAIL", f.name, m.tag, e.cos, e.rel_err, e.max_abs);
+                if (!ok) ++bad;
+            }
+            md::metal_dense_i8_wcache_invalidate_range(d_wup.ptr, w_up.raw.size());
+        }
+    }
+
     return bad;
 }
 
@@ -3172,6 +3403,7 @@ int main() {
     bad += test_up_gate_mean_i8_parity(s, is_a10);
     bad += test_up_gate_mean_i8_v2_parity(s, is_a10);
     bad += test_q8_k8_parity(s, is_a10);
+    bad += test_kquant_gr_up_parity(s, is_a10);
     bad += test_sub3a_inline_inject_parity(s, is_a10);
     bad += test_sub3b_fused_combine_parity(s, is_a10);
 

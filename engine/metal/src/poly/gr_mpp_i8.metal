@@ -1140,6 +1140,152 @@ kernel void poly_a10_dequant_q8_0_k8_to_i8_k256(constant GrMppDqI8Args& a [[buff
     dst_u[(blk << 3u) + 4u + q] = gr_q8_rescale_pack4(c1, sc);
 }
 
+// ---- 7b. Zero-Barrier, Zero-TGSM Q4_K / Q5_K / Q6_K -> FP16 and K=256 INT8 + Scales ----
+// Grid: {ceil(no * (ni / 256) / 8), 1, 1}, Threads: 256 (1 SG = 32 lanes per 256-elem superblock, 8 elems/lane).
+static inline float gr_rd_f16_safe(device const uchar* p) {
+    const ushort bits = *reinterpret_cast<device const ushort*>(p);
+    return ((bits & 0x7C00u) == 0x7C00u) ? 0.0f : float(as_type<half>(bits));
+}
+
+static inline uint gr_rd32_u16(device const uchar* p) {
+    device const ushort* s = reinterpret_cast<device const ushort*>(p);
+    return uint(s[0]) | (uint(s[1]) << 16u);
+}
+
+static inline uint2 gr_rd64_u16(device const uchar* p) {
+    const ushort4 v = ushort4(*reinterpret_cast<device const packed_ushort4*>(p));
+    return uint2(uint(v.x) | (uint(v.y) << 16u), uint(v.z) | (uint(v.w) << 16u));
+}
+
+static inline void gr_k45_scale_sub(device const uchar* bl, uint sb, thread float& dl, thread float& nm) {
+    const float d_f  = gr_rd_f16_safe(bl);
+    const float dm_f = gr_rd_f16_safe(bl + 2u);
+    const uint s0 = gr_rd32_u16(bl + 4u);
+    const uint s1 = gr_rd32_u16(bl + 8u);
+    const uint s2 = gr_rd32_u16(bl + 12u);
+    const uint sc_w = (sb < 4u) ? (s0 & 0x3F3F3F3Fu)
+                                : ((s2 & 0x0F0F0F0Fu) | ((s0 >> 2u) & 0x30303030u));
+    const uint mn_w = (sb < 4u) ? (s1 & 0x3F3F3F3Fu)
+                                : (((s2 >> 4u) & 0x0F0F0F0Fu) | ((s1 >> 2u) & 0x30303030u));
+    const uint sh = (sb & 3u) * 8u;
+    dl = float((sc_w >> sh) & 0xFFu) * d_f;
+    nm = -(float((mn_w >> sh) & 0xFFu) * dm_f);
+}
+
+static inline uint gr_q5_hbit_word(uint qh, uint sb) {
+    return (sb < 4u) ? ((qh << (4u - sb)) & 0x10101010u) : ((qh >> (sb - 4u)) & 0x10101010u);
+}
+
+static inline uint gr_q6_extract_word(uint ql, uint qh, uint q_part) {
+    const uint lo4 = ((q_part >= 2u) ? (ql >> 4u) : ql) & 0x0F0F0F0Fu;
+    const uint hi2 = (q_part == 0u) ? ((qh << 4u) & 0x30303030u)
+                   : (q_part == 1u) ? ((qh << 2u) & 0x30303030u)
+                   : (q_part == 2u) ? (qh & 0x30303030u)
+                                    : ((qh >> 2u) & 0x30303030u);
+    return lo4 | hi2;
+}
+
+template <int TYPE>
+static inline void gr_decode_kquant_8(device const uchar* bl, ushort lane, thread float4& f0, thread float4& f1) {
+    if constexpr (TYPE == 12) {
+        const uint grp64  = uint(lane) >> 3u;
+        const uint hi_nib = (uint(lane) >> 2u) & 1u;
+        const uint sub4   = uint(lane) & 3u;
+        const uint sb     = 2u * grp64 + hi_nib;
+        float dl, nm;
+        gr_k45_scale_sub(bl, sb, dl, nm);
+        const uint2 q2 = gr_rd64_u16(bl + 16u + 32u * grp64 + 8u * sub4);
+        const uint q0 = (hi_nib ? (q2.x >> 4u) : q2.x) & 0x0F0F0F0Fu;
+        const uint q1 = (hi_nib ? (q2.y >> 4u) : q2.y) & 0x0F0F0F0Fu;
+        f0 = fma(float4(as_type<uchar4>(q0)), dl, nm);
+        f1 = fma(float4(as_type<uchar4>(q1)), dl, nm);
+    } else if constexpr (TYPE == 13) {
+        const uint grp64  = uint(lane) >> 3u;
+        const uint hi_nib = (uint(lane) >> 2u) & 1u;
+        const uint sub4   = uint(lane) & 3u;
+        const uint sb     = 2u * grp64 + hi_nib;
+        float dl, nm;
+        gr_k45_scale_sub(bl, sb, dl, nm);
+        const uint2 q2  = gr_rd64_u16(bl + 48u + 32u * grp64 + 8u * sub4);
+        const uint2 qh2 = gr_rd64_u16(bl + 16u + 8u * sub4);
+        const uint q0 = ((hi_nib ? (q2.x >> 4u) : q2.x) & 0x0F0F0F0Fu) | gr_q5_hbit_word(qh2.x, sb);
+        const uint q1 = ((hi_nib ? (q2.y >> 4u) : q2.y) & 0x0F0F0F0Fu) | gr_q5_hbit_word(qh2.y, sb);
+        f0 = fma(float4(as_type<uchar4>(q0)), dl, nm);
+        f1 = fma(float4(as_type<uchar4>(q1)), dl, nm);
+    } else if constexpr (TYPE == 14) {
+        const uint half128 = uint(lane) >> 4u;
+        const uint q_part  = (uint(lane) >> 2u) & 3u;
+        const uint sub4    = uint(lane) & 3u;
+        const uint is      = sub4 >> 1u;
+        const float d_f    = gr_rd_f16_safe(bl + 208u);
+        const float sc     = float(int(as_type<char>(bl[192u + 8u * half128 + 2u * q_part + is]))) * d_f;
+        const uint2 ql = gr_rd64_u16(bl + 64u * half128 + ((q_part & 1u) ? 32u : 0u) + 8u * sub4);
+        const uint2 qh = gr_rd64_u16(bl + 128u + 32u * half128 + 8u * sub4);
+        f0 = float4(short4(as_type<uchar4>(gr_q6_extract_word(ql.x, qh.x, q_part))) - short4(32)) * sc;
+        f1 = float4(short4(as_type<uchar4>(gr_q6_extract_word(ql.y, qh.y, q_part))) - short4(32)) * sc;
+    }
+}
+
+template <int TYPE, ulong SB_BYTES>
+kernel void poly_a10_dequant_kquant_to_half_kernel(constant GrMppDqArgs& a [[buffer(0)]],
+                                                   uint tg [[threadgroup_position_in_grid]],
+                                                   ushort sg [[simdgroup_index_in_threadgroup]],
+                                                   ushort lane [[thread_index_in_simdgroup]]) {
+    const uint ngrp = uint(a.ni >> 8);
+    const ulong gid = ulong(tg) * 8ul + ulong(sg);
+    if (gid >= ulong(a.no) * ulong(ngrp)) return;
+    const ulong row = gid / ulong(ngrp);
+    const uint g = uint(gid - row * ulong(ngrp));
+    device const uchar* bl = a.w_q8 + row * a.row_bytes + ulong(g) * SB_BYTES;
+    float4 f0, f1;
+    gr_decode_kquant_8<TYPE>(bl, lane, f0, f1);
+    const float4 lo_c = float4(-kGrHalfMax), hi_c = float4(kGrHalfMax);
+    const half4 h0 = half4(clamp(select(float4(0.0f), f0, isfinite(f0)), lo_c, hi_c));
+    const half4 h1 = half4(clamp(select(float4(0.0f), f1, isfinite(f1)), lo_c, hi_c));
+    *reinterpret_cast<device uint4*>(a.dst_h + gid * 256ul + ulong(lane) * 8ul) =
+        uint4(as_type<uint>(h0.xy), as_type<uint>(h0.zw), as_type<uint>(h1.xy), as_type<uint>(h1.zw));
+}
+
+template <int TYPE, ulong SB_BYTES>
+kernel void poly_a10_dequant_kquant_to_i8_k256_kernel(constant GrMppDqI8Args& a [[buffer(0)]],
+                                                      uint tg [[threadgroup_position_in_grid]],
+                                                      ushort sg [[simdgroup_index_in_threadgroup]],
+                                                      ushort lane [[thread_index_in_simdgroup]]) {
+    const uint ngrp = uint(a.ni >> 8);
+    const ulong gid = ulong(tg) * 8ul + ulong(sg);
+    if (gid >= ulong(a.no) * ulong(ngrp)) return;
+    const ulong row = gid / ulong(ngrp);
+    const uint g = uint(gid - row * ulong(ngrp));
+    device const uchar* bl = a.w_q8 + row * a.row_bytes + ulong(g) * SB_BYTES;
+    float4 f0, f1;
+    gr_decode_kquant_8<TYPE>(bl, lane, f0, f1);
+    f0 = select(float4(0.0f), f0, isfinite(f0));
+    f1 = select(float4(0.0f), f1, isfinite(f1));
+    const float4 a4 = max(abs(f0), abs(f1));
+    float amax = max(max(a4.x, a4.y), max(a4.z, a4.w));
+    amax = simd_max(amax);
+    if (lane == 0u) a.dst_s[gid] = amax * (1.0f / 127.0f);
+    float inv = (amax > 0.0f && isfinite(amax)) ? (127.0f / amax) : 0.0f;
+    if (!isfinite(inv)) inv = 0.0f;
+    const char4 q0 = char4(clamp(rint(f0 * inv), float4(-127.0f), float4(127.0f)));
+    const char4 q1 = char4(clamp(rint(f1 * inv), float4(-127.0f), float4(127.0f)));
+    *reinterpret_cast<device uint2*>(a.dst_i8 + gid * 256ul + ulong(lane) * 8ul) =
+        uint2(as_type<uint>(q0), as_type<uint>(q1));
+}
+
+template [[host_name("poly_a10_dequant_q4_K_to_half")]]
+kernel decltype(poly_a10_dequant_kquant_to_half_kernel<12, 144ul>) poly_a10_dequant_kquant_to_half_kernel<12, 144ul>;
+template [[host_name("poly_a10_dequant_q5_K_to_half")]]
+kernel decltype(poly_a10_dequant_kquant_to_half_kernel<13, 176ul>) poly_a10_dequant_kquant_to_half_kernel<13, 176ul>;
+template [[host_name("poly_a10_dequant_q6_K_to_half")]]
+kernel decltype(poly_a10_dequant_kquant_to_half_kernel<14, 210ul>) poly_a10_dequant_kquant_to_half_kernel<14, 210ul>;
+template [[host_name("poly_a10_dequant_q4_K_to_i8_k256")]]
+kernel decltype(poly_a10_dequant_kquant_to_i8_k256_kernel<12, 144ul>) poly_a10_dequant_kquant_to_i8_k256_kernel<12, 144ul>;
+template [[host_name("poly_a10_dequant_q5_K_to_i8_k256")]]
+kernel decltype(poly_a10_dequant_kquant_to_i8_k256_kernel<13, 176ul>) poly_a10_dequant_kquant_to_i8_k256_kernel<13, 176ul>;
+template [[host_name("poly_a10_dequant_q6_K_to_i8_k256")]]
+kernel decltype(poly_a10_dequant_kquant_to_i8_k256_kernel<14, 210ul>) poly_a10_dequant_kquant_to_i8_k256_kernel<14, 210ul>;
+
 // ---- 8. Step A3: Zero-TGSM, Zero-Barrier INT8 MPP Up-Projection + Sigmoid Gate-Mean ----
 // Grid: {ceil(n_embd / 64), ceil(rows / 64), 1}, Threads: 128 (4 SGs = 2x2 of 32x32x256 execution_simdgroup).
 kernel void poly_a10_gr_up_gate_mean_mpp_i8(constant GrMppUpI8Args& a [[buffer(0)]],

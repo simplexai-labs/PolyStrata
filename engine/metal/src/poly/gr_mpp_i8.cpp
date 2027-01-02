@@ -146,6 +146,41 @@ bool gr_mpp_i8_fuse_ready() noexcept {
     return ok;
 }
 
+bool gr_mpp_kquant_ready(bool i8) noexcept {
+    static const bool f16_ok = [] {
+        try {
+            std::string err;
+            const auto& src = metal_detail::gr_mpp_i8_source();
+            for (const char* k : {"poly_a10_dequant_q4_K_to_half",
+                                  "poly_a10_dequant_q5_K_to_half",
+                                  "poly_a10_dequant_q6_K_to_half"}) {
+                auto* p = strata::poly::metal_detail::pipeline(kLibName, src.c_str(), k, err, /*fast_math=*/false);
+                if (!p || gpu::metal::max_threads(p) < 256u) return false;
+            }
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }();
+    if (!i8) return f16_ok;
+    static const bool i8_ok = [] {
+        try {
+            std::string err;
+            const auto& src = metal_detail::gr_mpp_i8_source();
+            for (const char* k : {"poly_a10_dequant_q4_K_to_i8_k256",
+                                  "poly_a10_dequant_q5_K_to_i8_k256",
+                                  "poly_a10_dequant_q6_K_to_i8_k256"}) {
+                auto* p = strata::poly::metal_detail::pipeline(kLibName, src.c_str(), k, err, /*fast_math=*/false);
+                if (!p || gpu::metal::max_threads(p) < 256u) return false;
+            }
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }();
+    return i8_ok;
+}
+
 bool gr_mpp_i8_v2_ready() noexcept {
     static const bool ok = [] {
         try {
@@ -816,6 +851,38 @@ void gr_mpp_dequant_q8_0_to_half_raw(const void* w_q8, void* dst_h, int no, int 
              {gx, 1u, 1u}, 256u, {ptrs, 2u, true, nullptr, modes, sizes});
 }
 
+void gr_mpp_dequant_kquant_to_half_raw(int type, const void* w, void* dst_h, int no, int ni, void* stream) {
+    if (!w || !dst_h || no <= 0 || ni < 256 || (ni % 256) != 0) return;
+    const char* kname = (type == 12) ? "poly_a10_dequant_q4_K_to_half"
+                      : (type == 13) ? "poly_a10_dequant_q5_K_to_half"
+                      : (type == 14) ? "poly_a10_dequant_q6_K_to_half"
+                                     : nullptr;
+    if (!kname) return;
+
+    const uint64_t rb = quant::row_bytes(type, ni);
+    GrMppDqArgs a{};
+    a.w_q8 = w;
+    a.dst_h = dst_h;
+    a.row_bytes = rb;
+    a.no = no;
+    a.ni = ni;
+
+    const size_t ngrp = size_t(ni >> 8);
+    const size_t w_b = size_t(rb) * size_t(no);
+    const size_t dst_b = 2ULL * size_t(no) * size_t(ni);
+    if (__builtin_expect(strata::poly::metal_prof_any_active(), 0)) {
+        strata::poly::metal_prof_hint(gpu::metal::ProfCat::Quantize, uint64_t(w_b + dst_b), 0ULL);
+    }
+
+    const void* ptrs[2] = {w, dst_h};
+    const gpu::metal::Access modes[2] = {gpu::metal::Access::R, gpu::metal::Access::W};
+    const size_t sizes[2] = {w_b, dst_b};
+    const uint64_t total_grps = uint64_t(no) * uint64_t(ngrp);
+    const uint32_t gx = uint32_t((total_grps + 7ULL) / 8ULL);
+    dispatch(kLibName, gr_mpp_i8_source(), kname, a, stream,
+             {gx, 1u, 1u}, 256u, {ptrs, 2u, true, nullptr, modes, sizes});
+}
+
 void gr_mpp_up_gate_mean_f16_64x64_raw(const void* lo_h, const void* w_up_h, const void* xn_h,
                                        float* out_mixed, int n_embd, int hc_lr, int rows, void* stream) {
     if (!lo_h || !w_up_h || !xn_h || !out_mixed) return;
@@ -928,6 +995,42 @@ void gr_mpp_dequant_q8_0_to_i8_k256_raw(const void* w_q8, void* dst_i8, void* ds
     const uint64_t total_grps = uint64_t(no) * uint64_t(ngrp);
     const uint32_t gx = uint32_t((total_grps + 7ULL) / 8ULL);
     const char* kname = is_k8 ? "poly_a10_dequant_q8_0_k8_to_i8_k256" : "poly_a10_dequant_q8_0_to_i8_k256";
+    dispatch(kLibName, gr_mpp_i8_source(), kname, a, stream,
+             {gx, 1u, 1u}, 256u, {ptrs, 3u, true, nullptr, modes, sizes});
+}
+
+void gr_mpp_dequant_kquant_to_i8_k256_raw(int type, const void* w, void* dst_i8, void* dst_s,
+                                          int no, int ni, void* stream) {
+    if (!w || !dst_i8 || !dst_s || no <= 0 || ni < 256 || (ni % 256) != 0) return;
+    const char* kname = (type == 12) ? "poly_a10_dequant_q4_K_to_i8_k256"
+                      : (type == 13) ? "poly_a10_dequant_q5_K_to_i8_k256"
+                      : (type == 14) ? "poly_a10_dequant_q6_K_to_i8_k256"
+                                     : nullptr;
+    if (!kname) return;
+
+    const uint64_t rb = quant::row_bytes(type, ni);
+    GrMppDqI8Args a{};
+    a.w_q8 = w;
+    a.dst_i8 = dst_i8;
+    a.dst_s = dst_s;
+    a.row_bytes = rb;
+    a.no = no;
+    a.ni = ni;
+
+    const size_t ngrp = size_t(ni >> 8);
+    const size_t w_b = size_t(rb) * size_t(no);
+    const size_t dst_i8_b = size_t(no) * size_t(ni);
+    const size_t dst_s_b = 4ULL * size_t(no) * ngrp;
+    if (__builtin_expect(strata::poly::metal_prof_any_active(), 0)) {
+        strata::poly::metal_prof_hint(gpu::metal::ProfCat::Quantize, uint64_t(w_b + dst_i8_b + dst_s_b), 0ULL);
+    }
+
+    const void* ptrs[3] = {w, dst_i8, dst_s};
+    const gpu::metal::Access modes[3] = {
+        gpu::metal::Access::R, gpu::metal::Access::W, gpu::metal::Access::W};
+    const size_t sizes[3] = {w_b, dst_i8_b, dst_s_b};
+    const uint64_t total_grps = uint64_t(no) * uint64_t(ngrp);
+    const uint32_t gx = uint32_t((total_grps + 7ULL) / 8ULL);
     dispatch(kLibName, gr_mpp_i8_source(), kname, a, stream,
              {gx, 1u, 1u}, 256u, {ptrs, 3u, true, nullptr, modes, sizes});
 }
@@ -1261,8 +1364,11 @@ bool metal_gr_mpp_up_can_run(bool metal_optimize, bool held_ok, const void* out_
                              int w_up_n_in, int w_up_n_out, int hc_lr, int hc_dim, int n_embd,
                              int n, int stage_rows, const void* gr_lo, const void* gr_lo_inj,
                              const void* gr_gate, const void* mqx, const void* out_mixed) noexcept {
+    const bool type_ok = (w_up_type == 8u) ||
+                         ((w_up_type == 12u || w_up_type == 13u || w_up_type == 14u) &&
+                          hc_lr >= 256 && (hc_lr % 256) == 0);
     return metal_optimize && metal_prefill_gr_f16_enabled() && held_ok && out_xq == nullptr &&
-           hc == 4 && w_up_p != nullptr && w_up_scale == 1.0f && w_up_type == 8u &&
+           hc == 4 && w_up_p != nullptr && w_up_scale == 1.0f && type_ok &&
            w_up_n_in == hc_lr && w_up_n_out == hc_dim &&
            hc_lr > 0 && (hc_lr % 32) == 0 && n_embd > 0 && (n_embd % 4) == 0 &&
            size_t(n) * 2ULL >= size_t(hc_lr) && n >= stage_rows &&
@@ -1272,17 +1378,27 @@ bool metal_gr_mpp_up_can_run(bool metal_optimize, bool held_ok, const void* out_
 
 bool metal_gr_mpp_up_gate_mean(bool has_split, const float* lo_in, void* lo_h_scratch, float* out_inj,
                                const void* w_up_q8, void* w_up_h_scratch, const void* xn_h,
-                               float* out_mixed, int n_embd, int hc, int hc_lr, int rows, void* stream) {
+                               float* out_mixed, int n_embd, int hc, int hc_lr, int rows, void* stream,
+                               uint32_t w_up_type) {
     if (!metal_prefill_gr_f16_enabled()) return false;
     if (!lo_in || !lo_h_scratch || !w_up_q8 || !w_up_h_scratch || !xn_h || !out_mixed) return false;
     if (hc != 4 || n_embd <= 0 || (n_embd & 3) != 0 || hc_lr <= 0 || (hc_lr & 31) != 0 || rows <= 0) return false;
     if (size_t(rows) * 2ULL < size_t(hc_lr)) return false;
+    const bool is_kquant = (w_up_type == 12u || w_up_type == 13u || w_up_type == 14u);
+    if (w_up_type != 8u && !is_kquant) return false;
+    if (is_kquant && (hc_lr < 256 || (hc_lr % 256) != 0 || (reinterpret_cast<uintptr_t>(w_up_q8) & 1u) != 0u)) {
+        return false;
+    }
     const PlanarPackFormat w_up_fmt =
         metal_planar_pack_registry_active() ? metal_planar_pack_query(w_up_q8) : PlanarPackFormat::None;
-    if (w_up_fmt != PlanarPackFormat::None && w_up_fmt != PlanarPackFormat::Q8_0_K8) return false;
-    if (w_up_fmt == PlanarPackFormat::Q8_0_K8 &&
-        (hc_lr < 256 || (hc_lr % 256) != 0 || (reinterpret_cast<uintptr_t>(w_up_q8) & 15u) != 0u)) {
-        return false;
+    if (is_kquant) {
+        if (w_up_fmt != PlanarPackFormat::None) return false;
+    } else {
+        if (w_up_fmt != PlanarPackFormat::None && w_up_fmt != PlanarPackFormat::Q8_0_K8) return false;
+        if (w_up_fmt == PlanarPackFormat::Q8_0_K8 &&
+            (hc_lr < 256 || (hc_lr % 256) != 0 || (reinterpret_cast<uintptr_t>(w_up_q8) & 15u) != 0u)) {
+            return false;
+        }
     }
 
     // Non-aliasing checks between reused scratch buffers and outputs.
@@ -1302,7 +1418,8 @@ bool metal_gr_mpp_up_gate_mean(bool has_split, const float* lo_in, void* lo_h_sc
     if ((uintptr_t(out_mixed) & 15u) != 0u) return false;
 
     // Opt-in zero-TGSM, zero-barrier INT8 GR up+gate-mean (STRATA_METAL_GR_PREFILL_I8=1).
-    if (metal_gr_prefill_i8_enabled() && hc_lr >= 256 && (hc_lr % 256) == 0) {
+    if (metal_gr_prefill_i8_enabled() && hc_lr >= 256 && (hc_lr % 256) == 0 &&
+        (!is_kquant || gr_mpp_kquant_ready(/*i8=*/true))) {
         const size_t ngrp = size_t(hc_lr / 256);
         const size_t lo_i8_raw = size_t(rows) * size_t(hc_lr);
         const size_t lo_i8_b = align256(lo_i8_raw);
@@ -1323,17 +1440,18 @@ bool metal_gr_mpp_up_gate_mean(bool has_split, const float* lo_in, void* lo_h_sc
             // Step A1: (Split +) scaled SiLU -> K=256 INT8 + scales in lo_h_scratch
             launch_silu_i8_k256(has_split, lo_in, lo_i8, lo_s, out_inj, hc_lr, hc, rows, stream);
 
-            // Step A2: Q8_0 / TileQ8_0_K8 -> K=256 INT8 + scales (PersistentWCache fmt_tag=3 when opt-in active,
-            // else w_up_h_scratch).
+            // Step A2: Q8_0 / TileQ8_0_K8 / Q4_K / Q5_K / Q6_K -> K=256 INT8 + scales
+            // (PersistentWCache fmt_tag=3 when opt-in active, else w_up_h_scratch).
             bool w_hit = false;
             void* w_cached = nullptr;
+            const int w_type_i = int(w_up_type);
             const int64_t w_no = int64_t(4) * int64_t(n_embd);
             const int64_t w_ni = int64_t(hc_lr);
             if (metal_detail::metal_dense_i8_r256_opt_enabled()) {
                 const size_t w_part = w_i8_b + align256(w_s_raw);
-                const size_t w_src_bytes = size_t(quant::row_bytes(8, hc_lr)) * size_t(w_no);
+                const size_t w_src_bytes = size_t(quant::row_bytes(w_type_i, hc_lr)) * size_t(w_no);
                 w_cached = metal_detail::metal_persistent_wcache_lookup_or_alloc(
-                    stream, w_up_q8, /*type=*/8, w_no, w_ni, /*fmt_tag=*/3, w_part, w_src_bytes, w_hit);
+                    stream, w_up_q8, w_type_i, w_no, w_ni, /*fmt_tag=*/3, w_part, w_src_bytes, w_hit);
                 if (w_cached != nullptr) {
                     w_i8 = w_cached;
                     w_s = static_cast<uint8_t*>(w_cached) + w_i8_b;
@@ -1341,12 +1459,17 @@ bool metal_gr_mpp_up_gate_mean(bool has_split, const float* lo_in, void* lo_h_sc
             }
             if (!w_hit) {
                 try {
-                    metal_detail::gr_mpp_dequant_q8_0_to_i8_k256_raw(
-                        w_up_q8, w_i8, w_s, 4 * n_embd, hc_lr, stream, w_up_fmt == PlanarPackFormat::Q8_0_K8);
+                    if (is_kquant) {
+                        metal_detail::gr_mpp_dequant_kquant_to_i8_k256_raw(
+                            w_type_i, w_up_q8, w_i8, w_s, 4 * n_embd, hc_lr, stream);
+                    } else {
+                        metal_detail::gr_mpp_dequant_q8_0_to_i8_k256_raw(
+                            w_up_q8, w_i8, w_s, 4 * n_embd, hc_lr, stream, w_up_fmt == PlanarPackFormat::Q8_0_K8);
+                    }
                 } catch (...) {
                     if (w_cached != nullptr) {
                         metal_detail::metal_persistent_wcache_rollback_alloc(
-                            stream, w_up_q8, /*type=*/8, w_no, w_ni, /*fmt_tag=*/3, w_cached);
+                            stream, w_up_q8, w_type_i, w_no, w_ni, /*fmt_tag=*/3, w_cached);
                     }
                     throw;
                 }
@@ -1366,11 +1489,15 @@ bool metal_gr_mpp_up_gate_mean(bool has_split, const float* lo_in, void* lo_h_sc
         }
     }
 
+    if (is_kquant && !gr_mpp_kquant_ready(/*i8=*/false)) return false;
+
     // Step A: (Split +) scaled SiLU -> FP16 lo_h inside non-aliasing scratch (gr_lo_ or gr_lo_inj_)
     launch_silu_h(has_split, lo_in, lo_h_scratch, out_inj, hc_lr, hc, rows, stream);
 
-    // Step B: Dequantize Q8_0 / TileQ8_0_K8 w_up [4 * n_embd, hc_lr] -> FP16 w_up_h inside gr_gate_
-    if (w_up_fmt == PlanarPackFormat::Q8_0_K8) {
+    // Step B: Dequantize Q8_0 / TileQ8_0_K8 / Q4_K / Q5_K / Q6_K w_up [4 * n_embd, hc_lr] -> FP16 w_up_h inside gr_gate_
+    if (is_kquant) {
+        metal_detail::gr_mpp_dequant_kquant_to_half_raw(int(w_up_type), w_up_q8, w_up_h_scratch, 4 * n_embd, hc_lr, stream);
+    } else if (w_up_fmt == PlanarPackFormat::Q8_0_K8) {
         planar_q8_k8_dq_to_f16(w_up_q8, w_up_h_scratch, int64_t(4) * int64_t(n_embd), int64_t(hc_lr), stream);
     } else {
         metal_detail::gr_mpp_dequant_q8_0_to_half_raw(w_up_q8, w_up_h_scratch, 4 * n_embd, hc_lr, stream);

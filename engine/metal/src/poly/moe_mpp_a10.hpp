@@ -31,8 +31,9 @@ bool metal_moe_mpp_a10_enabled() noexcept;
 ///  3 = SLC-tiled 0-barrier per-row INT8 NAX, 4 = SLC-hot persistent M_CAP=64 per-row INT8 NAX).
 void metal_moe_mpp_a10_set_override(int mode) noexcept;
 
-/// Opt-in gate for Q3_K / IQ3_XXS / IQ3_S / IQ4_XS routed MoE support under STRATA_METAL_PREFILL_A10_MOE_Q3=1.
-/// Strictly Default-OFF; always returns false when !metal_moe_mpp_a10_enabled().
+/// Gate for Q2_K / IQ2_XXS / IQ2_XS / IQ2_S / Q3_K / IQ3_XXS / IQ3_S / IQ4_XS routed MoE support
+/// under STRATA_METAL_PREFILL_A10_MOE_Q3 (default ON on Apple10 prefill_a10 tiers; set =0 to roll back).
+/// Always returns false when !metal_moe_mpp_a10_enabled().
 bool metal_moe_mpp_a10_q3_enabled() noexcept;
 
 /// Test-only runtime override for STRATA_METAL_PREFILL_A10_MOE_Q3 (-1 = env/default, 0 = off, 1 = on).
@@ -115,6 +116,9 @@ const std::string& moe_mpp_a10_source();
 
 /// Embedded/read MSL source for moe_mpp_a10_n16.metal (lazy opt-in planar N=16 library).
 const std::string& moe_mpp_a10_n16_source();
+
+/// Embedded/read MSL source for moe_mpp_a10_q2.metal (lazy Q2_K/IQ2_XXS/IQ2_XS/IQ2_S library).
+const std::string& moe_mpp_a10_q2_source();
 
 /// Count of planar N=16 pipelines warmed by warm_moe_mpp_a10_pipelines() (strictly 0 while gate is OFF).
 size_t moe_mpp_a10_warmed_n16_pipelines_for_test() noexcept;
