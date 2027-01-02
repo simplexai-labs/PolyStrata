@@ -14399,7 +14399,10 @@ void Engine::load(const Options& o) {
         // STRATA_POLY_DENSE_TC_KEEP=0 restores lazy per-read allocation.
         const MetaValue* ga = gg_->get("general.architecture");
         const bool keep_q4 =
-            (ga && (ga->s == "qwen4exp" || ga->s == "nemochonk")) && env::env_flag_default("STRATA_POLY_DENSE_TC_KEEP", true);
+            ga && (((ga->s == "qwen4exp" || ga->s == "nemochonk") &&
+                    env::env_flag_default("STRATA_POLY_DENSE_TC_KEEP", true)) ||
+                   (ga->s == "gemma4" &&
+                    env::env_flag_default("STRATA_POLY_DENSE_TC_KEEP", false)));
         dense_tc_ = std::make_unique<DenseTc>(keep_q4);
     }
     if (nvfp4_prefill::enabled()) nvfp4_prefill::warm(st_);

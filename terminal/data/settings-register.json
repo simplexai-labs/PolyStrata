@@ -12628,6 +12628,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_GEMMA4_BELL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/gemma4.cpp",
+     "line": 109,
+     "backend": "cuda-hip",
+     "fn": "env_flag_default"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "1/true/on/yes: enable Gemma 4 GPU doorbell, bell_early_ring() CPU/dense overlap, and whole-pass CUDA Graph decode (default OFF; disabled on Metal).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_GFX1030_EXP8",
    "backends": [
     "hip"
@@ -51311,9 +51339,15 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 16695,
+     "line": 14403,
      "backend": "cuda-hip",
-     "fn": "getenv"
+     "fn": "env_flag_default"
+    },
+    {
+     "file": "engine/src/poly/engine.cpp",
+     "line": 14405,
+     "backend": "cuda-hip",
+     "fn": "env_flag_default"
     }
    ],
    "parse": "flag",
@@ -51332,7 +51366,7 @@
    "last_date": "2026-12-15",
    "status": "opt-in",
    "owner": "poly",
-   "note": "Opt-in (default 0): Qwen4 CUDA DenseTc keeps its prompt scratch allocated from load (DenseTc::reserve) instead of freeing after each prompt.",
+   "note": "Qwen4/NemoChonk CUDA DenseTc keeps prompt scratch allocated from load (default ON, =0 disables); on Gemma4 opt-in (=1 enables, default OFF).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -53216,6 +53250,34 @@
    "status": "rollback",
    "owner": "poly",
    "note": "0: disable read-only GDN/PLE verify stash and revert to per-token recurrent snapshots during speculative window() (default ON on CUDA/HIP; engine/src/poly/qwen4.cpp)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_GEMMA4_TWIN_RECLAIM",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/gemma4.cpp",
+     "line": 665,
+     "backend": "cuda",
+     "fn": "env_flag_default"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "1/true/on/yes: enable Gemma 4 VMM unmapping of twin_k_/twin_v_ buffers in on_end_read() into Engine::end_read()'s unified expert-cache reclaim (default OFF; CUDA VMM only).",
    "retire_after": "",
    "retired_in": ""
   },
