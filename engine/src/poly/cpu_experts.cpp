@@ -1145,11 +1145,13 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
     const size_t h_lut_b = any_lut_d ? Q::tmac_lut_bytes(n_ff) : 0;
     const size_t h_blk_d = any_lut_d ? Q::tmac_lut_blocks(n_ff, lut_d_grp) : 0;
 
-    // Q4_0 and NVFP4 rows one after the other, as memory gives them fastest (cpu_seq.hpp); several tokens at once take the
-    // kernels that multiply them all, where there are some
+    // Rows one after the other, as memory gives them fastest (cpu_seq.hpp), for up to four tokens (a step with
+    // drafts).  A batch takes the kernels that multiply them all, where there are some
 #ifdef STRATA_POLY_HAVE_CPU_NEMO_X4
     const auto seq_of = [&](int type, const Rows& t, int n_row, bool lut) {
-        return lut || ungated_sqrelu || use_scales || t.act_type != (int) Q::Type::Q8_0 || n_row % 64 || (rows > 1 && t.dots) ? CpuSeq{} : cpu_seq(type);
+        return lut || ungated_sqrelu || use_scales || (type == (int) Q::Type::Q4_K || type == (int) Q::Type::IQ4_XS ? t.act_type != (int) Q::Type::Q8_K || n_row % 256
+                                                                                            : t.act_type != (int) Q::Type::Q8_0 || n_row % 64) ||
+                       (rows > 4 && t.dots) ? CpuSeq{} : cpu_seq(type);
     };
     const CpuSeq sg = seq_of(gu_type, tg, n_embd, any_lut_gu), su = u_type == gu_type ? sg : seq_of(u_type, tu, n_embd, any_lut_gu), sd = seq_of(d_type, td, n_ff, any_lut_d);
 #else

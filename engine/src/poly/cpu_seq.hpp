@@ -17,14 +17,14 @@ namespace strata::poly {
 struct CpuSeq {
     /// Bytes prepare() fills for a row of n values, a multiple of 64.
     size_t (*bytes)(int n) = nullptr;
-    /// From a row of Q8_0 blocks (34 bytes each); `to` is 32-byte aligned.
-    void (*prepare)(int n, const void* q8_0, void* to) = nullptr;
+    /// From a row of Q8_0 blocks (Q4_0, NVFP4) or Q8_K blocks (Q4_K, IQ4_XS); `to` is 32-byte aligned.
+    void (*prepare)(int n, const void* act, void* to) = nullptr;
     /// out[i * step] = weight row i of nr (row_bytes apart) times the prepared row.
     void (*rows)(int n, int nr, const uint8_t* w, size_t row_bytes, const void* prepared, float* out, size_t step) = nullptr;
     explicit operator bool() const noexcept { return rows != nullptr; }
 };
 
-/// The kernels for a GGML type (Q4_0, NVFP4), or none: another type, no AVX2, a CPU with AVX-512, or not asked for (STRATA_POLY_CPU_SEQ=1).
+/// The kernels for a GGML type (Q4_0, NVFP4, Q4_K, IQ4_XS), or none: another type, no AVX2, a CPU with AVX-512, or not asked for (STRATA_POLY_CPU_SEQ=1).
 CpuSeq cpu_seq(int type) noexcept;
 
 }  // namespace strata::poly
