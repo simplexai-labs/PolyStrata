@@ -629,6 +629,23 @@ target_link_libraries(strata_plan INTERFACE strata_warnings)
 add_executable(strata-plan src/plan/plan_main.cpp)
 target_link_libraries(strata-plan PRIVATE strata_plan)
 
+# ---- strata_cpu_features ----------------------------------------------------
+# The CPU capability probes (cpu_avx512_ok, cpu_vnni_ok, cpu_isa_cap, ...): pure runtime detection
+# (CPUID / env), no kernel dependency.  One compiled instance, linked by every backend that asks the
+# question; the expert kernels themselves stay in strata_kernels_cpu.
+add_library(strata_cpu_features STATIC src/kernels/cpu/cpu_features.cpp)
+target_include_directories(strata_cpu_features PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(strata_cpu_features PRIVATE strata_warnings)
+
+# ---- strata_layout ----------------------------------------------------------
+# The CPU expert layout table: where each routed expert lives in experts.bin.  A static library compiled
+# exactly once, so every backend that reads the table (strata_kernels_cpu, strata_core) links the same
+# object instead of a second copy of the implementation and its singleton.  Layout + metadata only: no
+# probes, no runtime dispatch, no kernel dependency (the load path lives in strata_kernels_cpu).
+add_library(strata_layout STATIC src/kernels/cpu/expert_layout.cpp)
+target_include_directories(strata_layout PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(strata_layout PRIVATE strata_warnings)
+
 # ---- strata_core (GPU runtime) ---------------------------------------------
 # Only built when a GPU backend is on, so the Phase 1 targets keep working without a toolkit.
 strata_gpu_engine()

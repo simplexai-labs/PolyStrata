@@ -114,7 +114,9 @@ class GyroEngineVersionTest(unittest.TestCase):
         self.assertIsNone(qwen["Q2_0"]["engine_min"])                # a size with no minimum of its own says so
 
     def test_the_pack_reader_is_in_the_source_this_minimum_describes(self):
-        text = (ROOT.parent / "engine" / "src" / "kernels" / "cpu" / "expert_layout.cpp").read_text(encoding="utf-8")
+        # the pack reader moved with the layout split: native_experts.txt parsing lives in expert_layout_load.cpp
+        # (strata_kernels_cpu), the table alone stayed in expert_layout.cpp (strata_layout)
+        text = (ROOT.parent / "engine" / "src" / "kernels" / "cpu" / "expert_layout_load.cpp").read_text(encoding="utf-8")
         self.assertIn("native_experts.txt v5 declares Hadamard-folded experts", text)
 
 
